@@ -31923,6 +31923,72 @@ func (s *LLMToolCallPayloadToolArguments) init() LLMToolCallPayloadToolArguments
 	return m
 }
 
+// #2923: one late-result observation reconstructed from an aianalysis.analysis.late_result_observed
+// audit event.
+// Ref: #/components/schemas/LateResultObservation
+type LateResultObservation struct {
+	// KA session ID of the late terminal result.
+	SessionID OptString `json:"session_id"`
+	// Observed AgentSession terminal phase.
+	AgentSessionPhase OptString `json:"agent_session_phase"`
+	// The AgentSession's own completion timestamp.
+	AgentSessionCompletedAt OptDateTime `json:"agent_session_completed_at"`
+	// The AIAnalysis's own terminal-commit timestamp (the backstop failure).
+	AnalysisCompletedAt OptDateTime `json:"analysis_completed_at"`
+	// The audit event's timestamp (when AA observed the late result).
+	ObservedAt OptDateTime `json:"observed_at"`
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *LateResultObservation) GetSessionID() OptString {
+	return s.SessionID
+}
+
+// GetAgentSessionPhase returns the value of AgentSessionPhase.
+func (s *LateResultObservation) GetAgentSessionPhase() OptString {
+	return s.AgentSessionPhase
+}
+
+// GetAgentSessionCompletedAt returns the value of AgentSessionCompletedAt.
+func (s *LateResultObservation) GetAgentSessionCompletedAt() OptDateTime {
+	return s.AgentSessionCompletedAt
+}
+
+// GetAnalysisCompletedAt returns the value of AnalysisCompletedAt.
+func (s *LateResultObservation) GetAnalysisCompletedAt() OptDateTime {
+	return s.AnalysisCompletedAt
+}
+
+// GetObservedAt returns the value of ObservedAt.
+func (s *LateResultObservation) GetObservedAt() OptDateTime {
+	return s.ObservedAt
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *LateResultObservation) SetSessionID(val OptString) {
+	s.SessionID = val
+}
+
+// SetAgentSessionPhase sets the value of AgentSessionPhase.
+func (s *LateResultObservation) SetAgentSessionPhase(val OptString) {
+	s.AgentSessionPhase = val
+}
+
+// SetAgentSessionCompletedAt sets the value of AgentSessionCompletedAt.
+func (s *LateResultObservation) SetAgentSessionCompletedAt(val OptDateTime) {
+	s.AgentSessionCompletedAt = val
+}
+
+// SetAnalysisCompletedAt sets the value of AnalysisCompletedAt.
+func (s *LateResultObservation) SetAnalysisCompletedAt(val OptDateTime) {
+	s.AnalysisCompletedAt = val
+}
+
+// SetObservedAt sets the value of ObservedAt.
+func (s *LateResultObservation) SetObservedAt(val OptDateTime) {
+	s.ObservedAt = val
+}
+
 type ListExecutionHistoryBadRequest RFC7807Problem
 
 func (*ListExecutionHistoryBadRequest) listExecutionHistoryRes() {}
@@ -40278,6 +40344,12 @@ type ReconstructionResponse struct {
 	// to source clusters (SOC2 CC8.1). Renamed from cluster_name in #1651 (never populated as a display
 	// name in any shipped release; the column's actual intent is the unique cluster identifier).
 	ClusterID OptString `json:"cluster_id"`
+	// #2923 (BR-AUDIT-005 / SOC2 CC7.2 / FedRAMP AU-3): terminal AgentSession results observed after the
+	// AIAnalysis's own checkInvestigationTimeout backstop committed Failed, reconstructed from
+	// aianalysis.analysis.late_result_observed audit events. Empty for remediations without a late result.
+	// The reconstructed RR state is unchanged; these observations are forensic context explaining what
+	// happened to the result.
+	LateResultObservations []LateResultObservation `json:"late_result_observations"`
 }
 
 // GetRemediationRequestYaml returns the value of RemediationRequestYaml.
@@ -40305,6 +40377,11 @@ func (s *ReconstructionResponse) GetClusterID() OptString {
 	return s.ClusterID
 }
 
+// GetLateResultObservations returns the value of LateResultObservations.
+func (s *ReconstructionResponse) GetLateResultObservations() []LateResultObservation {
+	return s.LateResultObservations
+}
+
 // SetRemediationRequestYaml sets the value of RemediationRequestYaml.
 func (s *ReconstructionResponse) SetRemediationRequestYaml(val string) {
 	s.RemediationRequestYaml = val
@@ -40328,6 +40405,11 @@ func (s *ReconstructionResponse) SetCorrelationID(val OptString) {
 // SetClusterID sets the value of ClusterID.
 func (s *ReconstructionResponse) SetClusterID(val OptString) {
 	s.ClusterID = val
+}
+
+// SetLateResultObservations sets the value of LateResultObservations.
+func (s *ReconstructionResponse) SetLateResultObservations(val []LateResultObservation) {
+	s.LateResultObservations = val
 }
 
 func (*ReconstructionResponse) reconstructRemediationRequestRes() {}

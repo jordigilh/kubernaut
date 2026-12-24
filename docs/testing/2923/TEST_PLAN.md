@@ -54,7 +54,22 @@ event; the analysis stays Failed; AF is unchanged:
   event — without this the CC7.2 objective fails.
 - Idempotency: a `LateResultObserved` condition on the existing
   `AIAnalysisStatus.Conditions` field (no CRD schema change); the event is
-  emitted at most once per analysis.
+  emitted at most once per analysis. Durable persistence (CodeRabbit
+  PR #2929 review): the event is stored via `audit.StoreAuditVerified` — the
+  production store is a `BufferedAuditStore` whose plain `StoreAudit` success
+  means in-memory admission, so the condition is persisted only after a
+  verified durable write (flush + per-event outcome).
+- Backstop gate (CodeRabbit PR #2929 review): the observation requires the
+  `BackstopExceeded` condition, set by `checkInvestigationTimeout` when it
+  commits the timeout failure. A Failed analysis alone does not establish
+  "late" — an ordinary processed-but-RCA-incomplete result is also
+  deliberately committed as Failed and must not record a spurious event.
+- Reconstruction response (CodeRabbit PR #2929 review): the observation
+  reaches the PUBLIC reconstruction response as a `late_result_observations`
+  array (new `LateResultObservation` schema: session ID, AgentSession phase,
+  both completion timestamps, observed-at) — the response is the
+  correlation-keyed forensic surface; parsed-but-unconsumed fields were a
+  false promise.
 - Event: `aianalysis.analysis.late_result_observed` (action
   `analysis_late_result_observed`, outcome success, actor
   `aianalysis-controller`), correlation ID = RemediationRequestRef.Name,
@@ -101,12 +116,15 @@ Wiring Manifest (CHECKPOINT W):
 | UT-AA-2923-003 | Second reconcile after emission (condition present) → no duplicate event; condition unchanged | Unit | At-most-once idempotency via the Conditions marker |
 | UT-AA-2923-004 | AgentSession NotFound or same-named but owned by a different AIAnalysis UID, or empty RemediationRequestRef → no event, no error, no condition | Unit | Identity validation + missing-child tolerance (no resurrection, no spurious event) |
 | UT-AA-2923-006 | Audit-store failure during emission → logged, no reconcile error, condition NOT set, Result requeues; the retry emits exactly once and stops requeueing. A transient AgentSession Get error requeues identically | Unit | Fail-open observability without event loss; the deep-tail steady state has no other retry trigger (AU-9 grace) |
+| UT-AA-2923-009 | Failed analysis WITHOUT the BackstopExceeded marker + Completed session → no event (an ordinary processed-but-RCA-incomplete result is also committed as Failed) | Unit | The backstop gate excludes ordinary processed failures (CodeRabbit PR #2929) |
 | UT-DS-2923-007 | Reconstruction by correlation_id returns the late_result_observed event (typed decode + structured fields + relevance) | Unit | BR-AUDIT-005/CC7.2: the event is reconstructable, not just stored |
+| UT-DS-2923-008 | Strict SQL-match query cell: the correlation SQL's IN list contains the event type; the decoded EventData carries the EXACT late-result union variant (not merely an AIAnalysis payload) and every observation field | Unit | The query selects the event; the decode pins the discriminator a wrong variant would miss (CodeRabbit PR #2929) |
+| UT-DS-2923-009..011 | lateResultObservationsFromParsed collector: full-field collection skipping other types; empty→nil; partial population → only set response fields | Unit | The observation reaches the PUBLIC reconstruction response (CodeRabbit PR #2929) |
 
-Coverage: 6 of 6 in-scope scenarios (the Completed-analysis scope check
+Coverage: 11 of 11 in-scope scenarios (the Completed-analysis scope check
 folds into 002 per the adversarial post-implementation review); critical
-(001, 003, 006, 007) prove the reconstruction and retry contracts. RED
-confirmed pre-fix for 001 (no event exists on origin/main).
+(001, 003, 006, 007, 008, 009) prove the reconstruction, retry, and gating
+contracts. RED confirmed pre-fix for 001 (no event exists on origin/main).
 
 ## 4. Discriminating-cell notes
 

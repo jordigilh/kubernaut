@@ -1899,6 +1899,48 @@ components:
             Renamed from cluster_name in #1651 (never populated as a display name in any
             shipped release; the column's actual intent is the unique cluster identifier).
           example: "prod-east-1"
+        late_result_observations:
+          type: array
+          description: |
+            #2923 (BR-AUDIT-005 / SOC2 CC7.2 / FedRAMP AU-3): terminal
+            AgentSession results observed after the AIAnalysis's own
+            checkInvestigationTimeout backstop committed Failed,
+            reconstructed from aianalysis.analysis.late_result_observed
+            audit events. Empty for remediations without a late result.
+            The reconstructed RR state is unchanged; these observations
+            are forensic context explaining what happened to the result.
+          items:
+            $ref: '#/components/schemas/LateResultObservation'
+
+    LateResultObservation:
+      type: object
+      description: |
+        #2923: one late-result observation reconstructed from an
+        aianalysis.analysis.late_result_observed audit event.
+      properties:
+        session_id:
+          type: string
+          description: KA session ID of the late terminal result.
+          example: "sess-oom-123"
+        agent_session_phase:
+          type: string
+          description: Observed AgentSession terminal phase.
+          example: "Completed"
+        agent_session_completed_at:
+          type: string
+          format: date-time
+          description: The AgentSession's own completion timestamp.
+          example: "2026-01-12T19:52:00Z"
+        analysis_completed_at:
+          type: string
+          format: date-time
+          description: The AIAnalysis's own terminal-commit timestamp (the backstop failure).
+          example: "2026-01-12T19:25:00Z"
+        observed_at:
+          type: string
+          format: date-time
+          description: The audit event's timestamp (when AA observed the late result).
+          example: "2026-01-12T19:52:05Z"
 
     ValidationResult:
       type: object

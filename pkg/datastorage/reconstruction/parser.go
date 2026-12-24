@@ -58,13 +58,13 @@ type ParsedAuditData struct {
 	// aianalysis.analysis.late_result_observed) — a terminal AgentSession
 	// result that arrived after the analysis's own Failed commit. Deliberately
 	// NOT consumed by rrFieldMappers: the event mutates no RR fields; its
-	// reconstruction value is its typed presence in the correlation-keyed
-	// event timeline (the parsed fields serve timeline consumers and future
-	// merge needs).
+	// reconstruction surface is the response's late_result_observations
+	// (handler_reconstruction.go's lateResultObservationsFromParsed).
 	LateResultSessionID           string
 	LateResultAgentPhase          string
 	LateResultAgentCompletedAt    string // RFC3339, the AgentSession's own completion
 	LateResultAnalysisCompletedAt string // RFC3339, the analysis's own terminal commit
+	LateResultObservedAt          string // RFC3339, the audit event's timestamp
 
 	// Workflow fields (Gap #5-6)
 	SelectedWorkflowRef *WorkflowRefData  // from workflowexecution.selection.completed
@@ -330,6 +330,11 @@ func parseAIAnalysisCompleted(event ogenclient.AuditEvent) (*ParsedAuditData, er
 	return data, nil
 }
 
+// EventTypeAnalysisLateResultObserved is the #2923 deep-tail event type
+// (single source of truth for the parser switch and the reconstruction
+// response's observation collector).
+const EventTypeAnalysisLateResultObserved = "aianalysis.analysis.late_result_observed"
+
 // parseAIAnalysisLateResultObserved extracts the #2923 deep-tail observation
 // (a terminal AgentSession result arriving after AIAnalysis's own Failed
 // commit) from aianalysis.analysis.late_result_observed events. The
@@ -360,6 +365,7 @@ func parseAIAnalysisLateResultObserved(event ogenclient.AuditEvent) (*ParsedAudi
 	if payload.AnalysisCompletedAt.IsSet() {
 		data.LateResultAnalysisCompletedAt = payload.AnalysisCompletedAt.Value.Format(time.RFC3339)
 	}
+	data.LateResultObservedAt = event.EventTimestamp.Format(time.RFC3339)
 
 	return data, nil
 }

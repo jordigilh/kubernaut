@@ -217,10 +217,14 @@ func (c *AuditClient) RecordLateResultObserved(ctx context.Context, analysis *ai
 	setAnalysisClusterID(event, analysis)
 	event.EventData = ogenclient.NewAuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData(*payload)
 
-	if err := c.store.StoreAudit(ctx, event); err != nil {
+	if err := audit.StoreAuditVerified(ctx, c.store, event); err != nil {
 		// Caller decides whether to retry; this method only reports (unlike
 		// RecordAnalysisComplete's fire-and-forget, the once-only semantics
-		// need the outcome).
+		// need the outcome). StoreAuditVerified (CodeRabbit PR #2929 review):
+		// the production store is a BufferedAuditStore whose plain StoreAudit
+		// success means IN-MEMORY admission — verifying the durable write
+		// (flush + per-event outcome) is what makes persisting the
+		// once-only condition safe.
 		return fmt.Errorf("store late-result audit event: %w", err)
 	}
 	return nil

@@ -96,6 +96,13 @@ func (h *Handler) ReconstructRemediationRequest(
 	if rrFields.Spec.ClusterID != "" {
 		response.ClusterID = ogenclient.NewOptString(rrFields.Spec.ClusterID)
 	}
+	// #2923 (BR-AUDIT-005 / SOC2 CC7.2 / FedRAMP AU-3): carry the
+	// late-result observations through to the reconstruction response — the
+	// event mutates no RR fields, so this forensic context is the
+	// reconstruction surface for it (CodeRabbit PR #2929 review).
+	if observations := lateResultObservationsFromParsed(parsedData); len(observations) > 0 {
+		response.SetLateResultObservations(observations)
+	}
 
 	h.logger.V(2).Info("RemediationRequest reconstruction successful (ogen handler)",
 		"correlation_id", correlationID,
@@ -229,4 +236,41 @@ func (h *Handler) buildAndValidateReconstructedRR(
 	}
 
 	return rr, rrFields, validationResult, nil
+}
+
+// lateResultObservationsFromParsed collects the #2923 late-result
+// observations from the parsed audit events into the reconstruction
+// response's typed shape. The reconstructed RR state is unchanged; the
+// observations are forensic context (CodeRabbit PR #2929 review).
+func lateResultObservationsFromParsed(parsedData []reconstruction.ParsedAuditData) []ogenclient.LateResultObservation {
+	var observations []ogenclient.LateResultObservation
+	for _, pd := range parsedData {
+		if pd.EventType != reconstruction.EventTypeAnalysisLateResultObserved {
+			continue
+		}
+		obs := ogenclient.LateResultObservation{}
+		if pd.LateResultSessionID != "" {
+			obs.SessionID = ogenclient.NewOptString(pd.LateResultSessionID)
+		}
+		if pd.LateResultAgentPhase != "" {
+			obs.AgentSessionPhase = ogenclient.NewOptString(pd.LateResultAgentPhase)
+		}
+		if pd.LateResultAgentCompletedAt != "" {
+			if t, err := time.Parse(time.RFC3339, pd.LateResultAgentCompletedAt); err == nil {
+				obs.AgentSessionCompletedAt = ogenclient.NewOptDateTime(t)
+			}
+		}
+		if pd.LateResultAnalysisCompletedAt != "" {
+			if t, err := time.Parse(time.RFC3339, pd.LateResultAnalysisCompletedAt); err == nil {
+				obs.AnalysisCompletedAt = ogenclient.NewOptDateTime(t)
+			}
+		}
+		if pd.LateResultObservedAt != "" {
+			if t, err := time.Parse(time.RFC3339, pd.LateResultObservedAt); err == nil {
+				obs.ObservedAt = ogenclient.NewOptDateTime(t)
+			}
+		}
+		observations = append(observations, obs)
+	}
+	return observations
 }

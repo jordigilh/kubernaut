@@ -51,6 +51,7 @@ import (
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
+	aianalysispkg "github.com/jordigilh/kubernaut/pkg/aianalysis"
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	aiaudit "github.com/jordigilh/kubernaut/pkg/aianalysis/audit"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis/metrics"
@@ -79,7 +80,9 @@ func lateResultTestScheme() *runtime.Scheme {
 
 // newLateResultAnalysis builds a terminal-Failed analysis (backstop
 // signature) whose finalizer is already present so a single Reconcile
-// reaches the terminal branch.
+// reaches the terminal branch. CodeRabbit PR #2929 review: the
+// BackstopExceeded marker is required — set by checkInvestigationTimeout
+// when it commits the timeout failure.
 func newLateResultAnalysis(name string, uid types.UID) *aianalysisv1.AIAnalysis {
 	completedAt := metav1.Now()
 	return &aianalysisv1.AIAnalysis{
@@ -98,7 +101,15 @@ func newLateResultAnalysis(name string, uid types.UID) *aianalysisv1.AIAnalysis 
 		Status: aianalysisv1.AIAnalysisStatus{
 			Phase:       PhaseFailed,
 			Reason:      aianalysisv1.ReasonTransientError,
+			SubReason:   aianalysisv1.SubReasonTransientError,
 			CompletedAt: &completedAt,
+			Conditions: []metav1.Condition{{
+				Type:               aianalysispkg.ConditionBackstopExceeded,
+				Status:             metav1.ConditionTrue,
+				Reason:             aianalysispkg.ReasonBackstopExceeded,
+				Message:            "Investigation timed out after 25m0s (limit: 25m0s)",
+				LastTransitionTime: metav1.Now(),
+			}},
 		},
 	}
 }
@@ -344,6 +355,35 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 		Expect(res.RequeueAfter).To(BeZero())
 		Expect(spy.countOf(lateResultEventTypeName)).To(Equal(int32(1)),
 			"the retry after recovery emits the event exactly once")
+	})
+
+	It("UT-AA-2923-009: a Failed analysis without the backstop marker records no event (ordinary processed result)", func() {
+		// CodeRabbit PR #2929 review (Minor): Failed+Completed does not
+		// establish "late" — an ordinary processed-but-RCA-incomplete result
+		// is deliberately committed as Failed by the response processor and
+		// must not record a spurious forensic event. The BackstopExceeded
+		// marker (set only by checkInvestigationTimeout) is the gate.
+		ctx := context.Background()
+		scheme := lateResultTestScheme()
+		analysis := newLateResultAnalysis("ut-2923-009", "uid-2923-009")
+		analysis.Status.Conditions = nil // processed-failure shape: no marker
+		as := newLateResultAgentSession(analysis, agentsessionv1.AgentSessionPhaseCompleted, "uid-2923-009")
+		spy := newLateResultAuditSpy()
+		k8sClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&aianalysisv1.AIAnalysis{}).
+			WithObjects(analysis, as).
+			Build()
+		r := newLateResultReconciler(k8sClient, spy)
+
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(analysis)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(spy.countOf(lateResultEventTypeName)).To(Equal(int32(0)),
+			"an ordinary processed result must not produce a late-result forensic record")
+		Expect(res.RequeueAfter).To(BeZero())
+		got := &aianalysisv1.AIAnalysis{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(analysis), got)).To(Succeed())
+		Expect(findLateResultCondition(got)).To(BeNil())
 	})
 
 	It("UT-AA-2923-006: a store failure requeues without setting the condition; the retry emits the event exactly once", func() {

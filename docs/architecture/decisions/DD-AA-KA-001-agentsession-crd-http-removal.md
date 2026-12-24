@@ -1521,12 +1521,15 @@ within ~1min of the backstop + transient write failure at exactly that moment
   reconciler's terminal branch — no new watch, RBAC, or polling.
 - Terminal-branch check (PhaseFailed only): the child AgentSession (by the
   deterministic `as-<rr>` name AA's creator already uses) is observed in
-  `Completed` while the analysis is terminal-Failed — an observation-based
-  discriminator (adversarial review): clock skew and write-visibility races
-  are inherently covered because the discriminator is the observation
-  itself, not timestamp ordering; a normal completion cannot reach this
-  state (handleSessionCompleted transitions the analysis before it could
-  fail). The forward Get validates the AgentSession's controller reference
+  `Completed` while the analysis carries the `BackstopExceeded` condition —
+  an observation-based discriminator (adversarial review): clock skew and
+  write-visibility races are inherently covered because the discriminator
+  is the observation itself, not timestamp ordering; and a normal
+  completion cannot reach this state (handleSessionCompleted transitions
+  the analysis before it could fail), while an ordinary
+  processed-but-RCA-incomplete result — also deliberately committed as
+  Failed — is excluded by the backstop marker (CodeRabbit PR #2929 review).
+  The forward Get validates the AgentSession's controller reference
   against this analysis (Kind + Name + UID, mirroring
   `MatchesCancellationIdentity`), so a prior incarnation's same-named
   AgentSession cannot fire a spurious event; NotFound and an empty
@@ -1534,7 +1537,11 @@ within ~1min of the backstop + transient write failure at exactly that moment
 - Idempotency: a `LateResultObserved` condition on
   `AIAnalysisStatus.Conditions` (existing field — no CRD schema change) is
   set on first observation; subsequent reconciles see the condition and skip.
-  At-most-once per analysis.
+  At-most-once per analysis. The event is stored via
+  `audit.StoreAuditVerified` (CodeRabbit PR #2929 review): the production
+  store is a `BufferedAuditStore` whose plain `StoreAudit` success means
+  in-memory admission — the condition persists only after a verified durable
+  write.
 - Audit event: new event type `aianalysis.analysis.late_result_observed`
   (action `analysis_late_result_observed`, outcome success, actor
   `aianalysis-controller`), correlation ID = RemediationRequestRef.Name,
@@ -1548,8 +1555,10 @@ within ~1min of the backstop + transient write failure at exactly that moment
 - Reconstruction (adversarial review — DataStorage Go changes ARE required):
   the event type joins the RR-reconstruction allow-lists
   (`pkg/datastorage/reconstruction/query.go` correlation SQL `IN` list and
-  `IsReconstructionRelevant`) with a parser/mapper case, so BR-AUDIT-005
-  correlation-keyed reconstruction RETURNS the event — the CC7.2 objective.
+  `IsReconstructionRelevant`) with a parser case, AND reaches the PUBLIC
+  reconstruction response as a `late_result_observations` array
+  (CodeRabbit PR #2929 review) — the response is the correlation-keyed
+  forensic surface; parsed-but-unconsumed fields would be a false promise.
 - Event registration: DD-AUDIT-003's AI Analysis event table gains the
   `aianalysis.analysis.late_result_observed` row (SOC2 CC7.2; FedRAMP
   AU-2/AU-3; retention category per AU-11).

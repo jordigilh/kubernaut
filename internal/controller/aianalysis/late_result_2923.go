@@ -26,6 +26,7 @@ import (
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
+	aianalysispkg "github.com/jordigilh/kubernaut/pkg/aianalysis"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis/creator"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -71,6 +72,14 @@ const lateResultObservedReason = "LateTerminalResultObserved"
 // post-implementation loop).
 func (r *AIAnalysisReconciler) observeLateTerminalResult(ctx context.Context, analysis *aianalysisv1.AIAnalysis, log logr.Logger) bool {
 	if meta.FindStatusCondition(analysis.Status.Conditions, lateResultObservedConditionType) != nil {
+		return false
+	}
+	// CodeRabbit PR #2929 review: Failed alone does not establish "late" —
+	// an ordinary processed-but-RCA-incomplete result is also deliberately
+	// committed as Failed. Require the backstop marker set by
+	// checkInvestigationTimeout at the moment it commits the timeout
+	// failure.
+	if meta.FindStatusCondition(analysis.Status.Conditions, aianalysispkg.ConditionBackstopExceeded) == nil {
 		return false
 	}
 	rrName := analysis.Spec.RemediationRequestRef.Name

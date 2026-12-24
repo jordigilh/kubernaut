@@ -43,6 +43,15 @@ const (
 	// ConditionInvestigationSessionReady indicates the KA session health
 	// BR-AA-KA-064.7: Operators can observe session health via standard K8s Conditions
 	ConditionInvestigationSessionReady = "InvestigationSessionReady"
+
+	// ConditionBackstopExceeded (#2923): checkInvestigationTimeout committed
+	// the backstop failure (Phase=Failed at the ~25m fallback deadline).
+	// The #2923 late-result observation requires this marker: a Failed
+	// analysis is not sufficient, because an ordinary processed result
+	// (Completed session, RCA-incomplete) is also deliberately committed as
+	// Failed (CodeRabbit PR #2929 review) and must not record a spurious
+	// late-result event.
+	ConditionBackstopExceeded = "BackstopExceeded"
 )
 
 // Rego evaluation outcome constants (Issue #262: use constants, not hardcoded strings)
@@ -63,6 +72,10 @@ const (
 
 	// ReasonNotReady - AIAnalysis is not ready
 	ReasonNotReady = "NotReady"
+
+	// ReasonBackstopExceeded (#2923): the investigation exceeded the
+	// checkInvestigationTimeout fallback deadline.
+	ReasonBackstopExceeded = "InvestigationTimeout"
 
 	// ReasonInvestigationSucceeded - investigation completed successfully
 	ReasonInvestigationSucceeded = "InvestigationSucceeded"

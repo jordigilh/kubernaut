@@ -51301,6 +51301,137 @@ func (s *LLMToolCallPayloadToolArguments) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode implements json.Marshaler.
+func (s *LateResultObservation) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *LateResultObservation) encodeFields(e *jx.Encoder) {
+	{
+		if s.SessionID.Set {
+			e.FieldStart("session_id")
+			s.SessionID.Encode(e)
+		}
+	}
+	{
+		if s.AgentSessionPhase.Set {
+			e.FieldStart("agent_session_phase")
+			s.AgentSessionPhase.Encode(e)
+		}
+	}
+	{
+		if s.AgentSessionCompletedAt.Set {
+			e.FieldStart("agent_session_completed_at")
+			s.AgentSessionCompletedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.AnalysisCompletedAt.Set {
+			e.FieldStart("analysis_completed_at")
+			s.AnalysisCompletedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.ObservedAt.Set {
+			e.FieldStart("observed_at")
+			s.ObservedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+}
+
+var jsonFieldsNameOfLateResultObservation = [5]string{
+	0: "session_id",
+	1: "agent_session_phase",
+	2: "agent_session_completed_at",
+	3: "analysis_completed_at",
+	4: "observed_at",
+}
+
+// Decode decodes LateResultObservation from json.
+func (s *LateResultObservation) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode LateResultObservation to nil")
+	}
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "session_id":
+			if err := func() error {
+				s.SessionID.Reset()
+				if err := s.SessionID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"session_id\"")
+			}
+		case "agent_session_phase":
+			if err := func() error {
+				s.AgentSessionPhase.Reset()
+				if err := s.AgentSessionPhase.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"agent_session_phase\"")
+			}
+		case "agent_session_completed_at":
+			if err := func() error {
+				s.AgentSessionCompletedAt.Reset()
+				if err := s.AgentSessionCompletedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"agent_session_completed_at\"")
+			}
+		case "analysis_completed_at":
+			if err := func() error {
+				s.AnalysisCompletedAt.Reset()
+				if err := s.AnalysisCompletedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"analysis_completed_at\"")
+			}
+		case "observed_at":
+			if err := func() error {
+				s.ObservedAt.Reset()
+				if err := s.ObservedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"observed_at\"")
+			}
+		default:
+			return d.Skip()
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode LateResultObservation")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *LateResultObservation) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *LateResultObservation) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes ListExecutionHistoryBadRequest as json.
 func (s *ListExecutionHistoryBadRequest) Encode(e *jx.Encoder) {
 	unwrapped := (*RFC7807Problem)(s)
@@ -60704,14 +60835,25 @@ func (s *ReconstructionResponse) encodeFields(e *jx.Encoder) {
 			s.ClusterID.Encode(e)
 		}
 	}
+	{
+		if s.LateResultObservations != nil {
+			e.FieldStart("late_result_observations")
+			e.ArrStart()
+			for _, elem := range s.LateResultObservations {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfReconstructionResponse = [5]string{
+var jsonFieldsNameOfReconstructionResponse = [6]string{
 	0: "remediation_request_yaml",
 	1: "validation",
 	2: "reconstructed_at",
 	3: "correlation_id",
 	4: "cluster_id",
+	5: "late_result_observations",
 }
 
 // Decode decodes ReconstructionResponse from json.
@@ -60774,6 +60916,23 @@ func (s *ReconstructionResponse) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"cluster_id\"")
+			}
+		case "late_result_observations":
+			if err := func() error {
+				s.LateResultObservations = make([]LateResultObservation, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem LateResultObservation
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.LateResultObservations = append(s.LateResultObservations, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"late_result_observations\"")
 			}
 		default:
 			return d.Skip()

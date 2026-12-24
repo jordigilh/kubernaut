@@ -392,5 +392,7 @@ var _ = Describe("PARSER-AA-2923: Parse aianalysis.analysis.late_result_observed
 			"the AgentSession's own completion timestamp is the core late-vs-on-time evidence (OCR round 1)")
 		Expect(parsed.LateResultAnalysisCompletedAt).To(Equal(ts.Format(time.RFC3339)),
 			"the analysis's own terminal-commit timestamp rides the reconstruction output")
+		Expect(parsed.LateResultObservedAt).To(Equal(ts.Format(time.RFC3339)),
+			"the audit event's own timestamp rides the reconstruction output (observed_at)")
 	})
 })
