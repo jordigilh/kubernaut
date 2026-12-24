@@ -194,6 +194,64 @@ var _ = Describe("RunMustGatherImage input validation", func() {
 		Expect(err).To(MatchError(ContainSubstring("ClusterName")))
 	})
 
+	// #2935: the container's own output is the only record of WHY the
+	// fail-closed post-sanitize gates (e.g. the #2839/#2891 betterleaks
+	// gate) refused to ship. In the E2E suites' multi-proc mode the
+	// caller's GinkgoWriter is not flushed to the job log for a failing
+	// spec, and the container is --rm'd, so that record was lost on every
+	// failure. RunMustGatherImage must persist it beside (never inside)
+	// the collection directory.
+	It("UT-INFRA-MUSTGATHER-013 (#2935): persists container output to a run log even when the container fails", func() {
+		dir := GinkgoT().TempDir()
+		GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		Expect(os.WriteFile(filepath.Join(dir, "kind"), []byte("#!/bin/bash\nprintf 'apiVersion: v1\\nkind: Config\\n'\n"), 0755)).To(Succeed())
+		// A failing collector mimicking gather.sh's fail-closed gate: the
+		// refusal reason lands on stderr, then the process exits 1.
+		Expect(os.WriteFile(filepath.Join(dir, "podman"), []byte(
+			"#!/bin/bash\nprintf 'ERROR: secret scanner (betterleaks) verification did not complete. Refusing to ship.\\n' >&2\nexit 1\n"), 0755)).To(Succeed())
+		outputDir := filepath.Join(dir, "output")
+		var log bytes.Buffer
+		err := RunMustGatherImage(context.Background(), RunMustGatherImageOptions{
+			ClusterName: "owned-2935", Image: "test-owned-image", OutputDir: outputDir,
+		}, &log)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("must-gather container run failed"),
+			"the wrapper error must name the failing container run")
+		runLog, readErr := os.ReadFile(filepath.Join(outputDir, "must-gather-run.log"))
+		Expect(readErr).NotTo(HaveOccurred(),
+			"the run log must exist beside the collection dir even though the container was --rm'd")
+		Expect(string(runLog)).To(ContainSubstring("secret scanner (betterleaks) verification did not complete"),
+			"the gate's exact refusal reason must survive the container's removal (#2935)")
+	})
+
+	It("UT-INFRA-MUSTGATHER-014 (#2935): the run log lands outside the archived collection tree on the success path too", func() {
+		dir := GinkgoT().TempDir()
+		GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		Expect(os.WriteFile(filepath.Join(dir, "kind"), []byte("#!/bin/bash\nprintf 'apiVersion: v1\\nkind: Config\\n'\n"), 0755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, "podman"), []byte("#!/bin/bash\nprintf '%s\\n' \"$@\"\n"), 0755)).To(Succeed())
+		outputDir := filepath.Join(dir, "output")
+		var log bytes.Buffer
+		Expect(RunMustGatherImage(context.Background(), RunMustGatherImageOptions{
+			ClusterName: "owned-2935", Image: "test-owned-image", OutputDir: outputDir,
+		}, &log)).To(Succeed())
+
+		runLog, readErr := os.ReadFile(filepath.Join(outputDir, "must-gather-run.log"))
+		Expect(readErr).NotTo(HaveOccurred())
+		Expect(string(runLog)).To(ContainSubstring("test-owned-image"),
+			"the success-path run log captures the container invocation output")
+		// Structural isolation guarantees (audit_sink_test.go's globs and
+		// gather.sh's tar both key on the collection SUBDIRECTORY): the run
+		// log must sit at the OutputDir root, never inside a collection
+		// directory, and must not collide with the archive glob.
+		Expect(filepath.Dir(filepath.Join(outputDir, "must-gather-run.log"))).To(Equal(outputDir))
+		Expect("must-gather-run.log").NotTo(HaveSuffix(".tar.gz"))
+		// The E2E spec's datastorage glob (OutputDir/*/datastorage/...) is
+		// unaffected: the run log is a file, not a directory match.
+		matches, globErr := filepath.Glob(filepath.Join(outputDir, "*", "datastorage", "audit-events.json"))
+		Expect(globErr).NotTo(HaveOccurred())
+		Expect(matches).To(BeEmpty())
+	})
+
 	It("UT-INFRA-MUSTGATHER-009: rejects a missing Image before shelling out", func() {
 		err := RunMustGatherImage(context.Background(), RunMustGatherImageOptions{
 			ClusterName: "gateway-e2e",

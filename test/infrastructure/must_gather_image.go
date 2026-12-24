@@ -120,11 +120,40 @@ func RunMustGatherImage(ctx context.Context, opts RunMustGatherImageOptions, wri
 
 	args := buildMustGatherPodmanArgs(opts, kubeconfigPath)
 
+	// #2935: the container's own output is the only record of WHY the
+	// fail-closed post-sanitize gates (e.g. the #2839/#2891 betterleaks
+	// gate) refused to ship. In the E2E suites' multi-proc mode the
+	// caller's writer (GinkgoWriter) is not flushed to the job log for a
+	// failing spec, and the container is --rm'd, so that record was lost
+	// on every failure. Persist it BESIDE the collection directory — the
+	// tar step archives only the COLLECTION_NAME subdirectory, so the run
+	// log never enters the shipped bundle and is not subject to the AU-9
+	// gate — where the CI must-gather artifact upload already picks it up.
+	runLogPath := filepath.Join(opts.OutputDir, "must-gather-run.log")
+	runLog, logErr := os.OpenFile(runLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if logErr != nil {
+		// Best-effort diagnostics: the collection itself must not fail
+		// because the log could not be created — surface it, never swallow.
+		_, _ = fmt.Fprintf(writer, "  ⚠️ could not create must-gather run log %s: %v (continuing without it)\n", runLogPath, logErr)
+	}
+	defer func() {
+		if runLog != nil {
+			_ = runLog.Close()
+		}
+	}()
+	tee := writer
+	if runLog != nil {
+		tee = io.MultiWriter(writer, runLog)
+	}
+
 	_, _ = fmt.Fprintf(writer, "  📋 Running must-gather image %s against cluster %q...\n", opts.Image, opts.ClusterName)
 	cmd := exec.CommandContext(ctx, "podman", args...)
-	cmd.Stdout = writer
-	cmd.Stderr = writer
+	cmd.Stdout = tee
+	cmd.Stderr = tee
 	if err := cmd.Run(); err != nil {
+		if runLog != nil {
+			return fmt.Errorf("must-gather container run failed: %w (full container output: %s)", err, runLogPath)
+		}
 		return fmt.Errorf("must-gather container run failed: %w", err)
 	}
 
