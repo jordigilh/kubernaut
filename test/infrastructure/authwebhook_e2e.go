@@ -709,11 +709,14 @@ func generateWebhookCertsOnly(ctx context.Context, kubeconfigPath, namespace str
 // patchWebhookConfigurations patches webhook configurations with CA bundle
 // This must be called AFTER the deployment is applied (webhook configurations must exist)
 //
-// #2764 scope note: this is NOT operator-managed convergence. This lane
-// deploys AuthWebhook from raw harness manifests with NO kubernaut-operator
-// running, so the harness is the only possible caBundle writer here and this
-// kubectl patch must stay. Only the operator-managed lanes
-// (operator_deployment.go) wait for operator convergence instead of patching.
+// #2764 scope note: this lane is NOT operator-managed — it deploys
+// AuthWebhook from raw harness manifests with NO kubernaut-operator
+// running, so the harness is the only possible caBundle writer here and
+// this kubectl patch must stay. On the operator-managed lanes
+// (operator_deployment.go), operator targets that include
+// kubernaut-operator#701 wait for the operator to converge the bundle
+// instead of patching; pre-#701 release-profile demo targets keep a
+// legacy patch fallback there.
 func patchWebhookConfigurations(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
 	// Base64 encode the certificate for CA bundle
 	caBundleOutput, err := exec.CommandContext(ctx, "bash", "-c", "cat /tmp/webhook-cert.pem | base64 | tr -d '\\n'").Output()
