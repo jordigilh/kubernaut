@@ -308,7 +308,7 @@ var eventDataDecoders = map[string]eventDataDecoder{
 		ogenclient.AuditEventEventDataOrchestratorLifecycleCompletedAuditEventEventData),
 	"orchestrator.lifecycle.failed": decodeOrchestratorAuditPayload(
 		ogenclient.AuditEventEventDataOrchestratorLifecycleFailedAuditEventEventData),
-	"aianalysis.analysis.completed": decodeAIAnalysisAuditPayload,
+	"aianalysis.analysis.completed":            decodeAIAnalysisAuditPayload,
 	"aianalysis.analysis.late_result_observed": decodeAIAnalysisLateResultObservedPayload,
 	"workflowexecution.selection.completed": decodeWorkflowExecutionAuditPayload(
 		ogenclient.AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData),
@@ -390,15 +390,15 @@ func decodeWorkflowExecutionAuditPayload(discriminator ogenclient.AuditEventEven
 // This helper function validates event types before processing them for reconstruction.
 func IsReconstructionRelevant(eventType string) bool {
 	relevantTypes := map[string]bool{
-		"gateway.signal.received":               true, // Gap #1, #3, #4
-		"apifrontend.rr.created":                true, // Issue #2043: AF-genesis event (no gateway.signal.received for AF-created RRs)
-		"aianalysis.analysis.completed":         true, // Gap #2
+		"gateway.signal.received":                  true, // Gap #1, #3, #4
+		"apifrontend.rr.created":                   true, // Issue #2043: AF-genesis event (no gateway.signal.received for AF-created RRs)
+		"aianalysis.analysis.completed":            true, // Gap #2
 		"aianalysis.analysis.late_result_observed": true, // #2923: deep-tail late terminal result (CC7.2/AU-3)
-		"workflowexecution.selection.completed": true, // Gap #5
-		"workflowexecution.execution.started":   true, // Gap #6
-		"orchestrator.lifecycle.created":        true, // Gap #8
-		"orchestrator.lifecycle.completed":      true, // CC8.1: outcome/duration for RR status
-		"orchestrator.lifecycle.failed":         true, // CC8.1: error_details for RR status
+		"workflowexecution.selection.completed":    true, // Gap #5
+		"workflowexecution.execution.started":      true, // Gap #6
+		"orchestrator.lifecycle.created":           true, // Gap #8
+		"orchestrator.lifecycle.completed":         true, // CC8.1: outcome/duration for RR status
+		"orchestrator.lifecycle.failed":            true, // CC8.1: error_details for RR status
 	}
 	return relevantTypes[eventType]
 }
