@@ -497,12 +497,32 @@ func buildSessionCreatedPayload(e *Event) ogenclient.AuditEventRequestEventData 
 
 func buildSessionPhaseChangedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
-	return ogenclient.NewApifrontendSessionPhaseChangedPayloadAuditEventRequestEventData(ogenclient.ApifrontendSessionPhaseChangedPayload{
+	p := ogenclient.ApifrontendSessionPhaseChangedPayload{
 		EventType: ogenclient.ApifrontendSessionPhaseChangedPayloadEventTypeApifrontendSessionPhaseChanged,
 		SessionID: detailStr(d, "session_id"),
 		FromPhase: detailStr(d, "from_phase"),
 		ToPhase:   detailStr(d, "to_phase"),
-	})
+	}
+	// Issue #2918: persist the statemachine recovery's degraded marker
+	// ("unresolved" = transient-verification path, "true" =
+	// committed-but-degraded) so the stored AU-12 trail distinguishes
+	// confirmed, degraded-confirmed, and unresolved transitions. The
+	// emission lands via PR #2908 (not yet merged at this branch's base);
+	// this builder is the persistence contract that emission writes into.
+	// Absent key leaves the field unset — never an empty string.
+	// Containment follows the ambiguityReasonValue precedent (DD-AF-012):
+	// the marker has no safe default semantic, so an out-of-contract value
+	// (including "") is skipped and the AU-12 event for the transition stays
+	// persistable.
+	if v, ok := d["degraded"]; ok {
+		switch ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v) {
+		case ogenclient.ApifrontendSessionPhaseChangedPayloadDegradedUnresolved,
+			ogenclient.ApifrontendSessionPhaseChangedPayloadDegradedTrue:
+			p.Degraded = ogenclient.NewOptApifrontendSessionPhaseChangedPayloadDegraded(
+				ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v))
+		}
+	}
+	return ogenclient.NewApifrontendSessionPhaseChangedPayloadAuditEventRequestEventData(p)
 }
 
 func buildSessionDeletedPayload(e *Event) ogenclient.AuditEventRequestEventData {
