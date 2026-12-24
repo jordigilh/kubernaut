@@ -293,6 +293,94 @@ var _ = Describe("Demo console binding manifest (UT-INFRA-2703-005)", func() {
 	})
 })
 
+// Issue #2934: the console-remediation-reader deny persona
+// (keycloak-realm-demo.json's reader-user, group
+// /console-remediation-reader) must be able to pass the coarse-grained
+// console-access login gate and hold the remediation-case read
+// capabilities in BOTH demo topologies -- the local demo lane
+// (demo_operator.go) and the fleet E2E lane. Before #2934 the fleet lane
+// bound the reader capabilities but not the login gate, and the local
+// lane bound neither, so the persona could not log into the console UI
+// anywhere. Binding ONLY console-access (not the full three-role demo
+// set) keeps the persona least-privileged: it passes the login gate and
+// reads remediation cases, and stays denied every other capability
+// (AC-6 deny-by-default).
+//
+// Business requirement: BR-PLATFORM-014 (demo role composition SOP),
+// BR-API-021 (console remediation-case read). Control objectives:
+// FedRAMP AC-6 (least privilege).
+
+// UT-INFRA-2934-001 [BR-PLATFORM-014, BR-API-021, AC-6]: the reader
+// persona's console-access manifest binds exactly the operator-rendered
+// kubernaut-console-access ClusterRole to the reader group and grants
+// nothing itself -- no ClusterRoles, no other console role, so the
+// persona stays denied every capability beyond the login gate.
+var _ = Describe("Demo console reader-persona access manifest (UT-INFRA-2934-001)", func() {
+	const (
+		demoNS    = "kubernaut-system"
+		readerGrp = "console-remediation-reader"
+	)
+
+	It("binds only the console-access login gate to the reader group", func() {
+		crbs := decodeClusterRoleBindings(BuildDemoConsoleAccessRBACManifest(demoNS, readerGrp))
+		Expect(crbs).To(HaveLen(1))
+		Expect(crbs[0].RoleRef.Kind).To(Equal("ClusterRole")) // BR-PLATFORM-014: operator-rendered role
+		Expect(crbs[0].RoleRef.Name).To(Equal("kubernaut-console-access"))
+		Expect(crbs[0].Name).To(Equal("demo-console-access-" + demoNS + "-" + readerGrp + "-binding"))
+		Expect(crbs[0].Subjects).To(HaveLen(1))
+		Expect(crbs[0].Subjects[0].Kind).To(Equal("Group")) // BR-PLATFORM-014: external IdP group binding
+		Expect(crbs[0].Subjects[0].Name).To(Equal(readerGrp))
+	})
+
+	It("grants nothing itself: bindings only, never roles (deny-by-default AC-6)", func() {
+		Expect(BuildDemoConsoleAccessRBACManifest(demoNS, readerGrp)).NotTo(ContainSubstring("\nkind: ClusterRole\n"),
+			"the demo must not render ClusterRoles for the reader persona; the operator owns the roles")
+	})
+})
+
+// UT-INFRA-2934-002 (CHECKPOINT W wiring proof): every entry point that
+// provisions the reader persona must bind BOTH halves of its grant
+// surface -- the console-access login gate (BindDemoConsoleAccessRBAC)
+// and the remediation-case read capabilities
+// (BindConsoleRemediationCaseReaderRBAC). Runtime dispatch proof is the
+// SAR waits inside the two binders themselves (the access-gate wait runs
+// as reader-user, proving the real persona passes the gate).
+var (
+	consoleAccessWiringCallPattern          = regexp.MustCompile(`(?m)^\s*(if err := )?(infrastructure\.)?BindDemoConsoleAccessRBAC\(`)
+	consoleRemediationReaderWiringPattern = regexp.MustCompile(`(?m)^\s*(if err := )?(infrastructure\.)?BindConsoleRemediationCaseReaderRBAC\(`)
+)
+
+var _ = Describe("Demo console reader-persona RBAC wiring (UT-INFRA-2934-002)", func() {
+	readFile := func(rel string) string {
+		data, err := os.ReadFile(filepath.Join(getProjectRoot(), rel)) //nolint:gosec // G304: known project path
+		Expect(err).NotTo(HaveOccurred())
+		return string(data)
+	}
+
+	It("the local demo lane binds the console-access login gate for the reader persona", func() {
+		Expect(consoleAccessWiringCallPattern.FindString(readFile(filepath.Join("test", "infrastructure", "demo_operator.go")))).NotTo(BeEmpty(),
+			"demo_operator.go must call BindDemoConsoleAccessRBAC (an actual call, not a comment) after operator reconciliation")
+	})
+
+	It("the local demo lane binds the remediation-case reader capabilities for the reader persona", func() {
+		Expect(consoleRemediationReaderWiringPattern.FindString(readFile(filepath.Join("test", "infrastructure", "demo_operator.go")))).NotTo(BeEmpty(),
+			"demo_operator.go must call BindConsoleRemediationCaseReaderRBAC (an actual call, not a comment); before #2934 the local lane provisioned no reader grants at all")
+	})
+
+	It("the fleet E2E lane binds the console-access login gate for the reader persona", func() {
+		Expect(consoleAccessWiringCallPattern.FindString(readFile(filepath.Join("test", "infrastructure", "fleet_e2e.go")))).NotTo(BeEmpty(),
+			"fleet_e2e.go must call BindDemoConsoleAccessRBAC; the reader capabilities alone cannot pass the login gate (#2934)")
+	})
+
+	It("the manual make target binds both halves of the reader grant surface", func() {
+		data := readFile(filepath.Join("hack", "bind-fleet-af-rbac", "main.go"))
+		Expect(consoleAccessWiringCallPattern.FindString(data)).NotTo(BeEmpty(),
+			"the manual make target must also bind the console-access login gate for the reader persona")
+		Expect(consoleRemediationReaderWiringPattern.FindString(data)).NotTo(BeEmpty(),
+			"the manual make target must also bind the remediation-case reader capabilities for the reader persona")
+	})
+})
+
 // UT-INFRA-2703-006 (CHECKPOINT W wiring proof): the demo deployment path and
 // the manual make target must both apply the demo-owned console bindings --
 // the operator no longer renders any user-facing ClusterRoleBinding

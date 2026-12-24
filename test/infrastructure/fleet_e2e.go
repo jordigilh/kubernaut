@@ -1260,6 +1260,13 @@ func bindConsoleReadQualificationRBAC(ctx context.Context, kubeconfigPath string
 	// remediation-case reader grant — no agent tools, no other console
 	// read — so the E2E positive journey proves least-privilege console
 	// access rather than riding the sre persona's broader grants.
+	// Issue #2934: the persona also needs the operator-rendered
+	// console-access login gate, or the reader capabilities alone cannot
+	// authenticate into the console UI; bound alone (not the full
+	// three-role demo set) the persona stays least-privileged (AC-6).
+	if err := BindDemoConsoleAccessRBAC(ctx, kubeconfigPath, kubernautSystem, "console-remediation-reader", writer); err != nil {
+		return fmt.Errorf("console access (reader persona) RBAC binding failed: %w", err)
+	}
 	if err := BindConsoleRemediationCaseReaderRBAC(ctx, kubeconfigPath, "console-remediation-reader", writer); err != nil {
 		return fmt.Errorf("console remediation case reader (least-privilege persona) RBAC binding failed: %w", err)
 	}

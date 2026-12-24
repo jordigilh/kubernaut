@@ -61,5 +61,19 @@ func main() {
 		fmt.Fprintf(os.Stderr, "\n❌ bind-fleet-af-rbac failed: %v\n", err)
 		os.Exit(1)
 	}
+	// Issue #2934: the console-remediation-reader deny persona needs the
+	// operator-rendered console-access login gate plus the harness-owned
+	// remediation-case read capabilities, or it can neither log into the
+	// console UI nor read cases. The access gate is bound alone (not the
+	// full three-role demo set) so the persona stays least-privileged
+	// (AC-6).
+	if err := infrastructure.BindDemoConsoleAccessRBAC(ctx, kubeconfigPath, namespace, "console-remediation-reader", os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "\n❌ bind-fleet-af-rbac failed: %v\n", err)
+		os.Exit(1)
+	}
+	if err := infrastructure.BindConsoleRemediationCaseReaderRBAC(ctx, kubeconfigPath, "console-remediation-reader", os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "\n❌ bind-fleet-af-rbac failed: %v\n", err)
+		os.Exit(1)
+	}
 	fmt.Println("\n✅ Demo example capability-role bundles (per-group), console-access/console-reader/console-inventory-reader (sre group) and console cluster-reader capabilities bound.")
 }

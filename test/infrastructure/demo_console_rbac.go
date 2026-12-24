@@ -95,6 +95,98 @@ func BindDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group s
 	return waitForDemoConsoleRBAC(ctx, kubeconfigPath, namespace, group, writer)
 }
 
+// BindDemoConsoleAccessRBAC applies the demo-owned console-access
+// ClusterRoleBinding for the reader persona (Issue #2934) and waits until
+// the coarse-grained console-access SAR allows the persona's user, proving
+// the real deny persona can pass the console login gate. It binds ONLY the
+// console-access role -- not the full three-role demo set -- so the
+// persona stays least-privileged (AC-6): it can log into the console UI
+// and holds only whatever capabilities its other harness-owned grants
+// (BindConsoleRemediationCaseReaderRBAC) give it. Must run after operator
+// reconciliation, like BindDemoConsoleRBAC.
+func BindDemoConsoleAccessRBAC(ctx context.Context, kubeconfigPath, namespace, group string, writer io.Writer) error {
+	_, _ = fmt.Fprintf(writer, "  🔑 Binding operator-rendered console-access role to demo IdP group %q (#2934)...\n", group)
+	// kubectl auth reconcile, not apply: same roleRef-immutability rationale
+	// as BindDemoConsoleRBAC.
+	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, BuildDemoConsoleAccessRBACManifest(namespace, group)); err != nil {
+		return fmt.Errorf("failed to bind demo console access RBAC: %w", err)
+	}
+	return waitForDemoConsoleAccessRBAC(ctx, kubeconfigPath, group, writer)
+}
+
+// BuildDemoConsoleAccessRBACManifest returns the demo-owned external
+// ClusterRoleBinding that binds the operator-rendered console-access role
+// in the given namespace to the given IdP group (Issue #2934). It renders
+// one binding only -- never a ClusterRole and never inline rules -- and
+// deliberately NOT the console-reader / console-inventory-reader roles, so
+// the reader persona gains the login gate alone and stays denied every
+// other console capability unless a separate harness grant says otherwise.
+func BuildDemoConsoleAccessRBACManifest(namespace, group string) string {
+	return fmt.Sprintf(`---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: demo-console-access-%s-%s-binding
+  labels:
+    app.kubernetes.io/part-of: kubernaut-e2e
+    kubernaut.ai/demo-rbac: "2934"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubernaut-console-access
+subjects:
+  - kind: Group
+    name: %s
+    apiGroup: rbac.authorization.k8s.io
+`, namespace, group, group)
+}
+
+// demoConsoleReaderSARUser is the demo Keycloak realm's reader persona
+// (keycloak-realm-demo.json), a member of the console-remediation-reader
+// group only. The access-gate probe runs as this user to prove the binding
+// actually authorizes the real deny persona, not the sre persona whose
+// broader grants would mask a gate regression (Issue #2934).
+const demoConsoleReaderSARUser = "reader-user"
+
+// waitForDemoConsoleAccessRBAC polls the coarse-grained console-access SAR
+// as the reader persona's user until it allows, proving the #2934 binding
+// took effect (the gate is deny-by-default without it). Same bounded-poll
+// shape as waitForDemoConsoleRBAC above.
+func waitForDemoConsoleAccessRBAC(ctx context.Context, kubeconfigPath, group string, writer io.Writer) error {
+	clientset, err := getKubernetesClient(kubeconfigPath)
+	if err != nil {
+		return fmt.Errorf("create Kubernetes client for demo console access RBAC verification: %w", err)
+	}
+	pollCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	for {
+		result, sarErr := clientset.AuthorizationV1().SubjectAccessReviews().Create(pollCtx, &authorizationv1.SubjectAccessReview{
+			Spec: authorizationv1.SubjectAccessReviewSpec{
+				User:   demoConsoleReaderSARUser,
+				Groups: []string{group},
+				ResourceAttributes: &authorizationv1.ResourceAttributes{
+					Verb:     "use",
+					Group:    "kubernaut.ai",
+					Resource: "console",
+				},
+			},
+		}, metav1.CreateOptions{})
+		if sarErr == nil && result.Status.Allowed {
+			_, _ = fmt.Fprintf(writer, "  ✅ console-access SAR verified for %s (reader persona)\n", group)
+			return nil
+		}
+		if sarErr != nil {
+			err = sarErr
+		} else {
+			err = fmt.Errorf("SubjectAccessReview denied kubernaut.ai/console for user %s in group %s: %s",
+				demoConsoleReaderSARUser, group, result.Status.Reason)
+		}
+		if sleepErr := sleepOrDone(pollCtx, 2*time.Second); sleepErr != nil {
+			return fmt.Errorf("demo console access RBAC SAR did not allow console access within 60s: %w", err)
+		}
+	}
+}
+
 // demoConsoleSARUser is the demo Keycloak realm's primary human user
 // (keycloak-realm-demo.json), a member of the group the console roles are
 // bound to. The SAR probes run as this user to prove the bindings actually
