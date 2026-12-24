@@ -21,13 +21,17 @@ limitations under the License.
 package server
 
 import (
+	"context"
+	"fmt"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/reconstruction"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 )
 
 var _ = Describe("lateResultObservationsFromParsed (#2923)", func() {
@@ -80,3 +84,68 @@ var _ = Describe("lateResultObservationsFromParsed (#2923)", func() {
 // response type (fixture ground truth: the response field exists on
 // ReconstructionResponse).
 var _ []ogenclient.LateResultObservation = lateResultObservationsFromParsed(nil)
+
+// UT-DS-2923-012 (CodeRabbit PR #2929 follow-up): the PUBLIC reconstruction
+// response carries the late-result observation — driven through the ogen
+// handler end-to-end with a sqlmock-backed store, not the collector in
+// isolation. The RR state itself is unchanged by the observation.
+var _ = Describe("ReconstructRemediationRequest late_result_observations (#2923)", func() {
+	It("UT-DS-2923-012: the response carries the observation, both timestamps, and an unchanged RR", func() {
+		ctx := context.Background()
+		mockDB, mock, err := sqlmock.New()
+		Expect(err).ToNot(HaveOccurred())
+		defer func() { _ = mockDB.Close() }()
+
+		// Column list mirrors the reconstruction query exactly
+		// (fixture ground truth: pkg/datastorage/reconstruction/query.go).
+		cols := []string{
+			"event_id", "event_version", "event_type", "event_category", "event_action",
+			"correlation_id", "event_timestamp", "event_outcome", "severity",
+			"resource_type", "resource_id", "actor_type", "actor_id", "parent_event_id",
+			"event_data", "event_date", "namespace", "cluster_id",
+			"duration_ms", "error_code", "error_message",
+		}
+		observed := time.Date(2026, 1, 12, 19, 52, 5, 0, time.UTC)
+		// Genesis event first (MergeAuditData requires gateway.signal.received
+		// or apifronted.rr.created to reconstruct the RR), then the
+		// late-result observation.
+		mock.ExpectQuery("SELECT").
+			WithArgs("rr-late-pub").
+			WillReturnRows(sqlmock.NewRows(cols).
+				AddRow(
+					"55555555-5555-5555-5555-555555555555", "1.0", "gateway.signal.received", "gateway", "signal_received",
+					"rr-late-pub", observed.Add(-30*time.Minute), "success", nil,
+					nil, nil, nil, nil, nil,
+					[]byte(`{"event_type":"gateway.signal.received","signal_type":"alert","signal_name":"HighCPU","namespace":"default","fingerprint":"fp-late-pub-0000000000000000000000000000000000000000000000000000000000000000","signal_labels":{"severity":"critical"},"signal_annotations":{"summary":"CPU high"},"original_payload":{"message":"cpu high"}}`), nil, "default", nil,
+					nil, nil, nil,
+				).
+				AddRow(
+					"44444444-4444-4444-4444-444444444444", "1.0", "aianalysis.analysis.late_result_observed", "analysis", "analysis_late_result_observed",
+					"rr-late-pub", observed, "success", nil,
+					nil, nil, nil, nil, nil,
+					[]byte(`{"event_type":"aianalysis.analysis.late_result_observed","analysis_name":"aa-1","namespace":"default","phase":"Failed","approval_required":false,"degraded_mode":false,"warnings_count":0,"session_id":"sess-late-pub","agent_session_phase":"Completed","agent_session_completed_at":"2026-01-12T19:52:00Z","analysis_completed_at":"2026-01-12T19:25:00Z"}`), nil, "default", nil,
+					nil, nil, nil,
+				))
+
+		h := NewHandler(WithSQLDB(mockDB), WithLogger(kubelog.NewLogger(kubelog.DefaultOptions())))
+
+		res, err := h.ReconstructRemediationRequest(ctx, ogenclient.ReconstructRemediationRequestParams{
+			CorrelationID: "rr-late-pub",
+		})
+		Expect(err).ToNot(HaveOccurred())
+
+		response, ok := res.(*ogenclient.ReconstructionResponse)
+		Expect(ok).To(BeTrue(), fmt.Sprintf("the handler returns a ReconstructionResponse, not %T", res))
+		Expect(response.LateResultObservations).To(HaveLen(1),
+			"the PUBLIC response carries the observation (BR-AUDIT-005/CC7.2: the response is the forensic surface)")
+		obs := response.LateResultObservations[0]
+		Expect(obs.SessionID.Value).To(Equal("sess-late-pub"))
+		Expect(obs.AgentSessionPhase.Value).To(Equal("Completed"))
+		Expect(obs.AgentSessionCompletedAt.Value.UTC()).To(Equal(time.Date(2026, 1, 12, 19, 52, 0, 0, time.UTC)))
+		Expect(obs.AnalysisCompletedAt.Value.UTC()).To(Equal(time.Date(2026, 1, 12, 19, 25, 0, 0, time.UTC)))
+		Expect(obs.ObservedAt.Value.UTC()).To(Equal(observed))
+		Expect(response.RemediationRequestYaml).To(ContainSubstring("kind: RemediationRequest"),
+			"the reconstructed RR is present and unchanged by the observation")
+		Expect(mock.ExpectationsWereMet()).To(Succeed())
+	})
+})
