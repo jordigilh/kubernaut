@@ -2203,7 +2203,7 @@ func waitForOperatorAuthWebhookCAConvergence(ctx context.Context, clientset kube
 	for {
 		mutating, validating, _, err := getOperatorAuthWebhookConfigurations(ctx, clientset, mutatingName, validatingName)
 		if err != nil {
-			if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, writer)
 			}
 			return err
@@ -2214,7 +2214,14 @@ func waitForOperatorAuthWebhookCAConvergence(ctx context.Context, clientset kube
 		}
 		select {
 		case <-ctx.Done():
-			return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, writer)
+			// Only budget expiry is a convergence timeout with diagnostics;
+			// a cancelled parent context (suite shutdown) propagates promptly
+			// without spending the diagnostics budget or misreporting the
+			// operator as pre-#701.
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, writer)
+			}
+			return ctx.Err()
 		case <-time.After(operatorAuthWebhookCAConvergencePeriod):
 		}
 	}

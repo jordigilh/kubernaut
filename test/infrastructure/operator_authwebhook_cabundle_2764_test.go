@@ -295,6 +295,19 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 				Expect(action.GetVerb()).ToNot(Equal("update"), "an expired legacy context must not patch webhook configurations")
 			}
 		})
+		It("UT-2764-011 [BR-E2E-001]: parent-context cancellation propagates promptly without convergence-timeout diagnostics (OCR: cancellation is not a convergence timeout)", func() {
+			mutating := buildMutating(nil)
+			validating := buildValidating(nil)
+			clientset = fake.NewSimpleClientset(mutating, validating)
+
+			cancelled, cancel := context.WithCancel(context.Background())
+			cancel()
+			err := waitForOperatorAuthWebhookCAConvergence(cancelled, clientset, convergenceConfig(), []byte(secretCA), writer)
+			Expect(err).To(MatchError(context.Canceled),
+				"a cancelled parent context must propagate as-is, not as a convergence timeout")
+			Expect(writer.String()).ToNot(ContainSubstring("collecting operator controller logs"),
+				"cancellation must not spend the diagnostics budget or misreport the operator as pre-#701")
+		})
 	})
 })
 
