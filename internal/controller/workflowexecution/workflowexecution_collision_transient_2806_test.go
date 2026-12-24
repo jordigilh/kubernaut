@@ -124,8 +124,9 @@ var _ = Describe("Tekton collision verification read contract (#2806)", func() {
 			"a verification read error on a backend the create proved exists is never terminal evidence")
 		Expect(got.Status.FailureReason).To(BeEmpty(),
 			"no terminal mark was applied at all — RaceConditionError is reserved for verified identity mismatches")
-		Expect(persistRecorderEvents(reconciler)).To(ContainElement(ContainSubstring("ServiceUnavailable")),
-			"the CollisionUnverified event carries the failure cause for diagnosis")
+		Expect(persistRecorderEvents(reconciler)).To(ContainElement(
+			And(ContainSubstring("CollisionUnverified"), ContainSubstring("ServiceUnavailable"))),
+			"the same CollisionUnverified event carries the failure cause for diagnosis")
 	})
 
 	It("UT-WE-2806-002 [BR-WE-002]: AlreadyExists + Forbidden verification read also requeues — a failed read is never terminal evidence regardless of class", func() {
@@ -142,8 +143,9 @@ var _ = Describe("Tekton collision verification read contract (#2806)", func() {
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
 		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending))
 		Expect(got.Status.FailureReason).To(BeEmpty())
-		Expect(persistRecorderEvents(reconciler)).To(ContainElement(ContainSubstring("forbidden")),
-			"the CollisionUnverified event carries the Forbidden cause for diagnosis")
+		Expect(persistRecorderEvents(reconciler)).To(ContainElement(
+			And(ContainSubstring("CollisionUnverified"), ContainSubstring("forbidden"))),
+			"the same CollisionUnverified event carries the Forbidden cause for diagnosis")
 	})
 
 	It("UT-WE-2806-003 [BR-WE-002]: a VERIFIED foreign-owner PipelineRun still terminal-marks Deduplicated — terminal marks stay reserved for verified reads", func() {
