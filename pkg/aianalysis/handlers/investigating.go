@@ -26,6 +26,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -381,6 +382,18 @@ func (h *InvestigatingHandler) checkInvestigationTimeout(ctx context.Context, an
 	analysis.Status.Reason = aianalysisv1.ReasonTransientError
 	analysis.Status.SubReason = aianalysisv1.SubReasonTransientError
 	analysis.Status.Message = fmt.Sprintf(timeoutMsgFmt, elapsed.Truncate(time.Second), limitDesc)
+	// #2923 (CodeRabbit PR #2929 review): persist a backstop-specific marker
+	// alongside the failure commit — the late-result observation requires it,
+	// because a Failed analysis alone does not establish that a result
+	// arrived late (an ordinary processed-but-RCA-incomplete result is also
+	// deliberately committed as Failed).
+	meta.SetStatusCondition(&analysis.Status.Conditions, metav1.Condition{
+		Type:               aianalysis.ConditionBackstopExceeded,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: analysis.Generation,
+		Reason:             aianalysis.ReasonBackstopExceeded,
+		Message:            fmt.Sprintf(timeoutMsgFmt, elapsed.Truncate(time.Second), limitDesc),
+	})
 
 	// BR-AUDIT-005 Gap #7 / Issue #2176: this terminal-failure path previously
 	// did not emit a failure audit event, unlike every other checkInvestigationTimeout

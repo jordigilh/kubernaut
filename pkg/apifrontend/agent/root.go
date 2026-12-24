@@ -167,6 +167,11 @@ func coreToolConstructors(cfg AgentConfig) []toolConstructor {
 				Triager:       cfg.Triager,
 				ScopeChecker:  cfg.ScopeChecker,
 				ClusterLister: cfg.ClusterRegistry,
+				// #2853 (AF-CRIT-2): AF-side per-user concurrent session
+				// cap, the same UserLimiter instance the MCP bridge lane and
+				// the newRateLimitGuard use, so both investigate lanes count
+				// against one per-user budget.
+				SessionLimiter: cfg.UserLimiter,
 			}, cfg.RESTMapper)
 		}},
 		{"discover_workflows", func() (tool.Tool, error) { return tools.NewDiscoverWorkflowsTool(mcpC) }},

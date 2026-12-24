@@ -68,7 +68,8 @@ var _ = Describe("StatusHandler JSON-RPC parsing", func() {
 		Expect(rec2.Body.String()).NotTo(ContainSubstring(`\u003c`))
 	})
 
-	It("UT-AF-1460-002: missing rr_id returns JSON-RPC error -32602", func() {		body := map[string]any{
+	It("UT-AF-1460-002: missing rr_id returns JSON-RPC error -32602", func() {
+		body := map[string]any{
 			"jsonrpc": "2.0",
 			"id":      "status-2",
 			"method":  "status/subscribe",

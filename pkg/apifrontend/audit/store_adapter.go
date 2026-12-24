@@ -196,6 +196,7 @@ var typedPayloadEvents = map[EventType]bool{
 	EventConsoleExecutionVerificationRead:    true,
 	EventConsoleExecutionHistoryListRead:     true,
 	EventConsoleExecutionHistoryGetRead:      true,
+	EventConsoleSessionTranscriptRead:        true,
 	EventFollowupSessionStarted:              true,
 	EventFollowupQueryReceived:               true,
 	EventFollowupAnswerDelivered:             true,
@@ -263,7 +264,11 @@ func isConsoleReadFailure(e *Event) bool {
 	switch e.Type {
 	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead,
 		EventConsoleWorkflowListRead, EventConsoleWorkflowGetRead, EventConsolePolicyContextRead,
-		EventConsoleClusterListRead, EventConsoleClusterGetRead:
+		EventConsoleClusterListRead, EventConsoleClusterGetRead,
+		// #2903: the transcript read has no partial/stale semantics — only
+		// success and empty are non-failure outcomes (truncated completeness
+		// rides the payload, not the state).
+		EventConsoleSessionTranscriptRead:
 		return state != consoleReadSuccessState && state != consoleReadEmptyState
 	case EventConsoleAuditLifecycleRead:
 		// #2749 review finding 2: a partial page (has_more=true) is normal
@@ -347,6 +352,7 @@ var actionMap = map[EventType]string{
 	EventConsoleExecutionVerificationRead:    "read",
 	EventConsoleExecutionHistoryListRead:     "read",
 	EventConsoleExecutionHistoryGetRead:      "read",
+	EventConsoleSessionTranscriptRead:        "read",
 }
 
 func eventAction(t EventType) string {
@@ -413,6 +419,7 @@ var eventDataBuilders = map[EventType]eventDataBuilder{
 	EventConsoleExecutionVerificationRead:    buildConsoleExecutionVerificationReadPayload,
 	EventConsoleExecutionHistoryListRead:     buildConsoleExecutionHistoryListReadPayload,
 	EventConsoleExecutionHistoryGetRead:      buildConsoleExecutionHistoryGetReadPayload,
+	EventConsoleSessionTranscriptRead:        buildConsoleSessionTranscriptReadPayload,
 	EventFollowupSessionStarted:              buildFollowupSessionStartedPayload,
 	EventFollowupQueryReceived:               buildFollowupQueryReceivedPayload,
 	EventFollowupAnswerDelivered:             buildFollowupAnswerDeliveredPayload,
@@ -490,12 +497,32 @@ func buildSessionCreatedPayload(e *Event) ogenclient.AuditEventRequestEventData 
 
 func buildSessionPhaseChangedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
-	return ogenclient.NewApifrontendSessionPhaseChangedPayloadAuditEventRequestEventData(ogenclient.ApifrontendSessionPhaseChangedPayload{
+	p := ogenclient.ApifrontendSessionPhaseChangedPayload{
 		EventType: ogenclient.ApifrontendSessionPhaseChangedPayloadEventTypeApifrontendSessionPhaseChanged,
 		SessionID: detailStr(d, "session_id"),
 		FromPhase: detailStr(d, "from_phase"),
 		ToPhase:   detailStr(d, "to_phase"),
-	})
+	}
+	// Issue #2918: persist the statemachine recovery's degraded marker
+	// ("unresolved" = transient-verification path, "true" =
+	// committed-but-degraded) so the stored AU-12 trail distinguishes
+	// confirmed, degraded-confirmed, and unresolved transitions. The
+	// emission lands via PR #2908 (not yet merged at this branch's base);
+	// this builder is the persistence contract that emission writes into.
+	// Absent key leaves the field unset — never an empty string.
+	// Containment follows the ambiguityReasonValue precedent (DD-AF-012):
+	// the marker has no safe default semantic, so an out-of-contract value
+	// (including "") is skipped and the AU-12 event for the transition stays
+	// persistable.
+	if v, ok := d["degraded"]; ok {
+		switch ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v) {
+		case ogenclient.ApifrontendSessionPhaseChangedPayloadDegradedUnresolved,
+			ogenclient.ApifrontendSessionPhaseChangedPayloadDegradedTrue:
+			p.Degraded = ogenclient.NewOptApifrontendSessionPhaseChangedPayloadDegraded(
+				ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v))
+		}
+	}
+	return ogenclient.NewApifrontendSessionPhaseChangedPayloadAuditEventRequestEventData(p)
 }
 
 func buildSessionDeletedPayload(e *Event) ogenclient.AuditEventRequestEventData {
@@ -792,6 +819,32 @@ func buildConsoleAuditLifecycleReadPayload(e *Event) ogenclient.AuditEventReques
 	return ogenclient.NewApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData(payload)
 }
 
+func buildConsoleSessionTranscriptReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	// #2903 (BR-INTERACTIVE-013, AU-2/AU-3, AC-6): the transcript read's
+	// own audit trail. The session id is fingerprinted, never echoed raw;
+	// as_of carries the inclusive timestamp floor the resync requested.
+	payload := ogenclient.ApifrontendConsoleSessionTranscriptReadPayload{
+		EventType:   ogenclient.ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead,
+		ResultState: ogenclient.ApifrontendConsoleSessionTranscriptReadPayloadResultState(consoleResultState(e)),
+		Truncated:   ogenclient.NewOptBool(detailStr(e.Detail, "truncated") == "true"),
+		RequestID:   ogenclient.NewOptString(e.RequestID),
+	}
+	if fingerprint := detailStr(e.Detail, "session_fingerprint"); fingerprint != "" {
+		payload.SessionFingerprint = ogenclient.NewOptString(opaqueFingerprint(fingerprint))
+	}
+	if asOf := detailStr(e.Detail, "as_of"); asOf != "" {
+		payload.AsOf = ogenclient.NewOptString(asOf)
+	}
+	// An explicit event_count=0 is a recorded fact (an over-budget or empty
+	// read), not an absent one: set the optional field whenever the emitter
+	// recorded a count, so a stored zero stays distinguishable from an
+	// unrecorded count (#2903 CodeRabbit review).
+	if _, ok := e.Detail["event_count"]; ok {
+		payload.EventCount = ogenclient.NewOptInt64(int64(detailInt(e.Detail, "event_count")))
+	}
+	return ogenclient.NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData(payload)
+}
+
 func buildConsoleClusterListReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	return ogenclient.NewApifrontendConsoleClusterListReadPayloadAuditEventRequestEventData(
 		ogenclient.ApifrontendConsoleClusterListReadPayload{
@@ -951,6 +1004,16 @@ func consoleResultState(e *Event) string {
 		return consoleResultStateUnavailable
 	}
 	switch state {
+	// CONTRACT NOTE (ocr-gate round-16): the transcript-read event's
+	// result_state OpenAPI enum (api/openapi/data-storage-v1.yaml) permits
+	// only [success, empty, unavailable, forbidden, not_found]. "partial"
+	// and "stale" are kept in this pass-through for the OTHER console
+	// read families this builder serves; the transcript read's state
+	// vocabulary is pinned to the enum (inventory states emitted by
+	// pkg/apifrontend/sessiontranscript), so they are unreachable for
+	// this event type today. If a future transcript path ever emits one,
+	// DS rejects the payload wholesale and the audit record is LOST
+	// (AU-9) — extend the enum before extending the vocabulary.
 	case "success", "empty", "partial", "stale", consoleResultStateUnavailable, "forbidden", "not_found":
 		return state
 	default:

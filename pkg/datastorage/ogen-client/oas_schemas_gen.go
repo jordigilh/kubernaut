@@ -4662,7 +4662,8 @@ func (s *AIAnalysisApprovalDecisionPayload) SetWorkflowID(val OptString) {
 	s.WorkflowID = val
 }
 
-// Type-safe audit event payload for AIAnalysis (analysis.completed, analysis.failed).
+// Type-safe audit event payload for AIAnalysis (analysis.completed, analysis.failed,
+// analysis.late_result_observed).
 // Ref: #/components/schemas/AIAnalysisAuditPayload
 type AIAnalysisAuditPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -4694,7 +4695,15 @@ type AIAnalysisAuditPayload struct {
 	// configuration.
 	WorkflowRationale OptString `json:"workflow_rationale"`
 	// Selection confidence only; omitted when unknown, never inherited from RCA.
-	WorkflowSelectionConfidence OptFloat64                                       `json:"workflow_selection_confidence"`
+	WorkflowSelectionConfidence OptFloat64 `json:"workflow_selection_confidence"`
+	// KA session ID of the late terminal result (late_result_observed only).
+	SessionID OptString `json:"session_id"`
+	// Observed AgentSession phase (late_result_observed only).
+	AgentSessionPhase OptString `json:"agent_session_phase"`
+	// AgentSession Status.CompletedAt as observed (late_result_observed only).
+	AgentSessionCompletedAt OptDateTime `json:"agent_session_completed_at"`
+	// AIAnalysis Status.CompletedAt (its own terminal commit; late_result_observed only).
+	AnalysisCompletedAt         OptDateTime                                      `json:"analysis_completed_at"`
 	RepeatJustification         OptRepeatJustification                           `json:"repeat_justification"`
 	RepeatJustificationRequired OptBool                                          `json:"repeat_justification_required"`
 	PriorWorkflowMatch          OptBool                                          `json:"prior_workflow_match"`
@@ -4779,6 +4788,26 @@ func (s *AIAnalysisAuditPayload) GetWorkflowRationale() OptString {
 // GetWorkflowSelectionConfidence returns the value of WorkflowSelectionConfidence.
 func (s *AIAnalysisAuditPayload) GetWorkflowSelectionConfidence() OptFloat64 {
 	return s.WorkflowSelectionConfidence
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *AIAnalysisAuditPayload) GetSessionID() OptString {
+	return s.SessionID
+}
+
+// GetAgentSessionPhase returns the value of AgentSessionPhase.
+func (s *AIAnalysisAuditPayload) GetAgentSessionPhase() OptString {
+	return s.AgentSessionPhase
+}
+
+// GetAgentSessionCompletedAt returns the value of AgentSessionCompletedAt.
+func (s *AIAnalysisAuditPayload) GetAgentSessionCompletedAt() OptDateTime {
+	return s.AgentSessionCompletedAt
+}
+
+// GetAnalysisCompletedAt returns the value of AnalysisCompletedAt.
+func (s *AIAnalysisAuditPayload) GetAnalysisCompletedAt() OptDateTime {
+	return s.AnalysisCompletedAt
 }
 
 // GetRepeatJustification returns the value of RepeatJustification.
@@ -4906,6 +4935,26 @@ func (s *AIAnalysisAuditPayload) SetWorkflowSelectionConfidence(val OptFloat64) 
 	s.WorkflowSelectionConfidence = val
 }
 
+// SetSessionID sets the value of SessionID.
+func (s *AIAnalysisAuditPayload) SetSessionID(val OptString) {
+	s.SessionID = val
+}
+
+// SetAgentSessionPhase sets the value of AgentSessionPhase.
+func (s *AIAnalysisAuditPayload) SetAgentSessionPhase(val OptString) {
+	s.AgentSessionPhase = val
+}
+
+// SetAgentSessionCompletedAt sets the value of AgentSessionCompletedAt.
+func (s *AIAnalysisAuditPayload) SetAgentSessionCompletedAt(val OptDateTime) {
+	s.AgentSessionCompletedAt = val
+}
+
+// SetAnalysisCompletedAt sets the value of AnalysisCompletedAt.
+func (s *AIAnalysisAuditPayload) SetAnalysisCompletedAt(val OptDateTime) {
+	s.AnalysisCompletedAt = val
+}
+
 // SetRepeatJustification sets the value of RepeatJustification.
 func (s *AIAnalysisAuditPayload) SetRepeatJustification(val OptRepeatJustification) {
 	s.RepeatJustification = val
@@ -4965,8 +5014,9 @@ func (s *AIAnalysisAuditPayload) SetErrorDetails(val OptErrorDetails) {
 type AIAnalysisAuditPayloadEventType string
 
 const (
-	AIAnalysisAuditPayloadEventTypeAianalysisAnalysisCompleted AIAnalysisAuditPayloadEventType = "aianalysis.analysis.completed"
-	AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed    AIAnalysisAuditPayloadEventType = "aianalysis.analysis.failed"
+	AIAnalysisAuditPayloadEventTypeAianalysisAnalysisCompleted          AIAnalysisAuditPayloadEventType = "aianalysis.analysis.completed"
+	AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed             AIAnalysisAuditPayloadEventType = "aianalysis.analysis.failed"
+	AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved AIAnalysisAuditPayloadEventType = "aianalysis.analysis.late_result_observed"
 )
 
 // AllValues returns all AIAnalysisAuditPayloadEventType values.
@@ -4974,6 +5024,7 @@ func (AIAnalysisAuditPayloadEventType) AllValues() []AIAnalysisAuditPayloadEvent
 	return []AIAnalysisAuditPayloadEventType{
 		AIAnalysisAuditPayloadEventTypeAianalysisAnalysisCompleted,
 		AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed,
+		AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved,
 	}
 }
 
@@ -4983,6 +5034,8 @@ func (s AIAnalysisAuditPayloadEventType) MarshalText() ([]byte, error) {
 	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisCompleted:
 		return []byte(s), nil
 	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed:
+		return []byte(s), nil
+	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -4997,6 +5050,9 @@ func (s *AIAnalysisAuditPayloadEventType) UnmarshalText(data []byte) error {
 		return nil
 	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed:
 		*s = AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed
+		return nil
+	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved:
+		*s = AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -10104,6 +10160,201 @@ func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) Unmar
 	}
 }
 
+// Authenticated Console session-transcript as-of read result (BR-INTERACTIVE-013 chat resync,
+// AU-2/AU-3 attribution, AC-6 narrow kubernaut_get_session_transcript grant + session ownership, Issue
+// #2903).
+// Ref: #/components/schemas/ApifrontendConsoleSessionTranscriptReadPayload
+type ApifrontendConsoleSessionTranscriptReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsoleSessionTranscriptReadPayloadEventType `json:"event_type"`
+	// Bounded Console result state; loading is client-only. not_found covers unknown sessions and sessions
+	// lost to a restart of the process-bound store or terminal retention deletion (never an empty
+	// stand-in).
+	ResultState ApifrontendConsoleSessionTranscriptReadPayloadResultState `json:"result_state"`
+	// Opaque fingerprint of the queried session ID, never the raw id.
+	SessionFingerprint OptString `json:"session_fingerprint"`
+	// RFC3339 as-of marker (inclusive timestamp floor) when the read requested one; empty when the read
+	// requested the whole window.
+	AsOf OptString `json:"as_of"`
+	// Number of transcript events served by the read.
+	EventCount OptInt64 `json:"event_count"`
+	// True when the tail window cut events satisfying the as-of floor (honest completeness signal; no
+	// backward paging exists).
+	Truncated OptBool `json:"truncated"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetEventType() ApifrontendConsoleSessionTranscriptReadPayloadEventType {
+	return s.EventType
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetResultState() ApifrontendConsoleSessionTranscriptReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetSessionFingerprint returns the value of SessionFingerprint.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetSessionFingerprint() OptString {
+	return s.SessionFingerprint
+}
+
+// GetAsOf returns the value of AsOf.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetAsOf() OptString {
+	return s.AsOf
+}
+
+// GetEventCount returns the value of EventCount.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetEventCount() OptInt64 {
+	return s.EventCount
+}
+
+// GetTruncated returns the value of Truncated.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetTruncated() OptBool {
+	return s.Truncated
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetEventType(val ApifrontendConsoleSessionTranscriptReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetResultState(val ApifrontendConsoleSessionTranscriptReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetSessionFingerprint sets the value of SessionFingerprint.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetSessionFingerprint(val OptString) {
+	s.SessionFingerprint = val
+}
+
+// SetAsOf sets the value of AsOf.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetAsOf(val OptString) {
+	s.AsOf = val
+}
+
+// SetEventCount sets the value of EventCount.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetEventCount(val OptInt64) {
+	s.EventCount = val
+}
+
+// SetTruncated sets the value of Truncated.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetTruncated(val OptBool) {
+	s.Truncated = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsoleSessionTranscriptReadPayloadEventType string
+
+const (
+	ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead ApifrontendConsoleSessionTranscriptReadPayloadEventType = "apifrontend.console.session_transcript_read"
+)
+
+// AllValues returns all ApifrontendConsoleSessionTranscriptReadPayloadEventType values.
+func (ApifrontendConsoleSessionTranscriptReadPayloadEventType) AllValues() []ApifrontendConsoleSessionTranscriptReadPayloadEventType {
+	return []ApifrontendConsoleSessionTranscriptReadPayloadEventType{
+		ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleSessionTranscriptReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleSessionTranscriptReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleSessionTranscriptReadPayloadEventType(data) {
+	case ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only. not_found covers unknown sessions and sessions
+// lost to a restart of the process-bound store or terminal retention deletion (never an empty
+// stand-in).
+type ApifrontendConsoleSessionTranscriptReadPayloadResultState string
+
+const (
+	ApifrontendConsoleSessionTranscriptReadPayloadResultStateSuccess     ApifrontendConsoleSessionTranscriptReadPayloadResultState = "success"
+	ApifrontendConsoleSessionTranscriptReadPayloadResultStateEmpty       ApifrontendConsoleSessionTranscriptReadPayloadResultState = "empty"
+	ApifrontendConsoleSessionTranscriptReadPayloadResultStateUnavailable ApifrontendConsoleSessionTranscriptReadPayloadResultState = "unavailable"
+	ApifrontendConsoleSessionTranscriptReadPayloadResultStateForbidden   ApifrontendConsoleSessionTranscriptReadPayloadResultState = "forbidden"
+	ApifrontendConsoleSessionTranscriptReadPayloadResultStateNotFound    ApifrontendConsoleSessionTranscriptReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsoleSessionTranscriptReadPayloadResultState values.
+func (ApifrontendConsoleSessionTranscriptReadPayloadResultState) AllValues() []ApifrontendConsoleSessionTranscriptReadPayloadResultState {
+	return []ApifrontendConsoleSessionTranscriptReadPayloadResultState{
+		ApifrontendConsoleSessionTranscriptReadPayloadResultStateSuccess,
+		ApifrontendConsoleSessionTranscriptReadPayloadResultStateEmpty,
+		ApifrontendConsoleSessionTranscriptReadPayloadResultStateUnavailable,
+		ApifrontendConsoleSessionTranscriptReadPayloadResultStateForbidden,
+		ApifrontendConsoleSessionTranscriptReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleSessionTranscriptReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleSessionTranscriptReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleSessionTranscriptReadPayloadResultState(data) {
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Authenticated Console workflow-catalog exact-version read result (BR-AUDIT-005, AU-2/AU-3, Issue.
 // Ref: #/components/schemas/ApifrontendConsoleWorkflowGetReadPayload
 type ApifrontendConsoleWorkflowGetReadPayload struct {
@@ -12725,6 +12976,11 @@ type ApifrontendSessionPhaseChangedPayload struct {
 	FromPhase string `json:"from_phase"`
 	// New phase.
 	ToPhase string `json:"to_phase"`
+	// Statemachine recovery degraded marker (Issue #2918). Present only when the transition was emitted by
+	// the ambiguous-commit recovery: "unresolved" for the transient-verification path (optimistic, not yet
+	// confirmed), "true" for the committed-but-degraded path. Absent for ordinary confirmed transitions
+	// (AU-3/AU-12, BR-AUDIT-005).
+	Degraded OptApifrontendSessionPhaseChangedPayloadDegraded `json:"degraded"`
 }
 
 // GetEventType returns the value of EventType.
@@ -12747,6 +13003,11 @@ func (s *ApifrontendSessionPhaseChangedPayload) GetToPhase() string {
 	return s.ToPhase
 }
 
+// GetDegraded returns the value of Degraded.
+func (s *ApifrontendSessionPhaseChangedPayload) GetDegraded() OptApifrontendSessionPhaseChangedPayloadDegraded {
+	return s.Degraded
+}
+
 // SetEventType sets the value of EventType.
 func (s *ApifrontendSessionPhaseChangedPayload) SetEventType(val ApifrontendSessionPhaseChangedPayloadEventType) {
 	s.EventType = val
@@ -12765,6 +13026,56 @@ func (s *ApifrontendSessionPhaseChangedPayload) SetFromPhase(val string) {
 // SetToPhase sets the value of ToPhase.
 func (s *ApifrontendSessionPhaseChangedPayload) SetToPhase(val string) {
 	s.ToPhase = val
+}
+
+// SetDegraded sets the value of Degraded.
+func (s *ApifrontendSessionPhaseChangedPayload) SetDegraded(val OptApifrontendSessionPhaseChangedPayloadDegraded) {
+	s.Degraded = val
+}
+
+// Statemachine recovery degraded marker (Issue #2918). Present only when the transition was emitted by
+// the ambiguous-commit recovery: "unresolved" for the transient-verification path (optimistic, not yet
+// confirmed), "true" for the committed-but-degraded path. Absent for ordinary confirmed transitions
+// (AU-3/AU-12, BR-AUDIT-005).
+type ApifrontendSessionPhaseChangedPayloadDegraded string
+
+const (
+	ApifrontendSessionPhaseChangedPayloadDegradedUnresolved ApifrontendSessionPhaseChangedPayloadDegraded = "unresolved"
+	ApifrontendSessionPhaseChangedPayloadDegradedTrue       ApifrontendSessionPhaseChangedPayloadDegraded = "true"
+)
+
+// AllValues returns all ApifrontendSessionPhaseChangedPayloadDegraded values.
+func (ApifrontendSessionPhaseChangedPayloadDegraded) AllValues() []ApifrontendSessionPhaseChangedPayloadDegraded {
+	return []ApifrontendSessionPhaseChangedPayloadDegraded{
+		ApifrontendSessionPhaseChangedPayloadDegradedUnresolved,
+		ApifrontendSessionPhaseChangedPayloadDegradedTrue,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendSessionPhaseChangedPayloadDegraded) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendSessionPhaseChangedPayloadDegradedUnresolved:
+		return []byte(s), nil
+	case ApifrontendSessionPhaseChangedPayloadDegradedTrue:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendSessionPhaseChangedPayloadDegraded) UnmarshalText(data []byte) error {
+	switch ApifrontendSessionPhaseChangedPayloadDegraded(data) {
+	case ApifrontendSessionPhaseChangedPayloadDegradedUnresolved:
+		*s = ApifrontendSessionPhaseChangedPayloadDegradedUnresolved
+		return nil
+	case ApifrontendSessionPhaseChangedPayloadDegradedTrue:
+		*s = ApifrontendSessionPhaseChangedPayloadDegradedTrue
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Event type for discriminator (matches parent event_type).
@@ -14901,6 +15212,7 @@ type AuditEventEventData struct {
 	ApifrontendConsoleExecutionVerificationReadPayload    ApifrontendConsoleExecutionVerificationReadPayload
 	ApifrontendConsoleExecutionHistoryListReadPayload     ApifrontendConsoleExecutionHistoryListReadPayload
 	ApifrontendConsoleExecutionHistoryGetReadPayload      ApifrontendConsoleExecutionHistoryGetReadPayload
+	ApifrontendConsoleSessionTranscriptReadPayload        ApifrontendConsoleSessionTranscriptReadPayload
 	ApifrontendFollowupSessionStartedPayload              ApifrontendFollowupSessionStartedPayload
 	ApifrontendFollowupQueryReceivedPayload               ApifrontendFollowupQueryReceivedPayload
 	ApifrontendFollowupAnswerDeliveredPayload             ApifrontendFollowupAnswerDeliveredPayload
@@ -14962,6 +15274,7 @@ const (
 	AuditEventEventDataSignalprocessingSignalProcessedAuditEventEventData            AuditEventEventDataType = "signalprocessing.signal.processed"
 	AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData                AuditEventEventDataType = "aianalysis.analysis.completed"
 	AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData                   AuditEventEventDataType = "aianalysis.analysis.failed"
+	AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData       AuditEventEventDataType = "aianalysis.analysis.late_result_observed"
 	AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData          AuditEventEventDataType = "workflowexecution.execution.started"
 	AuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData         AuditEventEventDataType = "workflowexecution.phase.transitioned"
 	AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData        AuditEventEventDataType = "workflowexecution.selection.completed"
@@ -15098,6 +15411,7 @@ const (
 	ApifrontendConsoleExecutionVerificationReadPayloadAuditEventEventData            AuditEventEventDataType = "apifrontend.console.execution_verification_read"
 	ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventEventData             AuditEventEventDataType = "apifrontend.console.execution_history_list_read"
 	ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData              AuditEventEventDataType = "apifrontend.console.execution_history_get_read"
+	ApifrontendConsoleSessionTranscriptReadPayloadAuditEventEventData                AuditEventEventDataType = "apifrontend.console.session_transcript_read"
 	ApifrontendFollowupSessionStartedPayloadAuditEventEventData                      AuditEventEventDataType = "apifrontend.followup.session_started"
 	ApifrontendFollowupQueryReceivedPayloadAuditEventEventData                       AuditEventEventDataType = "apifrontend.followup.query_received"
 	ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData                     AuditEventEventDataType = "apifrontend.followup.answer_delivered"
@@ -15159,7 +15473,7 @@ func (s AuditEventEventData) IsSignalProcessingAuditPayload() bool {
 // IsAIAnalysisAuditPayload reports whether AuditEventEventData is AIAnalysisAuditPayload.
 func (s AuditEventEventData) IsAIAnalysisAuditPayload() bool {
 	switch s.Type {
-	case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData, AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData:
+	case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData, AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData, AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData:
 		return true
 	default:
 		return false
@@ -15761,6 +16075,11 @@ func (s AuditEventEventData) IsApifrontendConsoleExecutionHistoryGetReadPayload(
 	return s.Type == ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData
 }
 
+// IsApifrontendConsoleSessionTranscriptReadPayload reports whether AuditEventEventData is ApifrontendConsoleSessionTranscriptReadPayload.
+func (s AuditEventEventData) IsApifrontendConsoleSessionTranscriptReadPayload() bool {
+	return s.Type == ApifrontendConsoleSessionTranscriptReadPayloadAuditEventEventData
+}
+
 // IsApifrontendFollowupSessionStartedPayload reports whether AuditEventEventData is ApifrontendFollowupSessionStartedPayload.
 func (s AuditEventEventData) IsApifrontendFollowupSessionStartedPayload() bool {
 	return s.Type == ApifrontendFollowupSessionStartedPayloadAuditEventEventData
@@ -16156,6 +16475,13 @@ func NewAuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData(v AIAn
 func NewAuditEventEventDataAianalysisAnalysisFailedAuditEventEventData(v AIAnalysisAuditPayload) AuditEventEventData {
 	var s AuditEventEventData
 	s.SetAIAnalysisAuditPayload(AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData, v)
+	return s
+}
+
+// NewAuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData returns new AuditEventEventData from AIAnalysisAuditPayload.
+func NewAuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData(v AIAnalysisAuditPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetAIAnalysisAuditPayload(AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData, v)
 	return s
 }
 
@@ -18697,6 +19023,27 @@ func NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData(v Ap
 	return s
 }
 
+// SetApifrontendConsoleSessionTranscriptReadPayload sets AuditEventEventData to ApifrontendConsoleSessionTranscriptReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsoleSessionTranscriptReadPayload(v ApifrontendConsoleSessionTranscriptReadPayload) {
+	s.Type = ApifrontendConsoleSessionTranscriptReadPayloadAuditEventEventData
+	s.ApifrontendConsoleSessionTranscriptReadPayload = v
+}
+
+// GetApifrontendConsoleSessionTranscriptReadPayload returns ApifrontendConsoleSessionTranscriptReadPayload and true boolean if AuditEventEventData is ApifrontendConsoleSessionTranscriptReadPayload.
+func (s AuditEventEventData) GetApifrontendConsoleSessionTranscriptReadPayload() (v ApifrontendConsoleSessionTranscriptReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleSessionTranscriptReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleSessionTranscriptReadPayload, true
+}
+
+// NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsoleSessionTranscriptReadPayload.
+func NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventEventData(v ApifrontendConsoleSessionTranscriptReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsoleSessionTranscriptReadPayload(v)
+	return s
+}
+
 // SetApifrontendFollowupSessionStartedPayload sets AuditEventEventData to ApifrontendFollowupSessionStartedPayload.
 func (s *AuditEventEventData) SetApifrontendFollowupSessionStartedPayload(v ApifrontendFollowupSessionStartedPayload) {
 	s.Type = ApifrontendFollowupSessionStartedPayloadAuditEventEventData
@@ -19865,6 +20212,7 @@ type AuditEventRequestEventData struct {
 	ApifrontendConsoleExecutionVerificationReadPayload    ApifrontendConsoleExecutionVerificationReadPayload
 	ApifrontendConsoleExecutionHistoryListReadPayload     ApifrontendConsoleExecutionHistoryListReadPayload
 	ApifrontendConsoleExecutionHistoryGetReadPayload      ApifrontendConsoleExecutionHistoryGetReadPayload
+	ApifrontendConsoleSessionTranscriptReadPayload        ApifrontendConsoleSessionTranscriptReadPayload
 	ApifrontendFollowupSessionStartedPayload              ApifrontendFollowupSessionStartedPayload
 	ApifrontendFollowupQueryReceivedPayload               ApifrontendFollowupQueryReceivedPayload
 	ApifrontendFollowupAnswerDeliveredPayload             ApifrontendFollowupAnswerDeliveredPayload
@@ -19926,6 +20274,7 @@ const (
 	AuditEventRequestEventDataSignalprocessingSignalProcessedAuditEventRequestEventData            AuditEventRequestEventDataType = "signalprocessing.signal.processed"
 	AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData                AuditEventRequestEventDataType = "aianalysis.analysis.completed"
 	AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData                   AuditEventRequestEventDataType = "aianalysis.analysis.failed"
+	AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData       AuditEventRequestEventDataType = "aianalysis.analysis.late_result_observed"
 	AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData          AuditEventRequestEventDataType = "workflowexecution.execution.started"
 	AuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData         AuditEventRequestEventDataType = "workflowexecution.phase.transitioned"
 	AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData        AuditEventRequestEventDataType = "workflowexecution.selection.completed"
@@ -20062,6 +20411,7 @@ const (
 	ApifrontendConsoleExecutionVerificationReadPayloadAuditEventRequestEventData                   AuditEventRequestEventDataType = "apifrontend.console.execution_verification_read"
 	ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventRequestEventData                    AuditEventRequestEventDataType = "apifrontend.console.execution_history_list_read"
 	ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData                     AuditEventRequestEventDataType = "apifrontend.console.execution_history_get_read"
+	ApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData                       AuditEventRequestEventDataType = "apifrontend.console.session_transcript_read"
 	ApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData                             AuditEventRequestEventDataType = "apifrontend.followup.session_started"
 	ApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData                              AuditEventRequestEventDataType = "apifrontend.followup.query_received"
 	ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData                            AuditEventRequestEventDataType = "apifrontend.followup.answer_delivered"
@@ -20123,7 +20473,7 @@ func (s AuditEventRequestEventData) IsSignalProcessingAuditPayload() bool {
 // IsAIAnalysisAuditPayload reports whether AuditEventRequestEventData is AIAnalysisAuditPayload.
 func (s AuditEventRequestEventData) IsAIAnalysisAuditPayload() bool {
 	switch s.Type {
-	case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData:
+	case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData:
 		return true
 	default:
 		return false
@@ -20725,6 +21075,11 @@ func (s AuditEventRequestEventData) IsApifrontendConsoleExecutionHistoryGetReadP
 	return s.Type == ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData
 }
 
+// IsApifrontendConsoleSessionTranscriptReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleSessionTranscriptReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsoleSessionTranscriptReadPayload() bool {
+	return s.Type == ApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData
+}
+
 // IsApifrontendFollowupSessionStartedPayload reports whether AuditEventRequestEventData is ApifrontendFollowupSessionStartedPayload.
 func (s AuditEventRequestEventData) IsApifrontendFollowupSessionStartedPayload() bool {
 	return s.Type == ApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData
@@ -21120,6 +21475,13 @@ func NewAuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEv
 func NewAuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData(v AIAnalysisAuditPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetAIAnalysisAuditPayload(AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData, v)
+	return s
+}
+
+// NewAuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData returns new AuditEventRequestEventData from AIAnalysisAuditPayload.
+func NewAuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData(v AIAnalysisAuditPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetAIAnalysisAuditPayload(AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData, v)
 	return s
 }
 
@@ -23658,6 +24020,27 @@ func (s AuditEventRequestEventData) GetApifrontendConsoleExecutionHistoryGetRead
 func NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData(v ApifrontendConsoleExecutionHistoryGetReadPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetApifrontendConsoleExecutionHistoryGetReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleSessionTranscriptReadPayload sets AuditEventRequestEventData to ApifrontendConsoleSessionTranscriptReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsoleSessionTranscriptReadPayload(v ApifrontendConsoleSessionTranscriptReadPayload) {
+	s.Type = ApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsoleSessionTranscriptReadPayload = v
+}
+
+// GetApifrontendConsoleSessionTranscriptReadPayload returns ApifrontendConsoleSessionTranscriptReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsoleSessionTranscriptReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsoleSessionTranscriptReadPayload() (v ApifrontendConsoleSessionTranscriptReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleSessionTranscriptReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleSessionTranscriptReadPayload, true
+}
+
+// NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsoleSessionTranscriptReadPayload.
+func NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData(v ApifrontendConsoleSessionTranscriptReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsoleSessionTranscriptReadPayload(v)
 	return s
 }
 
@@ -31540,6 +31923,72 @@ func (s *LLMToolCallPayloadToolArguments) init() LLMToolCallPayloadToolArguments
 	return m
 }
 
+// #2923: one late-result observation reconstructed from an aianalysis.analysis.late_result_observed
+// audit event.
+// Ref: #/components/schemas/LateResultObservation
+type LateResultObservation struct {
+	// KA session ID of the late terminal result.
+	SessionID OptString `json:"session_id"`
+	// Observed AgentSession terminal phase.
+	AgentSessionPhase OptString `json:"agent_session_phase"`
+	// The AgentSession's own completion timestamp.
+	AgentSessionCompletedAt OptDateTime `json:"agent_session_completed_at"`
+	// The AIAnalysis's own terminal-commit timestamp (the backstop failure).
+	AnalysisCompletedAt OptDateTime `json:"analysis_completed_at"`
+	// The audit event's timestamp (when AA observed the late result).
+	ObservedAt OptDateTime `json:"observed_at"`
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *LateResultObservation) GetSessionID() OptString {
+	return s.SessionID
+}
+
+// GetAgentSessionPhase returns the value of AgentSessionPhase.
+func (s *LateResultObservation) GetAgentSessionPhase() OptString {
+	return s.AgentSessionPhase
+}
+
+// GetAgentSessionCompletedAt returns the value of AgentSessionCompletedAt.
+func (s *LateResultObservation) GetAgentSessionCompletedAt() OptDateTime {
+	return s.AgentSessionCompletedAt
+}
+
+// GetAnalysisCompletedAt returns the value of AnalysisCompletedAt.
+func (s *LateResultObservation) GetAnalysisCompletedAt() OptDateTime {
+	return s.AnalysisCompletedAt
+}
+
+// GetObservedAt returns the value of ObservedAt.
+func (s *LateResultObservation) GetObservedAt() OptDateTime {
+	return s.ObservedAt
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *LateResultObservation) SetSessionID(val OptString) {
+	s.SessionID = val
+}
+
+// SetAgentSessionPhase sets the value of AgentSessionPhase.
+func (s *LateResultObservation) SetAgentSessionPhase(val OptString) {
+	s.AgentSessionPhase = val
+}
+
+// SetAgentSessionCompletedAt sets the value of AgentSessionCompletedAt.
+func (s *LateResultObservation) SetAgentSessionCompletedAt(val OptDateTime) {
+	s.AgentSessionCompletedAt = val
+}
+
+// SetAnalysisCompletedAt sets the value of AnalysisCompletedAt.
+func (s *LateResultObservation) SetAnalysisCompletedAt(val OptDateTime) {
+	s.AnalysisCompletedAt = val
+}
+
+// SetObservedAt sets the value of ObservedAt.
+func (s *LateResultObservation) SetObservedAt(val OptDateTime) {
+	s.ObservedAt = val
+}
+
 type ListExecutionHistoryBadRequest RFC7807Problem
 
 func (*ListExecutionHistoryBadRequest) listExecutionHistoryRes() {}
@@ -33731,6 +34180,52 @@ func (o OptApifrontendSessionCompletedPayloadUserDecision) Get() (v ApifrontendS
 
 // Or returns value if set, or given parameter if does not.
 func (o OptApifrontendSessionCompletedPayloadUserDecision) Or(d ApifrontendSessionCompletedPayloadUserDecision) ApifrontendSessionCompletedPayloadUserDecision {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptApifrontendSessionPhaseChangedPayloadDegraded returns new OptApifrontendSessionPhaseChangedPayloadDegraded with value set to v.
+func NewOptApifrontendSessionPhaseChangedPayloadDegraded(v ApifrontendSessionPhaseChangedPayloadDegraded) OptApifrontendSessionPhaseChangedPayloadDegraded {
+	return OptApifrontendSessionPhaseChangedPayloadDegraded{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptApifrontendSessionPhaseChangedPayloadDegraded is optional ApifrontendSessionPhaseChangedPayloadDegraded.
+type OptApifrontendSessionPhaseChangedPayloadDegraded struct {
+	Value ApifrontendSessionPhaseChangedPayloadDegraded
+	Set   bool
+}
+
+// IsSet returns true if OptApifrontendSessionPhaseChangedPayloadDegraded was set.
+func (o OptApifrontendSessionPhaseChangedPayloadDegraded) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptApifrontendSessionPhaseChangedPayloadDegraded) Reset() {
+	var v ApifrontendSessionPhaseChangedPayloadDegraded
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptApifrontendSessionPhaseChangedPayloadDegraded) SetTo(v ApifrontendSessionPhaseChangedPayloadDegraded) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptApifrontendSessionPhaseChangedPayloadDegraded) Get() (v ApifrontendSessionPhaseChangedPayloadDegraded, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptApifrontendSessionPhaseChangedPayloadDegraded) Or(d ApifrontendSessionPhaseChangedPayloadDegraded) ApifrontendSessionPhaseChangedPayloadDegraded {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -39849,6 +40344,12 @@ type ReconstructionResponse struct {
 	// to source clusters (SOC2 CC8.1). Renamed from cluster_name in #1651 (never populated as a display
 	// name in any shipped release; the column's actual intent is the unique cluster identifier).
 	ClusterID OptString `json:"cluster_id"`
+	// #2923 (BR-AUDIT-005 / SOC2 CC7.2 / FedRAMP AU-3): terminal AgentSession results observed after the
+	// AIAnalysis's own checkInvestigationTimeout backstop committed Failed, reconstructed from
+	// aianalysis.analysis.late_result_observed audit events. Empty for remediations without a late result.
+	// The reconstructed RR state is unchanged; these observations are forensic context explaining what
+	// happened to the result.
+	LateResultObservations []LateResultObservation `json:"late_result_observations"`
 }
 
 // GetRemediationRequestYaml returns the value of RemediationRequestYaml.
@@ -39876,6 +40377,11 @@ func (s *ReconstructionResponse) GetClusterID() OptString {
 	return s.ClusterID
 }
 
+// GetLateResultObservations returns the value of LateResultObservations.
+func (s *ReconstructionResponse) GetLateResultObservations() []LateResultObservation {
+	return s.LateResultObservations
+}
+
 // SetRemediationRequestYaml sets the value of RemediationRequestYaml.
 func (s *ReconstructionResponse) SetRemediationRequestYaml(val string) {
 	s.RemediationRequestYaml = val
@@ -39899,6 +40405,11 @@ func (s *ReconstructionResponse) SetCorrelationID(val OptString) {
 // SetClusterID sets the value of ClusterID.
 func (s *ReconstructionResponse) SetClusterID(val OptString) {
 	s.ClusterID = val
+}
+
+// SetLateResultObservations sets the value of LateResultObservations.
+func (s *ReconstructionResponse) SetLateResultObservations(val []LateResultObservation) {
+	s.LateResultObservations = val
 }
 
 func (*ReconstructionResponse) reconstructRemediationRequestRes() {}

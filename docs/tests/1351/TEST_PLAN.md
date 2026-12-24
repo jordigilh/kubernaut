@@ -173,9 +173,12 @@ E2E proves journey --> Interactive takeover → select_workflow → AA poll → 
 |----|-----|---------|----------|---------|
 | UT-AF-1351-001 | BR-RBAC-001 | IA-2, AC-2 | `buildAuthMiddleware` returns deny-all when no JWT AND kubeconfig fails | Requests receive 503 (not pass-through) |
 | UT-AF-1351-002 | BR-RBAC-001 | IA-2, AC-2 | `buildAuthMiddleware` returns deny-all when K8s client creation fails | Requests receive 503 |
-| UT-AF-1351-003 | BR-RBAC-005 | AC-2 | `AcquireSession` called on investigation start | Session count incremented for user |
-| UT-AF-1351-004 | BR-RBAC-005 | AC-2 | `ReleaseSession` called on investigation end/disconnect | Session count decremented |
-| UT-AF-1351-005 | BR-RBAC-005 | AC-2 | Investigation rejected when `AcquireSession` returns false | 429 returned to client |
+| UT-AF-1351-003 | BR-RBAC-005 | AC-2 | `AcquireSession` called on investigation start | Session count incremented for user — **wired #2853** (`pkg/apifrontend/tools/ka_investigate_session_cap_test.go`) |
+| UT-AF-1351-004 | BR-RBAC-005 | AC-2 | `ReleaseSession` called on investigation end/disconnect | Session count decremented — **wired #2853** (cleanup closure + pooled watch exit) |
+| UT-AF-1351-005 | BR-RBAC-005 | AC-2 | Investigation rejected when `AcquireSession` returns false | Typed rate-limit refusal (`httputil.ErrRateLimited` sentinel; never starts the KA session; `ratelimit.denied` tier `user_session` audited; MCP lane surfaces it as an `isError` tool result, the A2A lane as a tool error) — **wired #2853** |
+| UT-AF-1351-006 | BR-RBAC-005 | AC-2 | Same-user reconnection/takeover handback never consumes a second slot | session_active/session_replay result, not a rate-limit refusal — **added #2853** |
+| UT-AF-1351-007 | BR-RBAC-005 | AC-2 | Pooled path holds the slot while the pooled session is live and frees it when the terminal watch ends | Next investigation refused while held, admitted after the watch exits — **added #2853** |
+| UT-AF-1351-008 | BR-RBAC-005 | AC-2 | Blocking collector consuming a terminal event frees the slot immediately (pooled connection kept for discover/select reuse) | Next investigation admitted at once; pooled session not closed — **added #2927 review round** |
 
 #### Resource Management (AF-HIGH-1/2/5)
 
@@ -224,7 +227,7 @@ E2E proves journey --> Interactive takeover → select_workflow → AA poll → 
 | ID | BR | FedRAMP | Scenario | Asserts |
 |----|-----|---------|----------|---------|
 | IT-AF-1351-001 | BR-RBAC-001 | IA-2 | AF startup without kubeconfig returns 503 (not pass-through) | `GET /a2a/invoke` returns 503 |
-| IT-AF-1351-002 | BR-RBAC-005 | AC-2 | Concurrent session limit enforced at A2A layer | N+1th investigation returns 429 |
+| IT-AF-1351-002 | BR-RBAC-005 | AC-2 | Concurrent session limit enforced at A2A layer | N+1th investigation refused with the typed rate-limit sentinel — **wired #2853** (`test/integration/apifrontend/investigation_session_handoff_test.go`; bridge lane in `pkg/apifrontend/handler/mcp_bridge_integration_test.go`, A2A lane in `pkg/apifrontend/agent/root_test.go`) |
 | IT-AF-1351-003 | BR-RBAC-005 | CP-10 | `EvictIdle` goroutine runs in production wiring | Pool size decreases after IdleTTL elapsed |
 
 ### 5.5 Tier 3: E2E Tests — Prove the Journey
@@ -282,7 +285,7 @@ Each bug fix follows RED → GREEN → REFACTOR:
 | httpCompleter in handleCancel | `InvestigateTool.handleCancel` | `cmd/kubernautagent/main.go` (tool construction) | IT-KA-1351-001 |
 | httpCompleter in TimeoutManager | TimeoutManager `onExpire` callback | `cmd/kubernautagent/main.go:1272-1285` | IT-KA-1351-002 |
 | httpCompleter in SessionClosedHandler | disconnect callback | `cmd/kubernautagent/main.go:1294-1335` | IT-KA-1351-003 |
-| AcquireSession in A2A handler | `HandleInvestigateMCP` | `pkg/apifrontend/tools/ka_investigate_mcp.go` | IT-AF-1351-002 |
+| AcquireSession in A2A handler | `HandleInvestigateMCP` | `pkg/apifrontend/tools/ka_investigate_mcp.go` | IT-AF-1351-002 (**wired #2853**: both lanes pass a shared `UserLimiter` via `InvestigateConfig.SessionLimiter` — `pkg/apifrontend/handler/mcp_bridge.go` and `pkg/apifrontend/agent/root.go`) |
 | EvictIdle goroutine | startup | `cmd/apifrontend/main.go` (pool lifecycle) | IT-AF-1351-003 |
 | WithMaxInvestigationDuration(cfg) | handler construction | `cmd/aianalysis/main.go:281-286` | IT-AA-1351-001 |
 | ConsecutiveFailures reset | poll success path | `pkg/aianalysis/handlers/investigating.go` | IT-AA-1351-002 |

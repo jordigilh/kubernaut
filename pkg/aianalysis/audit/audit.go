@@ -30,6 +30,7 @@ import (
 	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
+	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
@@ -42,6 +43,13 @@ import (
 const (
 	EventTypeAnalysisCompleted = "aianalysis.analysis.completed"
 	EventTypeAnalysisFailed    = "aianalysis.analysis.failed"
+	// EventTypeAnalysisLateResultObserved is the #2923 deep-tail event: AA
+	// observed a terminal AgentSession result that arrived after AA's own
+	// checkInvestigationTimeout backstop committed PhaseFailed. The analysis
+	// stays Failed; the event exists so BR-AUDIT-005 correlation-keyed
+	// reconstruction (SOC2 CC7.2, FedRAMP AU-2/AU-3) explains what happened
+	// to the result instead of leaving it explainable only from KA agent logs.
+	EventTypeAnalysisLateResultObserved = "aianalysis.analysis.late_result_observed"
 	EventTypePhaseTransition   = "aianalysis.phase.transition"
 	EventTypeAIAgentCall       = "aianalysis.aiagent.call"
 	EventTypeApprovalDecision  = "aianalysis.approval.decision"
@@ -76,11 +84,13 @@ const (
 const (
 	EventActionAnalysisComplete = "analysis_complete"
 	EventActionAnalysisFailed   = "analysis_failed"
-	EventActionPhaseTransition  = "phase_transition"
-	EventActionError            = "error"
-	EventActionAIAgentCall      = "aiagent_call"
-	EventActionApprovalDecision = "approval_decision"
-	EventActionPolicyEvaluation = "policy_evaluation"
+	// #2923: action for the late-result observation event (DD-AUDIT-003).
+	EventActionAnalysisLateResultObserved = "analysis_late_result_observed"
+	EventActionPhaseTransition            = "phase_transition"
+	EventActionError                      = "error"
+	EventActionAIAgentCall                = "aiagent_call"
+	EventActionApprovalDecision           = "approval_decision"
+	EventActionPolicyEvaluation           = "policy_evaluation"
 	EventActionConfigReloaded   = "reloaded"
 	EventActionConfigRejected   = "rejected"
 )
@@ -160,6 +170,64 @@ func (c *AuditClient) RecordAnalysisComplete(ctx context.Context, analysis *aian
 		)
 		// Don't fail reconciliation on audit failure (graceful degradation)
 	}
+}
+
+// RecordLateResultObserved records the #2923 deep-tail event: a terminal
+// AgentSession result observed after AA's own backstop committed
+// PhaseFailed. The analysis stays Failed (truthful — it did give up); this
+// event exists so BR-AUDIT-005 correlation-keyed reconstruction (SOC2 CC7.2,
+// FedRAMP AU-2/AU-3) explains what happened to the result. Returns the
+// store error so the caller can withhold the at-most-once condition marker
+// and requeue (event-first ordering: at-least-once beats silent loss; a
+// duplicate after a condition-write failure is visible-but-benign — there is
+// no query-time dedupe for this event type).
+//
+// Uses OpenAPI-generated types (DD-AUDIT-004 V2.0).
+func (c *AuditClient) RecordLateResultObserved(ctx context.Context, analysis *aianalysisv1.AIAnalysis, as *agentsessionv1.AgentSession) error {
+	payload := buildAnalysisCompletePayload(analysis)
+	payload.SetEventType(EventTypeAnalysisLateResultObserved)
+	// OCR round 2: set the observation fields only when populated — an
+	// unconditional NewOptString("") would record an empty string as a
+	// SET optional field instead of omitting it.
+	if as.Status.SessionID != "" {
+		payload.SetSessionID(ogenclient.NewOptString(as.Status.SessionID))
+	}
+	if as.Status.Phase != "" {
+		payload.SetAgentSessionPhase(ogenclient.NewOptString(string(as.Status.Phase)))
+	}
+	if as.Status.CompletedAt != nil {
+		payload.SetAgentSessionCompletedAt(ogenclient.NewOptDateTime(as.Status.CompletedAt.Time))
+	}
+	if analysis.Status.CompletedAt != nil {
+		payload.SetAnalysisCompletedAt(ogenclient.NewOptDateTime(analysis.Status.CompletedAt.Time))
+	}
+
+	// Build audit event (DD-AUDIT-002 V2.2: Direct struct assignment)
+	event := audit.NewAuditEventRequest()
+	audit.SetEventType(event, EventTypeAnalysisLateResultObserved)
+	audit.SetEventCategory(event, EventCategoryAIAnalysis)
+	audit.SetEventAction(event, EventActionAnalysisLateResultObserved)
+	// The observation itself succeeded: the analysis's own failure outcome is
+	// already recorded by its own aianalysis.analysis.failed event.
+	audit.SetEventOutcome(event, audit.OutcomeSuccess)
+	audit.SetActor(event, ActorTypeService, ActorIDAIAnalysisController)
+	audit.SetResource(event, "AIAnalysis", analysis.Name)
+	audit.SetCorrelationID(event, getCorrelationID(analysis))
+	audit.SetNamespace(event, analysis.Namespace)
+	setAnalysisClusterID(event, analysis)
+	event.EventData = ogenclient.NewAuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData(*payload)
+
+	if err := audit.StoreAuditVerified(ctx, c.store, event); err != nil {
+		// Caller decides whether to retry; this method only reports (unlike
+		// RecordAnalysisComplete's fire-and-forget, the once-only semantics
+		// need the outcome). StoreAuditVerified (CodeRabbit PR #2929 review):
+		// the production store is a BufferedAuditStore whose plain StoreAudit
+		// success means IN-MEMORY admission — verifying the durable write
+		// (flush + per-event outcome) is what makes persisting the
+		// once-only condition safe.
+		return fmt.Errorf("store late-result audit event: %w", err)
+	}
+	return nil
 }
 
 // buildAnalysisCompletePayload builds the AIAnalysisAuditPayload for

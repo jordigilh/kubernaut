@@ -24,8 +24,8 @@ import (
 
 // oneShotReader yields its bytes and its error exactly once each.
 type oneShotReader struct {
-	data    []byte
-	err     error
+	data      []byte
+	err       error
 	delivered bool
 }
 

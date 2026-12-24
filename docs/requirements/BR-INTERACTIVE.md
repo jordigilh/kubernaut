@@ -307,6 +307,161 @@ Console-side consumption: kubernaut-console#389.
 
 ---
 
+## BR-INTERACTIVE-013: Console Session-Transcript As-Of Read (Chat Resync)
+
+**Business Requirement ID**: BR-INTERACTIVE-013
+**Priority**: P1
+**Status**: Proposed
+**GitHub Issue**: [#2903](https://github.com/jordigilh/kubernaut/issues/2903)
+
+### Business Need
+
+When the Console chat client reconnects (browser reload, network gap, API
+Frontend pod replacement), the live SSE stream is gone. The user's in-memory
+chat rendering must be re-established from the server's own record of the
+session transcript so a resynced chat shows the same durable Q&A turns, tool
+results and decisions a never-disrupted session would show (durable-content
+parity) — without the user re-asking and without the system fabricating
+ephemeral progress that was never stored.
+
+### Scope
+
+One read-only endpoint in the existing Console read family:
+`GET /api/v1/console/sessions/{sessionID}/events` with an inclusive `after`
+timestamp floor and a most-recent-N `tail` window (composed
+floor-first-then-tail server-side over the full store, so a cut
+floor-qualifying event is always visible — DD-AF-024 ruling 5). The
+contract of record is the committed OpenAPI spec
+(`api/apifrontend/openapi/apifrontend-v1.yaml`, pinned commit `c84b591c7`),
+consumed by kubernaut-console#402's adapter.
+
+### Success Criteria
+
+1. Authorization is the narrow `kubernaut_get_session_transcript` capability
+   SAR (AC-6) PLUS session ownership (caller must be the session's owning
+   user); service accounts are rejected; checks run fail-closed before the
+   session source is queried (authorizer infrastructure failure is
+   `unavailable`, never an allowed read).
+2. The response is a console-typed projection only: internal ADK event IDs,
+   state deltas, branch and isolation-scope metadata never cross the wire;
+   `message_id` is a server-assigned deterministic composite
+   (invocation_id + timestamp + sequence), always present, opaque and stable.
+3. Every read is audit-emitted (AU-2/AU-3) with actor, session, as-of marker
+   and result state; the same event live-streamed and resynced carries the
+   same `message_id` so Console stitching is exact-key for post-change
+   sessions (pre-change sessions fall back to timestamp dedup; forward-only).
+4. Honest limits are contract-documented, never silent: process-bound store
+   (restart => `not_found`), terminal retention deletion => `not_found`,
+   ephemeral progress never reconstructable, oversized tool results trimmed
+   at storage, over-budget responses fail closed `unavailable` (retryable
+   with a smaller `tail`), `completeness: truncated` when the tail window cut
+   events satisfying the floor (no backward paging — deliberate).
+5. Approvals appear only as a durable lightweight `approval_ref` reference
+   marker derived projection-side from the stored `kubernaut_present_decision`
+   function call; the approval action surface never rides the transcript
+   (RAR-08, NAV-04; console follow-up kubernaut-console#406). The stored
+   `rr_id` the marker is derived from is grounded server-side by the phase
+   guard (#2909): overwritten with the session's server-verified RR identity
+   (or removed when no approval work exists) before the args are yielded,
+   so `approval_ref` is trustworthy at the source. Forward-only: sessions
+   stored before #2909 keep the model hint; console#406's candidate-key +
+   authoritative-read verification remains permanent defense-in-depth.
+
+### Controls
+
+AC-6 (narrow SAR + ownership), AU-2/AU-3 (read audit with attribution),
+AU-9 (read-only path), SI-10 (query validation), CC7.2 (resync reconstruction
+support).
+
+### Known residuals (owner-reviewed, #2903 adversarial loop)
+
+1. **A2A live stream boundary (pre-existing, D1)**: `POST /a2a/invoke` sits
+   behind the same authenticated middleware tier but is not narrowed by
+   `kubernaut_get_session_transcript` nor per-session ownership. This read
+   closes the console-REACHABLE gap (the only console HTTP surface to the
+   session store is the gated `Service.Read`); the a2a stream boundary is a
+   separate, unchanged seam.
+2. **`ServiceDecorator.Get` pass-through (pre-existing, D2)**: reachable
+   only internally (ADK runner prompt assembly, follow-up execution via the
+   a2a executor); no console route reaches it. Named here so the ungated
+   internal pass-through is a visible accepted residual, not an omission.
+3. **Tail-window tie-group split (A2 — FIXED in round 3)**: two events
+   sharing an identical (invocation_id, nanosecond timestamp) can be split
+   by the tail boundary. Round-3 fix (DD-AF-024 ruling 6): the replay
+   numbers cut tie groups from the group's full base via dropped-head
+   offsets matching the live bridge's groupBase, so message_id is stable
+   across reads at every tail size (IT-AF-2903-OWNER-004/006,
+   UT-AF-2903-009). The truncated flag still marks the page's exact-keys
+   invalid for the console's unkeyed-append rule.
+4. **Nil-part index divergence (round-2 finding — FIXED in round 3)**: the
+   projection previously skipped nil parts without consuming a sequence
+   while the live sequencer counted them. Fix (#2908 CodeRabbit nil-part
+   finding, owner-ruled): `projectPage` consumes a sequence slot for nil
+   parts, matching the live bridge's index-based numbering and
+   `eventPartCount`'s `len(Parts)` offset basis — a nil-bearing tie group
+   keeps one `message_id` across tail sizes (UT-AF-2903-009 nil-slot and
+   cross-tail parity probes).
+5. **Duplicate long-running call IDs (round-2 finding; wording extended in
+   round 3)**: an event whose every part is an already-added long-running
+   call ID is converted zero times by ADK's input-required dedup, so the
+   live sequencer never sees it while the projection numbers its stored
+   parts. Round-3 extension: the mismatch does NOT require a
+   same-nanosecond sibling — a fresh tie group containing a duplicate
+   decision call followed by a surviving thought assigns the thought live
+   sequence 0 while the replay numbers it 1 (decision stored first), a
+   wrong-key match on exact-key stitching. Requires a duplicate
+   long-running call ID; accepted family (upstream ADK pre-filter;
+   upstream ask filed as google/adk-go#3095 — expose pre-filter parts or
+   original part indices to the converter).
+6. **Artifact-path gap**: plain-text parts returned as ADK executor
+   TextParts (final model messages) carry no live message_id — the executor
+   owns that artifact event, not the bridge. The resynced message kind
+   therefore renders at the seam for those turns; live rendering keys them
+   by the console's client id.
+7. **Audit admission loss on a successful read (round-4 architecture
+   finding, owner-accepted)**: when the shared audit buffer stays full
+   beyond the bounded admission wait, the transcript read's audit record
+   is rejected while the read still serves 200. Observable via
+   `audit_events_dropped_total` and the adapter's rejection log
+   (DD-AF-024 ruling 7); durable persistence is planned via #1237.
+
+### Owner rulings (review loop, 2026-12-22 — authoritative record: DD-AF-024/DD-AF-025)
+
+1. **Existence signal accepted as spec'd**: the 403 (non-owner) / 404 (missing)
+   split is the AC-6 denial signal; FedRAMP AC-4/AC-6 and SOC2 CC6.1 satisfied,
+   ASVS anti-enumeration mitigated (rare operator-composed grant, high-entropy
+   session IDs, zero content disclosure). Changing it would amend the pinned
+   spec and require a console repin.
+2. **Terminal-phase sessions stay readable**: the 404 trigger is the retention
+   *deletion event*, never the terminal phase — the ≥30-day retention mandate
+   (NIST AU-11, ttl.go) exists precisely for late consumption. Enforced in
+   round 4: the retention deletion itself ends replay (PruneTerminalEntries'
+   not-found branch drops the process-local read state; terminal-phase
+   sessions keep their entries while the CRD exists — IT-AF-2903-OWNER-008).
+3. **approval_ref is a candidate key**: the stored `rr_id` hint ships now with
+   console-side verification against the authoritative approvals read
+   (kubernaut-console#406); #2909 grounds `rr_id` server-side via the phase
+   guard as the follow-up. Console verification is permanent (forward-only
+   hint for pre-change sessions; defense-in-depth after).
+4. **Version-skew audit loss is out of scope by policy**: AF and DS deploy
+   together in the same version via the ordered upgrade procedure (DS
+   first, confirm its rollout, then AF); backwards compatibility is not
+   supported, and a concurrent both-image `helm upgrade` is outside the
+   supported procedure (DD-AF-025, amended in CodeRabbit round 3).
+5. **Filter composition amended to floor-then-tail (round 3)**: the
+   inclusive after floor applies before the tail window; a cut of
+   floor-passing events is always visible via truncated. Spec prose
+   amended (schema unchanged); console repin coordinated on
+   kubernaut-console#402 (DD-AF-024 rulings 5-6).
+
+### Contract Reference
+
+Test plan: `docs/tests/2903/TEST_PLAN.md`; spec pin: issue #2903 comment
+(issuecomment-7918891252, commit `c84b591c7`); console consumption:
+kubernaut-console#402, #406.
+
+---
+
 ## Traceability Matrix
 
 | BR ID | PR | Checkpoint | Test Tier |
@@ -322,3 +477,4 @@ Console-side consumption: kubernaut-console#389.
 | BR-INTERACTIVE-009 | #1169 | — | Unit + IT + E2E |
 | BR-INTERACTIVE-011 | #1853 | — | E2E (`E2E-FP-1853-001`, `E2E-FP-1853-002`) |
 | BR-INTERACTIVE-012 | #2884 | — | Unit + IT (`UT-AF-2884-*`, `IT-AF-2884-*`) |
+| BR-INTERACTIVE-013 | #2903 | — | Unit + IT (`UT-AF-2903-*`, `IT-AF-2903-*`) |
