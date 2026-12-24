@@ -2140,25 +2140,34 @@ var (
 	// legacyAuthWebhookCABundlePatchPeriod is the pre-#701 fallback's poll
 	// period; package-level so UT-2764-008 can shorten it deterministically.
 	legacyAuthWebhookCABundlePatchPeriod = 2 * time.Second
+	// operatorAuthWebhookCAConvergenceDiagnosticsTimeout bounds operator-side
+	// diagnostic collection (logs/events) after a convergence timeout; the
+	// collection context is derived without the expired convergence deadline.
+	operatorAuthWebhookCAConvergenceDiagnosticsTimeout = 30 * time.Second
 )
 
 // WaitForOperatorAuthWebhookCAConvergence waits for the operator to converge
 // the AuthWebhook webhook clientConfig.caBundle entries from the
 // authwebhook-tls Secret's verified ca.crt (kubernaut-operator#701, fixes
-// kubernaut#2759) and asserts the converged value equals that ca.crt. The
+// kubernaut#2759) and asserts the converged value equals that ca.crt with
+// proof of operator authorship (the operator's revision annotation). The
 // harness never writes the bundle itself: it is only a consumer of the
 // operator-owned convergence. On timeout it surfaces operator-side
 // diagnostics so a non-converging operator is debuggable (kubernaut#2764).
+// Every read (Secret + polling) is bounded by the convergence budget so a
+// stalled client cannot exceed it.
 func WaitForOperatorAuthWebhookCAConvergence(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) error {
+	readCtx, cancelRead := context.WithTimeout(ctx, operatorAuthWebhookCAConvergenceTimeout)
+	defer cancelRead()
 	clientset, err := getKubernetesClient(config.KubeconfigPath)
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client for AuthWebhook CA bundle convergence: %w", err)
 	}
-	caBundle, err := readOperatorAuthWebhookCA(ctx, config.KubeconfigPath, config.Namespace)
+	caBundle, err := readOperatorAuthWebhookCA(readCtx, config.KubeconfigPath, config.Namespace)
 	if err != nil {
 		return err
 	}
-	return waitForOperatorAuthWebhookCAConvergence(ctx, clientset, config, caBundle, writer)
+	return waitForOperatorAuthWebhookCAConvergence(readCtx, clientset, config, caBundle, writer)
 }
 
 func readOperatorAuthWebhookCA(ctx context.Context, kubeconfigPath, namespace string) ([]byte, error) {
@@ -2176,18 +2185,27 @@ func readOperatorAuthWebhookCA(ctx context.Context, kubeconfigPath, namespace st
 
 // waitForOperatorAuthWebhookCAConvergence polls the operator-owned AuthWebhook
 // webhook configurations until the operator has populated every
-// clientConfig.caBundle with the authwebhook-tls Secret's ca.crt. It never
-// writes the bundles; a timeout surfaces operator diagnostics so a
-// non-converging operator (e.g. an image older than kubernaut-operator#701)
-// is debuggable.
+// clientConfig.caBundle with the authwebhook-tls Secret's ca.crt (proven by
+// the operator's revision annotation). It never writes the bundles; a
+// timeout surfaces operator diagnostics so a non-converging operator (e.g.
+// an image older than kubernaut-operator#701) is debuggable. Callers without
+// a deadline get the convergence budget applied; a stalled API read cannot
+// outlive it, and expiry routes through the timeout-error and diagnostic
+// path rather than surfacing a bare context error from a Get.
 func waitForOperatorAuthWebhookCAConvergence(ctx context.Context, clientset kubernetes.Interface, config OperatorDeploymentConfig, caBundle []byte, writer io.Writer) error {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		bounded, cancel := context.WithTimeout(ctx, operatorAuthWebhookCAConvergenceTimeout)
+		defer cancel()
+		ctx = bounded
+	}
 	mutatingName := config.Namespace + "-authwebhook-mutating"
 	validatingName := config.Namespace + "-authwebhook-validating"
-	deadline := time.NewTimer(operatorAuthWebhookCAConvergenceTimeout)
-	defer deadline.Stop()
 	for {
 		mutating, validating, _, err := getOperatorAuthWebhookConfigurations(ctx, clientset, mutatingName, validatingName)
 		if err != nil {
+			if ctx.Err() != nil {
+				return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, writer)
+			}
 			return err
 		}
 		if operatorAuthWebhookCABundlesConverged(mutating, validating, caBundle) {
@@ -2196,22 +2214,46 @@ func waitForOperatorAuthWebhookCAConvergence(ctx context.Context, clientset kube
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline.C:
-			dumpOperatorCAConvergenceDiagnostics(ctx, config, writer)
-			return errors.New("timed out waiting for operator AuthWebhook caBundle convergence; verify the operator image includes kubernaut-operator#701")
+			return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, writer)
 		case <-time.After(operatorAuthWebhookCAConvergencePeriod):
 		}
 	}
 }
 
+// operatorAuthWebhookCAConvergenceTimeout reports the convergence timeout
+// and surfaces operator-side evidence (controller logs and application
+// events). Diagnostics run under their own bounded context derived without
+// the expired deadline so collection is never suppressed by the timeout it
+// reports — and can never itself block indefinitely.
+func operatorAuthWebhookCAConvergenceTimedOut(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) error {
+	diagnosticsCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operatorAuthWebhookCAConvergenceDiagnosticsTimeout)
+	defer cancel()
+	dumpOperatorCAConvergenceDiagnostics(diagnosticsCtx, config, writer)
+	return errors.New("timed out waiting for operator AuthWebhook caBundle convergence; verify the operator image includes kubernaut-operator#701")
+}
+
+// operatorAuthWebhookCABundleRevisionAnnotation mirrors kubernaut-operator's
+// resources.AnnotationAuthWebhookCABundleRevision (kubernaut-operator#701):
+// the operator stamps it on the AuthWebhook webhook configurations whenever
+// IT writes their clientConfig.caBundle entries. The harness requires it as
+// proof of operator authorship so a retained cluster carrying bundles
+// written by the OLD harness (pre-#2764) cannot satisfy the convergence gate
+// — those carry no annotation and the wait keeps polling until the operator
+// converges (or the timeout surfaces diagnostics).
+const operatorAuthWebhookCABundleRevisionAnnotation = "kubernaut.ai/authwebhook-cabundle-revision"
+
 // operatorAuthWebhookCABundlesConverged reports whether the operator has
 // populated every webhook clientConfig.caBundle with the expected
 // authwebhook-tls Secret ca.crt. Missing configurations, empty webhooks, an
-// empty bundle, or a bundle from any other trust domain all read as
-// not-converged.
+// empty bundle, a bundle from any other trust domain, or a missing
+// operator-revision annotation all read as not-converged: without the
+// annotation the equal bundles were written by someone else (the old
+// harness, an administrator, or cainjector), not by the operator.
 func operatorAuthWebhookCABundlesConverged(mutating *admissionregistrationv1.MutatingWebhookConfiguration, validating *admissionregistrationv1.ValidatingWebhookConfiguration, caBundle []byte) bool {
 	if mutating == nil || validating == nil || len(mutating.Webhooks) == 0 || len(validating.Webhooks) == 0 {
+		return false
+	}
+	if !hasOperatorAuthWebhookCABundleRevision(mutating.Annotations) || !hasOperatorAuthWebhookCABundleRevision(validating.Annotations) {
 		return false
 	}
 	for index := range mutating.Webhooks {
@@ -2225,6 +2267,10 @@ func operatorAuthWebhookCABundlesConverged(mutating *admissionregistrationv1.Mut
 		}
 	}
 	return true
+}
+
+func hasOperatorAuthWebhookCABundleRevision(annotations map[string]string) bool {
+	return annotations != nil && strings.TrimSpace(annotations[operatorAuthWebhookCABundleRevisionAnnotation]) != ""
 }
 
 // ensureOperatorAuthWebhookCABundleLegacy is the pre-kubernaut-operator#701
@@ -2299,16 +2345,31 @@ func patchOperatorAuthWebhookConfigurations(ctx context.Context, clientset kuber
 	return true, nil
 }
 
+// operatorCAConvergenceDiagnosticsCommands builds the kubectl argument sets
+// collected after a convergence timeout: operator controller-manager logs
+// from the operator namespace and application events from the CR namespace.
+// Exposed so UT-2764-006 can assert both collections are invoked.
+func operatorCAConvergenceDiagnosticsCommands(config OperatorDeploymentConfig) [][]string {
+	return [][]string{
+		append([]string{"-n", operatorNamespaceForConfig(config)}, "logs", "deployment/"+operatorManagerDeploymentName, "--all-containers", "--tail=200"),
+		append([]string{"-n", config.Namespace}, "get", "events", "--sort-by=.lastTimestamp"),
+	}
+}
+
 // dumpOperatorCAConvergenceDiagnostics surfaces operator-side evidence
 // (controller logs and events) when caBundle convergence does not happen. It
 // is best-effort: diagnostics must never mask the convergence timeout error.
 func dumpOperatorCAConvergenceDiagnostics(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) {
-	operatorNamespace := operatorNamespaceForConfig(config)
-	_, _ = fmt.Fprintf(writer, "  ❌ AuthWebhook CA bundles did not converge; operator diagnostics from namespace %s:\n", operatorNamespace)
-	_, _ = fmt.Fprintln(writer, kubectlDiagnostic(ctx, config.KubeconfigPath, "-n", operatorNamespace,
-		"logs", "deployment/"+operatorManagerDeploymentName, "--all-containers", "--tail=200"))
-	_, _ = fmt.Fprintln(writer, kubectlDiagnostic(ctx, config.KubeconfigPath, "-n", config.Namespace,
-		"get", "events", "--sort-by=.lastTimestamp"))
+	commands := operatorCAConvergenceDiagnosticsCommands(config)
+	labels := []string{
+		fmt.Sprintf("operator controller logs (deployment/%s)", operatorManagerDeploymentName),
+		fmt.Sprintf("application events (%s)", config.Namespace),
+	}
+	for index, args := range commands {
+		_, _ = fmt.Fprintf(writer, "  ❌ collecting %s:\n", labels[index])
+		_, _ = fmt.Fprintln(writer, kubectlDiagnostic(ctx, config.KubeconfigPath, args...))
+	}
+	_, _ = fmt.Fprintf(writer, "  ❌ AuthWebhook CA bundles did not converge; operator diagnostics above are from namespace %s\n", operatorNamespaceForConfig(config))
 }
 
 func getOperatorAuthWebhookConfigurations(ctx context.Context, clientset kubernetes.Interface, mutatingName, validatingName string) (*admissionregistrationv1.MutatingWebhookConfiguration, *admissionregistrationv1.ValidatingWebhookConfiguration, bool, error) {

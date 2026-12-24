@@ -83,6 +83,10 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 		}
 	}
 
+	stampOperatorRevision := func(config metav1.Object) {
+		config.SetAnnotations(map[string]string{operatorAuthWebhookCABundleRevisionAnnotation: "sha256:operator-published-generation"})
+	}
+
 	Describe("operatorAuthWebhookCABundlesConverged", func() {
 		It("UT-2764-001 [BR-E2E-001]: is not converged while the operator has not created the webhook configurations yet", func() {
 			Expect(operatorAuthWebhookCABundlesConverged(nil, nil, []byte(secretCA))).To(BeFalse(),
@@ -92,6 +96,8 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 		It("UT-2764-002 [BR-E2E-001]: is not converged while any webhook still has an empty clientConfig.caBundle (pre-#701 deadlock state)", func() {
 			mutating := buildMutating([]byte(secretCA), nil)
 			validating := buildValidating([]byte(secretCA))
+			stampOperatorRevision(mutating)
+			stampOperatorRevision(validating)
 			Expect(operatorAuthWebhookCABundlesConverged(mutating, validating, []byte(secretCA))).To(BeFalse(),
 				"an empty bundle means the operator has not bootstrapped the admission path yet")
 		})
@@ -99,14 +105,29 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 		It("UT-2764-003 [BR-E2E-001]: is not converged when a bundle differs from the authwebhook-tls Secret ca.crt (wrong trust domain)", func() {
 			mutating := buildMutating([]byte(secretCA))
 			validating := buildValidating([]byte(foreignCA))
+			stampOperatorRevision(mutating)
+			stampOperatorRevision(validating)
 			Expect(operatorAuthWebhookCABundlesConverged(mutating, validating, []byte(secretCA))).To(BeFalse(),
 				"a bundle from any other trust domain (e.g. the inter-service CA) must fail the equality assertion")
 		})
 
-		It("UT-2764-004 [BR-E2E-001]: is converged when every webhook bundle equals the Secret's ca.crt", func() {
+		It("UT-2764-004 [BR-E2E-001]: is converged when every webhook bundle equals the Secret's ca.crt and the operator stamped its revision", func() {
 			mutating := buildMutating([]byte(secretCA), []byte(secretCA))
 			validating := buildValidating([]byte(secretCA), []byte(secretCA))
+			stampOperatorRevision(mutating)
+			stampOperatorRevision(validating)
 			Expect(operatorAuthWebhookCABundlesConverged(mutating, validating, []byte(secretCA))).To(BeTrue())
+		})
+
+		It("UT-2764-009 [BR-E2E-001]: is not converged when equal bundles carry no operator revision annotation (retained-cluster stale harness state)", func() {
+			// CodeRabbit/OCR: a retained FullPipeline/Fleet cluster can still
+			// hold bundles written by the OLD harness patch. They carry no
+			// operator annotation, so they must never read as converged —
+			// the wait keeps polling until the operator itself converges.
+			mutating := buildMutating([]byte(secretCA))
+			validating := buildValidating([]byte(secretCA))
+			Expect(operatorAuthWebhookCABundlesConverged(mutating, validating, []byte(secretCA))).To(BeFalse(),
+				"bundles the operator did not author must never read as converged, even when they equal the Secret ca.crt")
 		})
 	})
 
@@ -145,7 +166,8 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 			clientset = fake.NewSimpleClientset(mutating, validating)
 
 			// Simulate the operator (a foreign writer) bootstrapping the
-			// bundles from the Secret's ca.crt after the first poll.
+			// bundles from the Secret's ca.crt after the first poll, stamped
+			// with the operator's revision annotation (#701 contract).
 			getCalls := 0
 			mutatingGVR := schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingwebhookconfigurations"}
 			validatingGVR := schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}
@@ -156,6 +178,7 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 					for index := range converged.Webhooks {
 						converged.Webhooks[index].ClientConfig.CABundle = []byte(secretCA)
 					}
+					stampOperatorRevision(converged)
 					_ = clientset.Tracker().Update(mutatingGVR, converged, "")
 				}
 				obj, err = clientset.Tracker().Get(validatingGVR, "", validating.Name)
@@ -164,6 +187,7 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 					for index := range converged.Webhooks {
 						converged.Webhooks[index].ClientConfig.CABundle = []byte(secretCA)
 					}
+					stampOperatorRevision(converged)
 					_ = clientset.Tracker().Update(validatingGVR, converged, "")
 				}
 			}
@@ -195,7 +219,19 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 			err := waitForOperatorAuthWebhookCAConvergence(context.Background(), clientset, convergenceConfig(), []byte(secretCA), writer)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("timed out waiting for operator AuthWebhook caBundle convergence"))
-			Expect(writer.String()).To(ContainSubstring("operator"), "failure output must surface operator-side diagnostics (logs/events)")
+
+			// Both diagnostic collections must run, each labeled uniquely so
+			// removing either call fails this spec (CodeRabbit: assert log and
+			// event collection, not a shared header word).
+			output := writer.String()
+			Expect(output).To(ContainSubstring("collecting operator controller logs (deployment/" + operatorManagerDeploymentName + ")"))
+			Expect(output).To(ContainSubstring("collecting application events (kubernaut-system)"))
+			commands := operatorCAConvergenceDiagnosticsCommands(convergenceConfig())
+			Expect(commands).To(HaveLen(2))
+			Expect(commands[0]).To(ContainElement("logs"), "the first collection reads operator controller-manager logs")
+			Expect(commands[0]).To(ContainElement("deployment/" + operatorManagerDeploymentName))
+			Expect(commands[1]).To(ContainElement("events"), "the second collection reads application events")
+			Expect(commands[1]).To(ContainElement("-n"))
 		})
 
 		It("UT-2764-007 [BR-E2E-001]: every pre-#701 release image keeps the legacy patch; dev/post-#701 targets converge", func() {
@@ -206,6 +242,10 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 			Expect(demoOperatorNeedsLegacyCABundlePatch(demoOperatorImageRC27)).To(BeTrue())
 			Expect(demoOperatorNeedsLegacyCABundlePatch("quay.io/kubernaut-ai/kubernaut-operator-image:1.6.0-rc32")).To(BeTrue())
 			Expect(demoOperatorNeedsLegacyCABundlePatch("quay.io/kubernaut-ai/kubernaut-operator-image@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")).To(BeTrue())
+			Expect(demoOperatorNeedsLegacyCABundlePatch("quay.io/kubernaut-ai/kubernaut-operator-image")).To(BeTrue(),
+				"the bare release repository reference is a release artifact")
+			Expect(demoOperatorNeedsLegacyCABundlePatch("quay.io/kubernaut-ai/kubernaut-operator-image-dev:26a3ea9")).To(BeFalse(),
+				"a development repository whose name merely starts with the release repository text is a distinct explicit override and converges")
 			Expect(demoOperatorNeedsLegacyCABundlePatch("localhost/kubernaut-operator:26a3ea981dcd88bd787f95c2acada7488a5aac7a")).To(BeFalse(),
 				"a main-built operator at the bumped pin converges the bundle itself")
 			Expect(demoOperatorNeedsLegacyCABundlePatch("localhost/kubernaut-operator:9f99757-dev")).To(BeFalse(),

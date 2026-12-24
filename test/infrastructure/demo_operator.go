@@ -146,13 +146,18 @@ func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
 // demoOperatorImageRepository predates #701 (no operator release tag contains
 // it as of this change), so any release-resolved image — the RC27 default
 // digest, another release tag, or a digest override — keeps the legacy
-// harness patch. Dev images (localhost/... built from main or the pinned
-// operatorRevision checkout) and explicit third-party overrides converge and
-// take the convergence wait. Delete together with the legacy patch path once
-// a post-#701 operator release is published and the demo pins are bumped
-// (kubernaut#2764 follow-up).
+// harness patch. The match is repository-bounded: a different repository
+// whose name merely starts with the same text (e.g. a "-dev" registry
+// repository) is a distinct, explicit override and converges. Dev images
+// (localhost/... built from main or the pinned operatorRevision checkout)
+// and explicit third-party overrides take the convergence wait. Delete
+// together with the legacy patch path once a post-#701 operator release is
+// published and the demo pins are bumped (kubernaut#2764 follow-up).
 func demoOperatorNeedsLegacyCABundlePatch(operatorImage string) bool {
-	return strings.HasPrefix(strings.TrimSpace(operatorImage), demoOperatorImageRepository)
+	image := strings.TrimSpace(operatorImage)
+	return image == demoOperatorImageRepository ||
+		strings.HasPrefix(image, demoOperatorImageRepository+":") ||
+		strings.HasPrefix(image, demoOperatorImageRepository+"@")
 }
 
 // BuildDemoConsoleIngressManifest creates the administrator-owned browser edge

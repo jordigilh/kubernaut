@@ -1,7 +1,7 @@
 # Test Plan: Version-aware fleet `scopeCheck.backend` rendering
 
 **Test Plan Identifier**: TP-2758-v1.1
-**Feature**: Render `spec.fleet.scopeCheck.backend` only when the target operator still has the field (demo's pinned pre-#647 operator); omit it for post-#647 operators.
+**Feature**: Render `spec.fleet.scopeCheck.backend` only when the target operator still has the field (demo's default RC27 release profile, the sole pre-#647 target since the #2764 `operatorRevision` bump past #647); omit it for post-#647 operators.
 **Version**: 1.1 (supersedes v1.0 — CI E2E (fleet) revealed the version split; see §1.4)
 **Created**: 2026-12-03
 **Author**: Kubernaut development team
@@ -76,7 +76,7 @@ operator built from main.
 | UT-2758-004 | Non-fleet CR | UT | No `spec.fleet` block, no `scopeCheck` | PASS |
 | UT-2758-DEMO-001 | Demo wiring path, default RC27 release profile | UT (wiring chain, in-process) | CR carries `scopeCheck.backend: fleetmetadatacache` | PASS |
 | UT-2758-DEMO-002 | Demo wiring path, explicit operator image override | UT (wiring chain, in-process) | CR omits `scopeCheck` (post-#647 contract, fail-closed) | PASS |
-| UT-2758-DEMO-003 | Demo wiring path, source checkout pinned to `operatorRevision` (with the mandatory explicit image) | UT (wiring chain, in-process) | CR carries `scopeCheck.backend: fleetmetadatacache` | PASS |
+| UT-2758-DEMO-003 | Demo wiring path, source checkout pinned to `operatorRevision` (with the mandatory explicit image) | UT (wiring chain, in-process) | CR omits `scopeCheck` — the #2764 pin bump carries kubernaut-operator#647, so the pinned checkout is post-#647 | PASS |
 | UT-2758-DEMO-004 | Demo wiring path, source checkout pinned to a post-#647 SHA | UT (wiring chain, in-process) | CR omits `scopeCheck` | PASS |
 | UT-2758-DEMO-005 | Demo wiring path, explicit chart override with the default RC27 image | UT (wiring chain, in-process) | CR omits `scopeCheck` — the CRD ships with the chart | PASS |
 | UT-2758-DEMO-006 | Demo wiring path, explicit artifacts chart overriding the source checkout | UT (wiring chain, in-process) | CR omits `scopeCheck` — the artifacts chart wins the deployment | PASS |

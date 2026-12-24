@@ -22,9 +22,9 @@ The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`Valid
 
 | ID | Requirement |
 |----|-------------|
-| C1 | After the `authwebhook-tls` Secret exists and the CR is applied, the harness POLLS the operator-owned `<ns>-authwebhook-mutating/validating` configurations until every `clientConfig.caBundle` is non-empty and EQUALS the Secret's `ca.crt` (wrong trust domain — e.g. the inter-service CA — fails the assertion). |
+| C1 | After the `authwebhook-tls` Secret exists and the CR is applied, the harness POLLS the operator-owned `<ns>-authwebhook-mutating/validating` configurations until every `clientConfig.caBundle` is non-empty, EQUALS the Secret's `ca.crt` (wrong trust domain fails), AND both configurations carry the operator's `kubernaut.ai/authwebhook-cabundle-revision` annotation — proof of operator authorship, so bundles written by the old harness on a retained cluster never satisfy the gate. |
 | C2 | The harness performs NO writes (update/patch) against the webhook configurations on convergence-capable targets; the operator is the only writer. |
-| C3 | On convergence timeout, the failure surfaces operator-side diagnostics (controller-manager logs, application events) and names the missing capability (operator image predating kubernaut-operator#701). |
+| C3 | On convergence timeout, the failure surfaces operator-side diagnostics (controller-manager logs, application events), each collection independently asserted, and names the missing capability (operator image predating kubernaut-operator#701). Every read (Secret + polling) is bounded by the convergence budget; diagnostics run under a separate bounded context so an expired budget never suppresses them. |
 | C4 | Published release-profile operator images — none of which contain #701 (verified: rc27/rc32 are behind the #701 merge commit) — keep the legacy harness patch as an explicit fallback (`AuthWebhookCABundleLegacyPatch`, selected for any image in the `quay.io/kubernaut-ai/kubernaut-operator-image` repository). Delete this path once a post-#701 operator release is published and the demo pins are bumped. |
 
 ## 3. Precondition evidence
@@ -40,10 +40,11 @@ The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`Valid
 | UT-2764-001 | Configurations not yet created (nil) → not converged | C1 |
 | UT-2764-002 | Any webhook bundle still empty (pre-#701 deadlock state) → not converged | C1 |
 | UT-2764-003 | A bundle from another trust domain (inter-service CA) → not converged | C1 |
-| UT-2764-004 | Every bundle equals the Secret's `ca.crt` → converged | C1 |
-| UT-2764-005 | Operator (simulated foreign writer) populates bundles mid-poll → wait succeeds and the harness performs no update/patch actions | C1, C2 |
-| UT-2764-006 | Operator never converges → timeout error + operator diagnostics in output | C3 |
-| UT-2764-007 | Legacy fallback selection: every release-repository image (RC27 digest, other release tags, digest overrides) → legacy patch; localhost/main-built/explicit third-party images → convergence | C4 |
+| UT-2764-004 | Every bundle equals the Secret's `ca.crt` with the operator revision annotation → converged | C1 |
+| UT-2764-009 | Equal bundles WITHOUT the operator revision annotation (retained-cluster stale harness state) → not converged | C1 |
+| UT-2764-005 | Operator (simulated foreign writer) populates bundles + annotation mid-poll → wait succeeds and the harness performs no update/patch actions | C1, C2 |
+| UT-2764-006 | Operator never converges → timeout error + both diagnostic collections (operator logs, application events) asserted via labeled sections and the command builder | C3 |
+| UT-2764-007 | Legacy fallback selection: every release-repository image (bare repo, RC27 digest, other release tags, digest overrides) → legacy patch; repository-boundary neighbors (`-image-dev`), localhost/main-built/explicit third-party images → convergence | C4 |
 | UT-2764-008 | Legacy fallback behavior: empty bundles are patched from the Secret's `ca.crt` | C4 |
 | UT-2758-DEMO-003 (updated) | Pinned source-checkout demo CR omits `spec.fleet.scopeCheck.backend` (pin now contains #647) | scope |
 
