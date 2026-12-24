@@ -52,6 +52,13 @@ const (
 	// Failed (CodeRabbit PR #2929 review) and must not record a spurious
 	// late-result event.
 	ConditionBackstopExceeded = "BackstopExceeded"
+
+	// ConditionLateResultObserved (#2923): the late-result audit event was
+	// recorded (at-most-once marker for the deep-tail observation). Sibling
+	// of ConditionBackstopExceeded — the same discriminator logic reads
+	// both (OCR review: keep the pair together in the shared conditions
+	// surface, not split across packages).
+	ConditionLateResultObserved = "LateResultObserved"
 )
 
 // Rego evaluation outcome constants (Issue #262: use constants, not hardcoded strings)
@@ -76,6 +83,10 @@ const (
 	// ReasonBackstopExceeded (#2923): the investigation exceeded the
 	// checkInvestigationTimeout fallback deadline.
 	ReasonBackstopExceeded = "InvestigationTimeout"
+
+	// ReasonLateResultObserved (#2923): a terminal AgentSession result was
+	// observed after the analysis's own backstop failure commit.
+	ReasonLateResultObserved = "LateTerminalResultObserved"
 
 	// ReasonInvestigationSucceeded - investigation completed successfully
 	ReasonInvestigationSucceeded = "InvestigationSucceeded"

@@ -220,6 +220,18 @@ func (r *AIAnalysisReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// (avoids race condition where status update triggers immediate reconcile before audit)
 	result, err := r.dispatchPhase(ctx, analysis, currentPhase, log)
 
+	// BR-AI-017 (#2923, OCR review): the PhaseFailed terminal branch's
+	// late-result retry is the only terminal-phase RequeueAfter. A store
+	// outage would otherwise produce one RecordFailure increment per 30s
+	// per deep-tail analysis, skewing failure-rate/reason metrics into
+	// anomaly pages that are really just retry churn. Skipping the whole
+	// call is safe: the retry path carries a nil error (no RecordError) and
+	// the terminal audit events are transition-scoped in the handlers
+	// (AA-BUG-005/006), so nothing is lost.
+	if currentPhase == PhaseFailed && result.RequeueAfter > 0 {
+		return result, err
+	}
+
 	// BR-AI-017: Record metrics and audit events after phase processing
 	// AA-BUG-005: This must run for ALL phases including terminal states (Completed/Failed)
 	// to record the analysis.completed audit event via RecordAnalysisComplete

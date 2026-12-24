@@ -31,16 +31,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// lateResultObservedConditionType is the AIAnalysisStatus.Conditions entry
-// marking that the #2923 late-result audit event was recorded. At-most-once
-// idempotency: every late-Completed AgentSession watch event re-reconciles
-// the (terminal) analysis, so without a persisted marker each reconcile
-// would re-emit the event.
-const lateResultObservedConditionType = "LateResultObserved"
-
-// lateResultObservedReason is the condition Reason for a recorded
-// observation (mirrors pkg/shared/cancellation's Reason constants style).
-const lateResultObservedReason = "LateTerminalResultObserved"
+// lateResultObservedConditionType / lateResultObservedReason alias the
+// shared #2923 condition constants (pkg/aianalysis/conditions.go) for
+// readability — OCR review: the marker pair must live on the shared
+// conditions surface next to ConditionBackstopExceeded, not split across
+// packages.
+const (
+	lateResultObservedConditionType = aianalysispkg.ConditionLateResultObserved
+	lateResultObservedReason        = aianalysispkg.ReasonLateResultObserved
+)
 
 // observeLateTerminalResult records the #2923 deep-tail event: KA's terminal
 // Completed write landing on the AgentSession AFTER this analysis already
@@ -129,19 +128,35 @@ func (r *AIAnalysisReconciler) observeLateTerminalResult(ctx context.Context, an
 			"analysis", analysis.Name, "agentSession", key.Name)
 		return true
 	}
-	meta.SetStatusCondition(&analysis.Status.Conditions, metav1.Condition{
-		Type:               lateResultObservedConditionType,
-		Status:             metav1.ConditionTrue,
-		ObservedGeneration: analysis.Generation,
-		Reason:             lateResultObservedReason,
-		Message:            "terminal AgentSession result observed after the analysis committed Failed; recorded as a late-result audit event",
-	})
-	if err := r.Status().Update(ctx, analysis); err != nil {
-		// Event already stored; a failed condition write only risks a
-		// duplicate emission next reconcile (visible-but-benign), never a
-		// loss.
-		log.Error(err, "Failed to persist LateResultObserved condition; the event may be re-emitted",
-			"analysis", analysis.Name)
+	// Route the marker write through the StatusManager convention
+	// (DD-PERF-001 AtomicStatusUpdate: fresh refetch + conflict retry),
+	// closing on the shared analysis object so the refetch does not clobber
+	// the in-memory mutation (OCR review finding: the bare Status().Update
+	// bypassed both the conflict-retry convention and error classification).
+	if err := r.StatusManager.AtomicStatusUpdate(ctx, analysis, func() error {
+		meta.SetStatusCondition(&analysis.Status.Conditions, metav1.Condition{
+			Type:               lateResultObservedConditionType,
+			Status:             metav1.ConditionTrue,
+			ObservedGeneration: analysis.Generation,
+			Reason:             lateResultObservedReason,
+			Message:            "terminal AgentSession result observed after the analysis committed Failed; recorded as a late-result audit event",
+		})
+		return nil
+	}); err != nil {
+		if apierrors.IsInvalid(err) {
+			// Permanent (CRD schema rejection): no retry spin (this path
+			// returns false), but the failure must be observable — the
+			// event IS stored, only the once-only marker is missing, so the
+			// event may be re-emitted on any future reconcile.
+			log.Error(err, "LateResultObserved condition rejected by schema; the stored event may be re-emitted",
+				"analysis", analysis.Name)
+		} else {
+			// Conflict was already retried by the manager; anything else is
+			// logged — event already stored, only a duplicate emission is
+			// possible (visible-but-benign), never a loss.
+			log.Error(err, "Failed to persist LateResultObserved condition; the event may be re-emitted",
+				"analysis", analysis.Name)
+		}
 	}
 	return false
 }

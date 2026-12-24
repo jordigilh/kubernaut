@@ -155,14 +155,11 @@ pass at 0 open findings before PR (methodology Tier 1 #5).
   Completed result on a ParentCancelled analysis is deleted before it can be
   observed (adversarial-review finding 5 + 7). Doubly-rare intersection;
   the IS closure itself remains truthful.
-- `recordPhaseMetrics` re-records the failure metric per terminal reconcile
-  (pre-existing per-wake semantics, metrics_recorder.go:47-53 — no audit
-  duplication: RecordError fires only on a non-nil reconcile error, and the
-  analysis.completed/failed events are transition-scoped per AA-BUG-006);
-  both the new watch path and the 30s store-failure requeue make terminal
-  reconciles more frequent but do not change per-wake semantics. Accepted:
-  the extra counter increments are bounded to deep-tail analyses and end
-  when the dependency recovers (OCR round 2).
+- `recordPhaseMetrics` is skipped on the terminal retry requeue path (the
+  only terminal-phase RequeueAfter): a store outage must not skew
+  BR-AI-017 failure-rate/reason metrics into anomaly pages that are just
+  retry churn. Terminal audit events are transition-scoped in the handlers
+  (AA-BUG-005/006), so nothing is lost (OCR review, fixed).
 - A condition-write failure after a successful store can duplicate the
   event on the next reconcile; there is no query-time dedupe for this event
   type — the duplicate is visible-but-benign in the timeline (adversarial
