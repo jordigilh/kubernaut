@@ -12920,6 +12920,11 @@ type ApifrontendSessionPhaseChangedPayload struct {
 	FromPhase string `json:"from_phase"`
 	// New phase.
 	ToPhase string `json:"to_phase"`
+	// Statemachine recovery degraded marker (Issue #2918). Present only when the transition was emitted by
+	// the ambiguous-commit recovery: "unresolved" for the transient-verification path (optimistic, not yet
+	// confirmed), "true" for the committed-but-degraded path. Absent for ordinary confirmed transitions
+	// (AU-3/AU-12, BR-AUDIT-005).
+	Degraded OptApifrontendSessionPhaseChangedPayloadDegraded `json:"degraded"`
 }
 
 // GetEventType returns the value of EventType.
@@ -12942,6 +12947,11 @@ func (s *ApifrontendSessionPhaseChangedPayload) GetToPhase() string {
 	return s.ToPhase
 }
 
+// GetDegraded returns the value of Degraded.
+func (s *ApifrontendSessionPhaseChangedPayload) GetDegraded() OptApifrontendSessionPhaseChangedPayloadDegraded {
+	return s.Degraded
+}
+
 // SetEventType sets the value of EventType.
 func (s *ApifrontendSessionPhaseChangedPayload) SetEventType(val ApifrontendSessionPhaseChangedPayloadEventType) {
 	s.EventType = val
@@ -12960,6 +12970,56 @@ func (s *ApifrontendSessionPhaseChangedPayload) SetFromPhase(val string) {
 // SetToPhase sets the value of ToPhase.
 func (s *ApifrontendSessionPhaseChangedPayload) SetToPhase(val string) {
 	s.ToPhase = val
+}
+
+// SetDegraded sets the value of Degraded.
+func (s *ApifrontendSessionPhaseChangedPayload) SetDegraded(val OptApifrontendSessionPhaseChangedPayloadDegraded) {
+	s.Degraded = val
+}
+
+// Statemachine recovery degraded marker (Issue #2918). Present only when the transition was emitted by
+// the ambiguous-commit recovery: "unresolved" for the transient-verification path (optimistic, not yet
+// confirmed), "true" for the committed-but-degraded path. Absent for ordinary confirmed transitions
+// (AU-3/AU-12, BR-AUDIT-005).
+type ApifrontendSessionPhaseChangedPayloadDegraded string
+
+const (
+	ApifrontendSessionPhaseChangedPayloadDegradedUnresolved ApifrontendSessionPhaseChangedPayloadDegraded = "unresolved"
+	ApifrontendSessionPhaseChangedPayloadDegradedTrue       ApifrontendSessionPhaseChangedPayloadDegraded = "true"
+)
+
+// AllValues returns all ApifrontendSessionPhaseChangedPayloadDegraded values.
+func (ApifrontendSessionPhaseChangedPayloadDegraded) AllValues() []ApifrontendSessionPhaseChangedPayloadDegraded {
+	return []ApifrontendSessionPhaseChangedPayloadDegraded{
+		ApifrontendSessionPhaseChangedPayloadDegradedUnresolved,
+		ApifrontendSessionPhaseChangedPayloadDegradedTrue,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendSessionPhaseChangedPayloadDegraded) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendSessionPhaseChangedPayloadDegradedUnresolved:
+		return []byte(s), nil
+	case ApifrontendSessionPhaseChangedPayloadDegradedTrue:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendSessionPhaseChangedPayloadDegraded) UnmarshalText(data []byte) error {
+	switch ApifrontendSessionPhaseChangedPayloadDegraded(data) {
+	case ApifrontendSessionPhaseChangedPayloadDegradedUnresolved:
+		*s = ApifrontendSessionPhaseChangedPayloadDegradedUnresolved
+		return nil
+	case ApifrontendSessionPhaseChangedPayloadDegradedTrue:
+		*s = ApifrontendSessionPhaseChangedPayloadDegradedTrue
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Event type for discriminator (matches parent event_type).
@@ -33982,6 +34042,52 @@ func (o OptApifrontendSessionCompletedPayloadUserDecision) Get() (v ApifrontendS
 
 // Or returns value if set, or given parameter if does not.
 func (o OptApifrontendSessionCompletedPayloadUserDecision) Or(d ApifrontendSessionCompletedPayloadUserDecision) ApifrontendSessionCompletedPayloadUserDecision {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptApifrontendSessionPhaseChangedPayloadDegraded returns new OptApifrontendSessionPhaseChangedPayloadDegraded with value set to v.
+func NewOptApifrontendSessionPhaseChangedPayloadDegraded(v ApifrontendSessionPhaseChangedPayloadDegraded) OptApifrontendSessionPhaseChangedPayloadDegraded {
+	return OptApifrontendSessionPhaseChangedPayloadDegraded{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptApifrontendSessionPhaseChangedPayloadDegraded is optional ApifrontendSessionPhaseChangedPayloadDegraded.
+type OptApifrontendSessionPhaseChangedPayloadDegraded struct {
+	Value ApifrontendSessionPhaseChangedPayloadDegraded
+	Set   bool
+}
+
+// IsSet returns true if OptApifrontendSessionPhaseChangedPayloadDegraded was set.
+func (o OptApifrontendSessionPhaseChangedPayloadDegraded) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptApifrontendSessionPhaseChangedPayloadDegraded) Reset() {
+	var v ApifrontendSessionPhaseChangedPayloadDegraded
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptApifrontendSessionPhaseChangedPayloadDegraded) SetTo(v ApifrontendSessionPhaseChangedPayloadDegraded) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptApifrontendSessionPhaseChangedPayloadDegraded) Get() (v ApifrontendSessionPhaseChangedPayloadDegraded, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptApifrontendSessionPhaseChangedPayloadDegraded) Or(d ApifrontendSessionPhaseChangedPayloadDegraded) ApifrontendSessionPhaseChangedPayloadDegraded {
 	if v, ok := o.Get(); ok {
 		return v
 	}
