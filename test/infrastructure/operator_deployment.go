@@ -2155,15 +2155,18 @@ var (
 // operator-owned convergence. On timeout it surfaces operator-side
 // diagnostics so a non-converging operator is debuggable (kubernaut#2764).
 // Every read (Secret + polling) is bounded by the convergence budget so a
-// stalled client cannot exceed it.
+// stalled client cannot exceed it; the budget identity is applied ONCE here
+// and carried into the polling loop so its expiry always routes through the
+// timeout-error and diagnostic path (CodeRabbit: polling must not re-apply
+// the budget and lose the identity).
 func WaitForOperatorAuthWebhookCAConvergence(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) error {
-	readCtx, cancelRead, budgetDeadline := applyOperatorAuthWebhookCAConvergenceBudget(ctx)
-	defer cancelRead()
 	clientset, err := getKubernetesClient(config.KubeconfigPath)
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client for AuthWebhook CA bundle convergence: %w", err)
 	}
-	caBundle, err := readOperatorAuthWebhookCA(readCtx, config.KubeconfigPath, config.Namespace)
+	readCtx, cancelRead, budgetDeadline := applyOperatorAuthWebhookCAConvergenceBudget(ctx)
+	defer cancelRead()
+	caBundle, err := operatorAuthWebhookCASecretReader(readCtx, config.KubeconfigPath, config.Namespace)
 	if err != nil {
 		if operatorAuthWebhookCAConvergenceBudgetExpired(readCtx, budgetDeadline) {
 			// The Secret read exhausted the convergence budget before polling
@@ -2174,8 +2177,14 @@ func WaitForOperatorAuthWebhookCAConvergence(ctx context.Context, config Operato
 		}
 		return err
 	}
-	return waitForOperatorAuthWebhookCAConvergence(readCtx, clientset, config, caBundle, writer)
+	return pollOperatorAuthWebhookCAConvergence(readCtx, clientset, config, caBundle, budgetDeadline, writer)
 }
+
+// operatorAuthWebhookCASecretReader reads the authwebhook-tls Secret's
+// ca.crt. Package-level so UT-2764-015 can drive the PUBLIC wrapper's
+// polling-timeout path end to end (the Secret read must succeed for polling
+// to be reached; a real kubectl read against a test kubeconfig cannot).
+var operatorAuthWebhookCASecretReader = readOperatorAuthWebhookCA
 
 func readOperatorAuthWebhookCA(ctx context.Context, kubeconfigPath, namespace string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", kubeconfigPath, "get", "secret/authwebhook-tls", "-n", namespace, "-o", "jsonpath={.data.ca\\.crt}")
@@ -2218,18 +2227,19 @@ func operatorAuthWebhookCAConvergenceBudgetExpired(ctx context.Context, budgetDe
 	return hasDeadline && deadline.Equal(budgetDeadline)
 }
 
-// waitForOperatorAuthWebhookCAConvergence polls the operator-owned AuthWebhook
+// pollOperatorAuthWebhookCAConvergence polls the operator-owned AuthWebhook
 // webhook configurations until the operator has populated every
 // clientConfig.caBundle with the authwebhook-tls Secret's ca.crt (proven by
 // the operator's revision annotation). It never writes the bundles; a
 // timeout surfaces operator diagnostics so a non-converging operator (e.g.
-// an image older than kubernaut-operator#701) is debuggable. Callers without
-// a deadline get the convergence budget applied; a stalled API read cannot
-// outlive it, and budget expiry routes through the timeout-error and
-// diagnostic path rather than surfacing a bare context error from a Get.
-func waitForOperatorAuthWebhookCAConvergence(ctx context.Context, clientset kubernetes.Interface, config OperatorDeploymentConfig, caBundle []byte, writer io.Writer) error {
-	ctx, cancelBudget, budgetDeadline := applyOperatorAuthWebhookCAConvergenceBudget(ctx)
-	defer cancelBudget()
+// an image older than kubernaut-operator#701) is debuggable. The ctx must
+// already be bounded by the convergence budget, and budgetDeadline must be
+// the deadline applyOperatorAuthWebhookCAConvergenceBudget installed (the
+// zero time when a caller's own earlier deadline governs) — polling never
+// re-applies the budget, so its expiry keeps the identity and routes through
+// the timeout-error and diagnostic path (CodeRabbit: preserve the budget
+// identity). A caller deadline or cancellation propagates as-is.
+func pollOperatorAuthWebhookCAConvergence(ctx context.Context, clientset kubernetes.Interface, config OperatorDeploymentConfig, caBundle []byte, budgetDeadline time.Time, writer io.Writer) error {
 	mutatingName := config.Namespace + "-authwebhook-mutating"
 	validatingName := config.Namespace + "-authwebhook-validating"
 	var lastReadErr error
@@ -2279,11 +2289,6 @@ func operatorAuthWebhookCAConvergenceTimeoutCause(lastReadErr error) error {
 	return errors.New("timed out waiting for operator AuthWebhook caBundle convergence; verify the operator image includes kubernaut-operator#701")
 }
 
-// operatorAuthWebhookCAConvergenceTimedOut reports the convergence timeout
-// and surfaces operator-side evidence (controller logs and application
-// events). Diagnostics run under their own bounded context derived without
-// the expired deadline so collection is never suppressed by the timeout it
-// reports — and can never itself block indefinitely.
 // operatorAuthWebhookCAConvergenceTimedOut reports the convergence timeout
 // (whose cause names what actually stalled) and surfaces operator-side
 // evidence (controller logs and application events). Diagnostics run under
@@ -2908,17 +2913,26 @@ func writeOperatorArtifact(directory, name string, data []byte) (string, error) 
 	return path, nil
 }
 
+// operatorDeploymentFailureDiagnosticsTimeout bounds the diagnostic
+// collections inside operatorDeploymentFailure. The bound is derived WITHOUT
+// the caller's deadline/cancellation so failure diagnostics always complete
+// — and can never block indefinitely on a deadline-less caller context
+// (CodeRabbit: bound the caller's diagnostics).
+var operatorDeploymentFailureDiagnosticsTimeout = 30 * time.Second
+
 func operatorDeploymentFailure(ctx context.Context, config OperatorDeploymentConfig, scenario string, cause error, writer io.Writer) error {
+	diagnosticsCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operatorDeploymentFailureDiagnosticsTimeout)
+	defer cancel()
 	diagnostic := OperatorDiagnosticInput{Scenario: scenario, OperatorSHA: config.Provenance.ResolvedSHA, OperatorImage: config.Provenance.ImageRef}
 	if crPath := filepath.Join(config.DiagnosticsDir, "kubernaut-cr.yaml"); config.DiagnosticsDir != "" {
 		if data, err := os.ReadFile(crPath); err == nil {
 			diagnostic.CRManifest = string(data)
 		}
 	}
-	diagnostic.Status = kubectlDiagnostic(ctx, config.KubeconfigPath, "-n", config.Namespace, "get", "kubernaut", operatorCRName, "-o", "yaml")
+	diagnostic.Status = kubectlDiagnostic(diagnosticsCtx, config.KubeconfigPath, "-n", config.Namespace, "get", "kubernaut", operatorCRName, "-o", "yaml")
 	diagnostic.Conditions = diagnostic.Status
-	diagnostic.Events = kubectlDiagnostic(ctx, config.KubeconfigPath, "-n", config.Namespace, "get", "events", "--sort-by=.lastTimestamp")
-	diagnostic.Dependencies = kubectlDiagnostic(ctx, config.KubeconfigPath, "-n", config.Namespace, "get", "deployments,services,pods")
+	diagnostic.Events = kubectlDiagnostic(diagnosticsCtx, config.KubeconfigPath, "-n", config.Namespace, "get", "events", "--sort-by=.lastTimestamp")
+	diagnostic.Dependencies = kubectlDiagnostic(diagnosticsCtx, config.KubeconfigPath, "-n", config.Namespace, "get", "deployments,services,pods")
 	data := []byte(BuildOperatorDiagnostics(diagnostic))
 	if config.DiagnosticsDir != "" {
 		_, _ = writeOperatorArtifact(config.DiagnosticsDir, "operator-diagnostics.txt", data)

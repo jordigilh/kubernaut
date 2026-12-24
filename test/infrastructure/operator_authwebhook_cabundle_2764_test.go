@@ -134,7 +134,7 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 		})
 	})
 
-	Describe("waitForOperatorAuthWebhookCAConvergence", func() {
+	Describe("pollOperatorAuthWebhookCAConvergence (budget identity carried from the wrapper)", func() {
 		var (
 			clientset   *fake.Clientset
 			writer      *bytes.Buffer
@@ -202,7 +202,9 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 				return false, nil, nil
 			})
 
-			err := waitForOperatorAuthWebhookCAConvergence(context.Background(), clientset, convergenceConfig(), []byte(secretCA), writer)
+			pollCtx, cancelBudget, budgetDeadline := applyOperatorAuthWebhookCAConvergenceBudget(context.Background())
+			defer cancelBudget()
+			err := pollOperatorAuthWebhookCAConvergence(pollCtx, clientset, convergenceConfig(), []byte(secretCA), budgetDeadline, writer)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(writer.String()).To(ContainSubstring("converged"), "success output should state that the operator converged the bundles")
 
@@ -231,7 +233,9 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 			}
 			defer func() { operatorCAConvergenceCollector = origCollector }()
 
-			err := waitForOperatorAuthWebhookCAConvergence(context.Background(), clientset, convergenceConfig(), []byte(secretCA), writer)
+			pollCtx, cancelBudget, budgetDeadline := applyOperatorAuthWebhookCAConvergenceBudget(context.Background())
+			defer cancelBudget()
+			err := pollOperatorAuthWebhookCAConvergence(pollCtx, clientset, convergenceConfig(), []byte(secretCA), budgetDeadline, writer)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("timed out waiting for operator AuthWebhook caBundle convergence"))
 
@@ -322,7 +326,9 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 
 			cancelled, cancel := context.WithCancel(context.Background())
 			cancel()
-			err := waitForOperatorAuthWebhookCAConvergence(cancelled, clientset, convergenceConfig(), []byte(secretCA), writer)
+			pollCtx, cancelBudget, budgetDeadline := applyOperatorAuthWebhookCAConvergenceBudget(cancelled)
+			defer cancelBudget()
+			err := pollOperatorAuthWebhookCAConvergence(pollCtx, clientset, convergenceConfig(), []byte(secretCA), budgetDeadline, writer)
 			Expect(err).To(MatchError(context.Canceled),
 				"a cancelled parent context must propagate as-is, not as a convergence timeout")
 			Expect(invoked).To(BeEmpty(),
@@ -416,7 +422,9 @@ users:
 				return false, nil, nil
 			})
 
-			err := waitForOperatorAuthWebhookCAConvergence(context.Background(), clientset, convergenceConfig(), []byte(secretCA), writer)
+			pollCtx, cancelBudget, budgetDeadline := applyOperatorAuthWebhookCAConvergenceBudget(context.Background())
+			defer cancelBudget()
+			err := pollOperatorAuthWebhookCAConvergence(pollCtx, clientset, convergenceConfig(), []byte(secretCA), budgetDeadline, writer)
 			Expect(err).NotTo(HaveOccurred(), "a transient read error must not abort the convergence wait")
 			Expect(writer.String()).To(ContainSubstring("retrying within the convergence budget"))
 			Expect(writer.String()).To(ContainSubstring("operator converged AuthWebhook webhook CA bundles"))
@@ -439,12 +447,80 @@ users:
 			// timeout error, no diagnostics, no pre-#701 misreport.
 			parentCtx, cancelParent := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancelParent()
-			err := waitForOperatorAuthWebhookCAConvergence(parentCtx, clientset, convergenceConfig(), []byte(secretCA), writer)
+			pollCtx, cancelBudget, zeroBudget := applyOperatorAuthWebhookCAConvergenceBudget(parentCtx)
+			defer cancelBudget()
+			err := pollOperatorAuthWebhookCAConvergence(pollCtx, clientset, convergenceConfig(), []byte(secretCA), zeroBudget, writer)
 			Expect(err).To(MatchError(context.DeadlineExceeded),
 				"the caller's own deadline must propagate as-is")
 			Expect(err.Error()).ToNot(ContainSubstring("verify the operator image includes"),
 				"caller deadline expiry is not evidence about the operator revision")
 			Expect(invoked).To(BeEmpty(), "caller deadline expiry must not run convergence diagnostics")
+		})
+
+		It("UT-2764-015 [BR-E2E-001]: a polling timeout through the PUBLIC wrapper still returns convergence diagnostics (CodeRabbit: budget identity must survive the wrapper)", func() {
+			// The wrapper applies the budget ONCE and carries the identity
+			// into polling. Drive the full public path: a successful Secret
+			// read (seamed reader) plus an unreachable API server, so polling
+			// hits transient read errors until the budget expires — the
+			// timeout must surface BOTH diagnostic collections, not a bare
+			// context.DeadlineExceeded.
+			var invoked [][]string
+			origCollector := operatorCAConvergenceCollector
+			operatorCAConvergenceCollector = func(ctx context.Context, kubeconfigPath string, args ...string) string {
+				invoked = append(invoked, args)
+				return collectedDiagnostics
+			}
+			defer func() { operatorCAConvergenceCollector = origCollector }()
+			origReader := operatorAuthWebhookCASecretReader
+			operatorAuthWebhookCASecretReader = func(ctx context.Context, kubeconfigPath, namespace string) ([]byte, error) {
+				return []byte(secretCA), nil
+			}
+			defer func() { operatorAuthWebhookCASecretReader = origReader }()
+
+			kubeconfigPath := filepath.Join(GinkgoT().TempDir(), "kubeconfig")
+			Expect(os.WriteFile(kubeconfigPath, []byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: c
+  cluster:
+    server: https://127.0.0.1:1
+contexts:
+- name: c
+  context:
+    cluster: c
+    user: u
+current-context: c
+users:
+- name: u
+  user: {}
+`), 0o600)).To(Succeed())
+			config := convergenceConfig()
+			config.KubeconfigPath = kubeconfigPath
+
+			err := WaitForOperatorAuthWebhookCAConvergence(context.Background(), config, writer)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("timed out waiting for operator AuthWebhook caBundle convergence"),
+				"budget expiry through the wrapper must be a convergence timeout, not a bare context error")
+			Expect(err.Error()).To(ContainSubstring("webhook configuration reads kept failing"),
+				"the unreachable server is a persistent read failure and the cause must name it")
+			Expect(err.Error()).ToNot(BeEquivalentTo(context.DeadlineExceeded.Error()))
+			Expect(invoked).To(HaveLen(2), "both diagnostic collections must run on the wrapper's polling-timeout path")
+		})
+
+		It("UT-2764-016 [BR-E2E-001]: operatorDeploymentFailure completes its diagnostics under a cancelled caller context (CodeRabbit: bound the caller's diagnostics)", func() {
+			// The failure diagnostics are derived WITHOUT the caller's
+			// cancellation and bounded by their own timeout, so a cancelled
+			// (or deadline-less) caller can neither block them indefinitely
+			// nor suppress them.
+			cancelled, cancel := context.WithCancel(context.Background())
+			cancel()
+			config := convergenceConfig()
+			err := operatorDeploymentFailure(cancelled, config, "IT-2492-CR-001", errors.New("boom"), writer)
+			Expect(err).To(MatchError(ContainSubstring("IT-2492-CR-001: boom")))
+			Expect(writer.String()).To(ContainSubstring("--- status ---"),
+				"failure diagnostics must still be collected despite the cancelled caller context")
+			Expect(writer.String()).To(ContainSubstring("--- dependencies ---"),
+				"all three diagnostic collections must run under the bounded, cancellation-decoupled context")
 		})
 	})
 })

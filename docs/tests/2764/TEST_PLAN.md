@@ -48,6 +48,8 @@ The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`Valid
 | UT-2764-012 | Secret-read budget expiry routes through the timeout diagnostics with a distinct cause naming the Secret read (not misattributing the operator revision); deterministic via a zero convergence budget | C3 |
 | UT-2764-013 | Transient webhook-configuration read errors (non-NotFound) poll within the budget like NotFound; only budget expiry aborts, with a cause naming persistent read failures | C3 |
 | UT-2764-014 | A caller's own earlier deadline propagates as-is — never misattributed as a convergence timeout, no diagnostics, no pre-#701 misreport | C3 |
+| UT-2764-015 | A polling timeout through the PUBLIC wrapper returns convergence diagnostics (budget identity survives the wrapper; Secret-reader seam + unreachable server drive persistent read failures to expiry) | C3 |
+| UT-2764-016 | `operatorDeploymentFailure` completes its diagnostics under a cancelled (or deadline-less) caller context — bounded by its own 30s timeout, decoupled via `WithoutCancel` | C3 |
 | UT-2764-007 | Legacy fallback selection: every release-repository image (bare repo, RC27 digest, other release tags, digest overrides) → legacy patch; repository-boundary neighbors (`-image-dev`), localhost/main-built/explicit third-party images → convergence | C4 |
 | UT-2764-008 | Legacy fallback behavior: empty bundles are patched from the Secret's `ca.crt` | C4 |
 | UT-2764-010 | Legacy fallback propagates an expired read immediately and never patches past its deadline (wrapper bounds caller ctx by the fallback deadline; CodeRabbit #2933 sibling sweep) | C3, C4 |
@@ -58,6 +60,7 @@ The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`Valid
 | Component | Production entry point | Wiring code location | IT test ID |
 |-----------|----------------------|---------------------|-----------|
 | `WaitForOperatorAuthWebhookCAConvergence` | `prepareOperatorCRAndWait` → `DeployOperatorManagedApplication` (FP/Fleet qualification + demo) | `test/infrastructure/operator_deployment.go` | `IT-2492-CR-001` |
+| `operatorDeploymentFailure` (bounded diagnostics) | every convergence/deploy failure path via `prepareOperatorCRAndWait` + `InstallOperatorBootstrap` | same | `UT-2764-016` + lane diagnostics |
 | `ensureOperatorAuthWebhookCABundleLegacy` | same, release-profile demo targets | same | `UT-2764-008` + demo lane |
 
 ## 6. Residuals / accepted risks
