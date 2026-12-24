@@ -25,9 +25,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	kubelog "github.com/jordigilh/kubernaut/pkg/log"
-
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	reconstructionpkg "github.com/jordigilh/kubernaut/pkg/datastorage/reconstruction"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 )
 
 // ========================================
@@ -197,6 +197,42 @@ var _ = Describe("QueryAuditEventsForReconstruction", func() {
 		Expect(events).To(BeNil())
 	})
 
+	It("UT-DS-2923-008 (#2923): selects the late-result event by SQL filter and decodes its EXACT union variant and fields", func() {
+		// CodeRabbit PR #2929 review: a table entry with a loose SELECT mock
+		// passed for the WRONG union variant (GetAIAnalysisAuditPayload
+		// accepts both completed and late_result_observed). This cell pins:
+		// (a) the correlation SQL's IN list actually contains the
+		// late-result event type (strict query match), (b) the decoded
+		// EventData carries the late_result_observed discriminator — not
+		// merely an AIAnalysis payload — and (c) the observation fields.
+		ts := time.Date(2026, 1, 12, 19, 52, 5, 0, time.UTC)
+		// Strict match: the event type must appear INSIDE the IN list's
+		// parentheses — [^)]* cannot cross the closing paren (CodeRabbit
+		// follow-up: the earlier [\s\S]* variant matched past the list).
+		mock.ExpectQuery(`WHERE correlation_id = \$1\s+AND event_type IN \([^)]*'aianalysis\.analysis\.late_result_observed'`).
+			WithArgs("corr-late-1").
+			WillReturnRows(sqlmock.NewRows(auditEventColumns).AddRow(
+				"33333333-3333-3333-3333-333333333333", "1.0", "aianalysis.analysis.late_result_observed", "analysis", "analysis_late_result_observed",
+				"corr-late-1", ts, "success", nil,
+				nil, nil, nil, nil, nil,
+				[]byte(`{"event_type":"aianalysis.analysis.late_result_observed","analysis_name":"aa-1","namespace":"default","phase":"Failed","approval_required":false,"degraded_mode":false,"warnings_count":0,"session_id":"sess-late-1","agent_session_phase":"Completed","agent_session_completed_at":"2026-01-12T19:52:00Z","analysis_completed_at":"2026-01-12T19:25:00Z"}`), nil, nil, nil,
+				nil, nil, nil,
+			))
+
+		events, err := reconstructionpkg.QueryAuditEventsForReconstruction(ctx, mockDB, kubelog.NewLogger(kubelog.DefaultOptions()), "corr-late-1")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(events).To(HaveLen(1))
+		Expect(events[0].EventData.Type).To(Equal(
+			ogenclient.AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData),
+			"the decoded union variant must be the late-result discriminator, not merely an AIAnalysis payload")
+		payload, ok := events[0].EventData.GetAIAnalysisAuditPayload()
+		Expect(ok).To(BeTrue())
+		Expect(payload.SessionID.Value).To(Equal("sess-late-1"))
+		Expect(payload.AgentSessionPhase.Value).To(Equal("Completed"))
+		Expect(payload.AgentSessionCompletedAt.Value.Format(time.RFC3339)).To(Equal("2026-01-12T19:52:00Z"))
+		Expect(payload.AnalysisCompletedAt.Value.Format(time.RFC3339)).To(Equal("2026-01-12T19:25:00Z"))
+	})
+
 	It("preserves chronological (timestamp-ascending) ordering across multiple event types for the same correlation ID", func() {
 		t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 		t1 := t0.Add(1 * time.Minute)
@@ -232,6 +268,7 @@ var _ = Describe("IsReconstructionRelevant", func() {
 		for _, eventType := range []string{
 			"gateway.signal.received",
 			"aianalysis.analysis.completed",
+			"aianalysis.analysis.late_result_observed",
 			"workflowexecution.selection.completed",
 			"workflowexecution.execution.started",
 			"orchestrator.lifecycle.created",

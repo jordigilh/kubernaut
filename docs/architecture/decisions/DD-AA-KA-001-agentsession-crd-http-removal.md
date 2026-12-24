@@ -1474,7 +1474,100 @@ fence threading); cells `UT-KA-2922-001..004`
 (`terminal_pending_2896_test.go`, `docs/testing/2922/TEST_PLAN.md`). No
 `cmd/` wiring change.
 
+## Amendment: #2923 — cross-service disposition for terminal results arriving after AIAnalysis's backstop (2026-12-23)
+
+Closes this decision's #2896 residual bullet 2 (CodeRabbit PR #2915 architecture
+finding B). With `Spec.TimesOutAt` unset, an investigation can finish within
+~a minute of AIAnalysis's own `checkInvestigationTimeout` backstop (~25m). If
+the terminal `Completed` write then fails transiently, KA's #2896
+pending-publication retry can land it AFTER AA already committed its own
+Failed. AA does not resume result processing after Failed, but AF's
+`AgentSessionTerminalCloseReconciler` closes the correlated InvestigationSession
+as Completed — the interactive session closes without its result ever reaching
+the analysis workflow. Triply-faulty deep tail (long investigation ending
+within ~1min of the backstop + transient write failure at exactly that moment
++ retry landing post-deadline).
+
+**Options considered (CHECKPOINT DD, owner decision recorded below):**
+
+- **(A) Ignore as today** — keep the residual, document only. Zero code; the
+  reconstruction gap remains: a Completed IS whose result never reached the
+  workflow is only explainable from KA agent logs, weakening SOC2 CC7.2
+  sampling defensibility.
+- **(B) Reconcile-and-adopt** — AA adopts the late Completed result
+  (Failed → result-processing reopens). No control *requires* adoption, and it
+  re-introduces a resurrection path: the RR may have been notified of failure
+  and workflow selection already skipped — double-notification and idempotency
+  risk across RO/AA/AF, plus a CC8.1 change-management burden for the new
+  multi-writer surface. Multi-day.
+- **(C) Late-result audit event (selected)** — AA observes the late terminal
+  AgentSession and emits a dedicated audit event. Analysis stays Failed
+  (truthful — it did give up); AF unchanged, stays decoupled from AA (Gap 1
+  ownership boundary preserved). Maps to SOC2 CC7.2 (forensic/postmortem
+  completeness — BR-AUDIT-005 correlation-keyed reconstruction), FedRAMP
+  AU-2 (approved audit event) / AU-3 (content: actor, correlation, observed
+  vs expected phases) / AU-11 (retention rides the compliance category);
+  OWASP ASVS v4 §7 (business-significant events logged, no loss). ~1-2 days.
+
+**Owner decision (2026-12-23): option C**, on the #2923 disposition card
+(answer: "option 3 it is since it's already agreed").
+
+**Resolution design:**
+
+- Observation point: AA's existing AgentSession watch
+  (`AIAnalysisReconciler.SetupWithManager` → `mapAgentSessionToAIAnalysis`).
+  KA's late terminal write changes `AgentSession.Status.Phase`, passes
+  `AgentSessionEventPredicate`, and re-reconciles the owning analysis into the
+  reconciler's terminal branch — no new watch, RBAC, or polling.
+- Terminal-branch check (PhaseFailed only): the child AgentSession (by the
+  deterministic `as-<rr>` name AA's creator already uses) is observed in
+  `Completed` while the analysis carries the `BackstopExceeded` condition —
+  an observation-based discriminator (adversarial review): clock skew and
+  write-visibility races are inherently covered because the discriminator
+  is the observation itself, not timestamp ordering; and a normal
+  completion cannot reach this state (handleSessionCompleted transitions
+  the analysis before it could fail), while an ordinary
+  processed-but-RCA-incomplete result — also deliberately committed as
+  Failed — is excluded by the backstop marker (CodeRabbit PR #2929 review).
+  The forward Get validates the AgentSession's controller reference
+  against this analysis (Kind + Name + UID, mirroring
+  `MatchesCancellationIdentity`), so a prior incarnation's same-named
+  AgentSession cannot fire a spurious event; NotFound and an empty
+  RemediationRequestRef are silent no-ops.
+- Idempotency: a `LateResultObserved` condition on
+  `AIAnalysisStatus.Conditions` (existing field — no CRD schema change) is
+  set on first observation; subsequent reconciles see the condition and skip.
+  At-most-once per analysis. The event is stored via
+  `audit.StoreAuditVerified` (CodeRabbit PR #2929 review): the production
+  store is a `BufferedAuditStore` whose plain `StoreAudit` success means
+  in-memory admission — the condition persists only after a verified durable
+  write.
+- Audit event: new event type `aianalysis.analysis.late_result_observed`
+  (action `analysis_late_result_observed`, outcome success, actor
+  `aianalysis-controller`), correlation ID = RemediationRequestRef.Name,
+  EventData reusing `AIAnalysisAuditPayload` (same-payload-multi-arm
+  precedent: WorkflowExecution event family) extended with optional
+  observation fields (`session_id`, `agent_session_phase`,
+  `agent_session_completed_at`, `analysis_completed_at`) — AU-3 content
+  sufficiency. OpenAPI discriminator mapping + payload enum entry + oneOf
+  member in `api/openapi/data-storage-v1.yaml`; clients regenerated via
+  `make generate`.
+- Reconstruction (adversarial review — DataStorage Go changes ARE required):
+  the event type joins the RR-reconstruction allow-lists
+  (`pkg/datastorage/reconstruction/query.go` correlation SQL `IN` list and
+  `IsReconstructionRelevant`) with a parser case, AND reaches the PUBLIC
+  reconstruction response as a `late_result_observations` array
+  (CodeRabbit PR #2929 review) — the response is the correlation-keyed
+  forensic surface; parsed-but-unconsumed fields would be a false promise.
+- Event registration: DD-AUDIT-003's AI Analysis event table gains the
+  `aianalysis.analysis.late_result_observed` row (SOC2 CC7.2; FedRAMP
+  AU-2/AU-3; retention category per AU-11).
+- Analysis state is NOT modified beyond the Conditions entry; no result
+  adoption; AF's terminal-close is unchanged (an IS closing Completed remains
+  truthful about the IS itself; the event explains what the analysis did).
+
 ## Consequences
+
 
 - **RBAC surface shrinks** for AA (drops IS Get/List/Watch, retaining only a narrow write-only
   grant for terminal-phase closure — Amendment Gap 1) while KA gains two narrowly-scoped grants: the

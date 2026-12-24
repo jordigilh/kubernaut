@@ -19,6 +19,7 @@ package reconstruction
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/go-faster/jx"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
@@ -52,6 +53,20 @@ type ParsedAuditData struct {
 
 	// AI Analysis fields (Gap #4)
 	ProviderData string // from aianalysis.analysis.completed (stored as JSON string)
+
+	// #2923: late-result observation fields (from
+	// aianalysis.analysis.late_result_observed) — a terminal AgentSession
+	// result that arrived after the analysis's own Failed commit. Deliberately
+	// NOT consumed by rrFieldMappers: the event mutates no RR fields; its
+	// reconstruction surface is the response's late_result_observations
+	// (handler_reconstruction.go's lateResultObservationsFromParsed).
+	// Timestamps stay time.Time end-to-end (OCR review: no string
+	// round-trips); the zero value means unset.
+	LateResultSessionID           string
+	LateResultAgentPhase          string
+	LateResultAgentCompletedAt    time.Time // the AgentSession's own completion
+	LateResultAnalysisCompletedAt time.Time // the analysis's own terminal commit
+	LateResultObservedAt          time.Time // the audit event's timestamp
 
 	// Workflow fields (Gap #5-6)
 	SelectedWorkflowRef *WorkflowRefData  // from workflowexecution.selection.completed
@@ -111,6 +126,8 @@ func ParseAuditEvent(event ogenclient.AuditEvent) (*ParsedAuditData, error) {
 		parsed, err = parseOrchestratorLifecycleFailed(event)
 	case "aianalysis.analysis.completed":
 		parsed, err = parseAIAnalysisCompleted(event)
+	case "aianalysis.analysis.late_result_observed":
+		parsed, err = parseAIAnalysisLateResultObserved(event)
 	case "workflowexecution.selection.completed":
 		parsed, err = parseWorkflowSelectionCompleted(event)
 	case "workflowexecution.execution.started":
@@ -311,6 +328,46 @@ func parseAIAnalysisCompleted(event ogenclient.AuditEvent) (*ParsedAuditData, er
 		payload.ProviderResponseSummary.Value.Encode(encoder)
 		data.ProviderData = string(encoder.Bytes())
 	}
+
+	return data, nil
+}
+
+// EventTypeAnalysisLateResultObserved is the #2923 deep-tail event type
+// (single source of truth for the parser switch and the reconstruction
+// response's observation collector).
+const EventTypeAnalysisLateResultObserved = "aianalysis.analysis.late_result_observed"
+
+// parseAIAnalysisLateResultObserved extracts the #2923 deep-tail observation
+// (a terminal AgentSession result arriving after AIAnalysis's own Failed
+// commit) from aianalysis.analysis.late_result_observed events. The
+// observation fields ride the AIAnalysisAuditPayload; the analysis's own
+// failure remains recorded by its aianalysis.analysis.failed event.
+//
+//nolint:unparam // error return required for ParseAuditEvent switch-case signature consistency (see parseOrchestratorLifecycleCreated)
+func parseAIAnalysisLateResultObserved(event ogenclient.AuditEvent) (*ParsedAuditData, error) {
+	payload := event.EventData.AIAnalysisAuditPayload
+
+	data := &ParsedAuditData{
+		EventType:     event.EventType,
+		CorrelationID: event.CorrelationID,
+	}
+
+	if payload.SessionID.IsSet() {
+		data.LateResultSessionID = payload.SessionID.Value
+	}
+	if payload.AgentSessionPhase.IsSet() {
+		data.LateResultAgentPhase = payload.AgentSessionPhase.Value
+	}
+	// The two CompletedAt timestamps are the core evidence distinguishing
+	// "late" from "on-time" — extract both (OCR round 1: dropping them
+	// silently lost the evidence while storing everything else).
+	if payload.AgentSessionCompletedAt.IsSet() {
+		data.LateResultAgentCompletedAt = payload.AgentSessionCompletedAt.Value
+	}
+	if payload.AnalysisCompletedAt.IsSet() {
+		data.LateResultAnalysisCompletedAt = payload.AnalysisCompletedAt.Value
+	}
+	data.LateResultObservedAt = event.EventTimestamp
 
 	return data, nil
 }
