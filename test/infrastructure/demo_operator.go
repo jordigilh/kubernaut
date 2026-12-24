@@ -97,29 +97,27 @@ func buildDemoOperatorCROptions(opts DemoHelmOptions, fleetOpts *FleetDeployOpti
 }
 
 // demoFleetScopeBackendForOperator selects the fleet scope-check backend for
-// the operator this demo will install (#2758). Only two operator targets are
+// the operator this demo will install (#2758). Only one operator target is
 // qualified as pre-kubernaut-operator#647 (fb8a3f0), which REQUIRES
 // spec.fleet.scopeCheck.backend when fleet is enabled:
 //   - the default RC27 release profile image (the #2758 repro, including the
-//     released operator image), and
-//   - the operator source checkout pinned to operatorRevision (ad80481).
+//     released operator image).
 //
 // kubernaut-operator#647 removed the field from the CRD, and kubectl's
 // strict decoding rejects a CR carrying it — so every other target (explicit
-// operator image override, non-pinned dev checkout, other release versions)
-// omits the field, fail-closed toward the post-#647 CRD contract.
+// operator image override, source checkouts — including the
+// operatorRevision pin, which since the #2764 bump includes #647 — and other
+// release versions) omits the field, fail-closed toward the post-#647 CRD
+// contract.
 func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
-	// Source checkout: the CRD comes from the checked-out source. An
-	// explicit artifacts chart wins the deployment over the checkout
-	// (resolveDemoOperatorDeploymentInputs returns it first), and both
-	// explicit chart paths win inside OperatorChartPathsFromEnvironment
-	// (it returns them before validating the checkout) — so the checkout
-	// only decides when neither override is present. The explicit image
-	// this path requires says nothing about the CRD generation and must
-	// not veto the selection.
+	// Source checkout: the CRD comes from the checked-out source, so the
+	// release-profile image below must not decide the CRD generation. Since
+	// the #2764 operatorRevision bump past kubernaut-operator#647, every
+	// qualified checkout target omits spec.fleet.scopeCheck; unvalidated
+	// (ALLOW_NON_PINNED_DEV) checkouts stay fail-closed to omitting it too.
 	explicitChartPaths := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_CHART_PATH")) != "" && strings.TrimSpace(os.Getenv("KUBERNAUT_DEPENDENCY_CHART_PATH")) != ""
 	if root := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_ROOT")); root != "" && strings.TrimSpace(opts.OperatorArtifacts.OperatorChart) == "" && !explicitChartPaths {
-		return demoFleetScopeBackendForSourceCheckout(opts)
+		return ""
 	}
 	// Release-profile lanes: only the untouched default is qualified as
 	// pre-#647 — the CRD ships with the chart, so an explicit chart
@@ -142,27 +140,15 @@ func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
 	return ""
 }
 
-// demoFleetScopeBackendForSourceCheckout selects the backend for an operator
-// source-checkout deployment. Pin enforcement (OperatorChartPathsFromEnvironment
-// errors on any mismatch) proves the checkout matches the expected SHA, so the
-// expected SHA is the validated revision. When enforcement is disabled the
-// checkout revision is explicitly unvalidated: the deployed CRD generation is
-// unknown, so fail closed.
-func demoFleetScopeBackendForSourceCheckout(opts DemoHelmOptions) string {
-	if strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV")) == "true" {
-		return ""
-	}
-	expectedSHA := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_SHA"))
-	if expectedSHA == "" {
-		expectedSHA = strings.TrimSpace(opts.OperatorArtifacts.OperatorRef)
-	}
-	if expectedSHA == "" {
-		expectedSHA = operatorRevision
-	}
-	if expectedSHA == operatorRevision {
-		return operatorFleetScopeBackendFMC
-	}
-	return ""
+// demoOperatorNeedsLegacyCABundlePatch reports whether a demo operator image
+// predates kubernaut-operator#701 and therefore cannot converge the
+// AuthWebhook caBundle itself. Only the untouched digest-pinned RC27 release
+// profile qualifies (#2764); every other target (source checkouts at the
+// bumped operatorRevision pin, explicit images, newer release lines) includes
+// #701 and converges. Delete together with the legacy patch path once a
+// post-#701 operator release is published and the demo pins are bumped.
+func demoOperatorNeedsLegacyCABundlePatch(operatorImage string) bool {
+	return strings.TrimSpace(operatorImage) == demoOperatorImageRC27
 }
 
 // BuildDemoConsoleIngressManifest creates the administrator-owned browser edge
@@ -247,9 +233,14 @@ func buildDemoOperatorDeploymentConfig(ctx context.Context, kubeconfigPath, kind
 		ClusterName: kindClusterName,
 		Namespace:   kubernautSystem, KubeconfigPath: kubeconfigPath, OperatorChartPath: operatorChart, OperatorChartVersion: operatorChartVersion, DependencyChartPath: dependencyChart, DependencyChartVersion: dependencyChartVersion,
 		OperatorImage: operatorImage, RelatedImages: relatedImages,
-		PostgreSQLImage: demoPostgreSQLImageDefault,
-		ValkeyImage:     demoValkeyImageDefault,
-		CR:              buildDemoOperatorCROptions(opts, fleetOpts), MonitoringNamespace: monitoringNamespace, Exposure: opts.Exposure, DiagnosticsDir: strings.TrimSpace(os.Getenv("KUBERNAUT_QUALIFICATION_DIR")),
+		// #2764: only the digest-pinned RC27 release profile predates
+		// kubernaut-operator#701 and cannot converge the caBundle itself;
+		// it keeps the legacy harness patch. Source checkouts at the bumped
+		// operatorRevision pin and every explicit post-#701 image converge.
+		AuthWebhookCABundleLegacyPatch: demoOperatorNeedsLegacyCABundlePatch(operatorImage),
+		PostgreSQLImage:                demoPostgreSQLImageDefault,
+		ValkeyImage:                    demoValkeyImageDefault,
+		CR:                             buildDemoOperatorCROptions(opts, fleetOpts), MonitoringNamespace: monitoringNamespace, Exposure: opts.Exposure, DiagnosticsDir: strings.TrimSpace(os.Getenv("KUBERNAUT_QUALIFICATION_DIR")),
 		FixtureFiles:  OperatorFixtureFiles{LLMCredentials: opts.LLMCredentialsFile, AIAnalysisPolicy: aaPolicyFile, SignalProcessingPolicy: spPolicyFile},
 		Provenance:    OperatorArtifactProvenance{Repository: operatorRepository, RequestedRef: opts.OperatorArtifacts.OperatorRef, ImageRef: operatorImage, Profile: "demo-v1.6"},
 		DemoArtifacts: demoArtifacts,
