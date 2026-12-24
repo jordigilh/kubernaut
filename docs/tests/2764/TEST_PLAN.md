@@ -1,0 +1,60 @@
+# Test Plan — #2764: Collapse the operator-managed E2E harness's manual AuthWebhook caBundle patch
+
+**Status**: Implemented
+**Milestone**: v1.6
+**Business Requirements**: BR-E2E-001 (CR readiness and dependencies), follow-up to the operator-side BR-TLS-2759 (kubernaut-operator#701, fixes kubernaut#2759)
+
+## 1. Scope
+
+The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`ValidatingWebhookConfiguration` `clientConfig.caBundle` entries itself since kubernaut-operator#701: it bootstraps empty entries from the `authwebhook-tls` Secret's verified `ca.crt` (manual and cert-manager TLS modes) and rotates operator-managed entries with a dual-CA overlap. This change removes the harness's stand-in manual patch on the operator-managed lanes and replaces it with a wait-for-convergence that ASSERTS the converged bundle equals the Secret's `ca.crt`.
+
+### In scope (operator-managed lanes)
+
+- `test/infrastructure/operator_deployment.go` — `prepareOperatorCRAndWait` (production harness entry for the FullPipeline qualification and operator-backed demo lanes).
+- `operatorRevision` pin bump: `ad80481...` → `26a3ea9...` (kubernaut-operator#701 merge commit) so the pinned source-checkout target converges.
+- Demo fleet CR scope-backend selection (#2758): the bumped pin contains kubernaut-operator#647, so the pinned-checkout target must omit `spec.fleet.scopeCheck.backend` (kubectl strict decoding rejects the field on the post-#647 CRD). The RC27 release profile remains the sole pre-#647 target and keeps the backend.
+
+### Out of scope (harness remains the writer)
+
+- `test/infrastructure/authwebhook_e2e.go` and `test/infrastructure/authwebhook_shared.go` keep their kubectl patch: those standalone manifest lanes (notification, effectivenessmonitor, remediationorchestrator-hybrid, workflowexecution-hybrid, authwebhook E2E) deploy AuthWebhook from raw harness manifests with NO kubernaut-operator running; there is nothing to wait for. Verified by absence of any operator deployment/reference in `test/e2e/` and the hybrid lane files.
+
+## 2. Contract
+
+| ID | Requirement |
+|----|-------------|
+| C1 | After the `authwebhook-tls` Secret exists and the CR is applied, the harness POLLS the operator-owned `<ns>-authwebhook-mutating/validating` configurations until every `clientConfig.caBundle` is non-empty and EQUALS the Secret's `ca.crt` (wrong trust domain — e.g. the inter-service CA — fails the assertion). |
+| C2 | The harness performs NO writes (update/patch) against the webhook configurations on convergence-capable targets; the operator is the only writer. |
+| C3 | On convergence timeout, the failure surfaces operator-side diagnostics (controller-manager logs, application events) and names the missing capability (operator image predating kubernaut-operator#701). |
+| C4 | The digest-pinned RC27 demo release profile — the sole qualified operator target that predates #701 (no operator release contains #701 as of this change) — keeps the legacy harness patch as an explicit fallback (`AuthWebhookCABundleLegacyPatch`). Delete this path once a post-#701 operator release is published and the demo pins are bumped. |
+
+## 3. Precondition evidence
+
+- kubernaut-operator#701 merged to `main` as `26a3ea981dcd88bd787f95c2acada7488a5aac7a` (2026-12-03); `main` is 44 commits ahead of it (contains it).
+- CI "Resolve operator source" builds FP/Fleet operator from `main` (or matching release branch): post-#701 for every PR/push run. The `operatorRevision` const only pins local source-checkout runs, so the bump governs dev qualification, not CI.
+- `v1.6.0-rc27`/`rc32` release tags do NOT contain #701 (rc32 is 149 commits behind it), so the demo's default RC27 image cannot converge — hence C4.
+
+## 4. Test scenarios (UT — Ginkgo, `test/infrastructure/operator_authwebhook_cabundle_2764_test.go`)
+
+| ID | Scenario | Contract |
+|----|----------|----------|
+| UT-2764-001 | Configurations not yet created (nil) → not converged | C1 |
+| UT-2764-002 | Any webhook bundle still empty (pre-#701 deadlock state) → not converged | C1 |
+| UT-2764-003 | A bundle from another trust domain (inter-service CA) → not converged | C1 |
+| UT-2764-004 | Every bundle equals the Secret's `ca.crt` → converged | C1 |
+| UT-2764-005 | Operator (simulated foreign writer) populates bundles mid-poll → wait succeeds and the harness performs no update/patch actions | C1, C2 |
+| UT-2764-006 | Operator never converges → timeout error + operator diagnostics in output | C3 |
+| UT-2764-007 | Legacy fallback selection: only the RC27 digest image → legacy patch; pinned/main-built/explicit images → convergence | C4 |
+| UT-2764-008 | Legacy fallback behavior: empty bundles are patched from the Secret's `ca.crt` | C4 |
+| UT-2758-DEMO-003 (updated) | Pinned source-checkout demo CR omits `spec.fleet.scopeCheck.backend` (pin now contains #647) | scope |
+
+## 5. Wiring manifest
+
+| Component | Production entry point | Wiring code location | IT test ID |
+|-----------|----------------------|---------------------|-----------|
+| `WaitForOperatorAuthWebhookCAConvergence` | `prepareOperatorCRAndWait` → `DeployOperatorManagedApplication` (FP/Fleet qualification + demo) | `test/infrastructure/operator_deployment.go` | `IT-2492-CR-001` |
+| `ensureOperatorAuthWebhookCABundleLegacy` | same, RC27 demo profile only | same | `UT-2764-008` + demo lane |
+
+## 6. Residuals / accepted risks
+
+- Unvalidated dev checkouts (`KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV=true`) and explicit operator image overrides of unknown revision default to the convergence wait; a pre-#701 revision there fails with C3 diagnostics instead of silently patching. Accepted: the contract is operator-owned convergence, and the error names the cause.
+- The legacy RC27 fallback (C4) is temporary debt, removed by the follow-up pin bump once a post-#701 operator release exists.

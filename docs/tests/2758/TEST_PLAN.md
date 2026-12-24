@@ -35,6 +35,10 @@ for operators that removed it.
   fleet-enabled CRs; `backend=acm` additionally requires
   `scopeCheck.acm.endpoint`/`tokenSecretRef`; `fleetmetadatacache` activates
   FMC and requires `scopeCheck.acm` omitted.
+  **#2764 update**: `operatorRevision` is no longer `ad80481` — the pin was
+  bumped to the kubernaut-operator#701 merge commit `26a3ea9`, which contains
+  #647, so the pinned source checkout now OMITS `scopeCheck` (post-#647
+  contract) and only the default RC27 release profile still requires it.
 - kubernaut-operator#647 (fb8a3f0) removed `spec.fleet.scopeCheck` from the
   CRD; its clean-break test asserts absence. Current operator main (816d59d)
   has no such field.
@@ -49,10 +53,11 @@ for operators that removed it.
 `OperatorFleetOptions.ScopeBackend` is opt-in: empty renders no
 `scopeCheck` key (post-#647 contract). The demo path selects the backend
 from the operator it will install (`demoFleetScopeBackendForOperator`):
-the default RC27 release profile and the source checkout pinned to
-`operatorRevision` (ad80481) predate #647 and require the field; every
-other target (explicit operator image override, non-pinned dev checkout,
-other release versions) omits it, fail-closed toward the post-#647 CRD.
+the default RC27 release profile predates #647 and requires the field;
+every other target (explicit operator image override, source checkouts —
+including the `operatorRevision` pin, which since the #2764 bump contains
+#647 — non-pinned dev checkouts, other release versions) omits it,
+fail-closed toward the post-#647 CRD.
 CI lanes apply the checked-in fixture (no `scopeCheck`) against the
 operator built from main.
 
