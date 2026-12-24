@@ -2172,8 +2172,10 @@ func WaitForOperatorAuthWebhookCAConvergence(ctx context.Context, config Operato
 			// The Secret read exhausted the convergence budget before polling
 			// could start. Collect the same operator-side diagnostics, but
 			// name the actual stall — a missing Secret or broken kubeconfig is
-			// not evidence of a pre-#701 operator (CodeRabbit #2933).
-			return operatorAuthWebhookCAConvergenceTimedOut(readCtx, config, errors.New("timed out reading the authwebhook-tls Secret within the caBundle convergence budget; verify the Secret exists and was rendered by the operator"), writer)
+			// not evidence of a pre-#701 operator (CodeRabbit #2933). The
+			// read error is retained (%w) so the timeout cause carries the
+			// evidence of what actually failed (OCR: don't discard err).
+			return operatorAuthWebhookCAConvergenceTimedOut(readCtx, config, fmt.Errorf("timed out reading the authwebhook-tls Secret within the caBundle convergence budget; verify the Secret exists and was rendered by the operator: %w", err), writer)
 		}
 		return err
 	}
@@ -2386,6 +2388,13 @@ func ensureOperatorAuthWebhookCABundleLegacy(ctx context.Context, config Operato
 	}
 	caBundle, err := readOperatorAuthWebhookCA(ctx, config.KubeconfigPath, config.Namespace)
 	if err != nil {
+		// A Secret read returning AFTER the wrapper's context expired
+		// surfaces a wrapped DeadlineExceeded; route it to the loop's single
+		// descriptive timeout error like every other expiry path (OCR: the
+		// legacy fallback's read must converge on the sentinel too).
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errLegacyAuthWebhookCABundlePatchTimeout
+		}
 		return err
 	}
 	return waitAndPatchOperatorAuthWebhookCABundle(ctx, clientset, config.Namespace, caBundle, writer)

@@ -142,17 +142,22 @@ func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
 
 // demoOperatorNeedsLegacyCABundlePatch reports whether a demo operator image
 // predates kubernaut-operator#701 and therefore cannot converge the
-// AuthWebhook caBundle itself. Every published release artifact in the
-// demoOperatorImageRepository predates #701 (no operator release tag contains
-// it as of this change), so any release-resolved image — the RC27 default
-// digest, another release tag, or a digest override — keeps the legacy
-// harness patch. The match is repository-bounded: a different repository
-// whose name merely starts with the same text (e.g. a "-dev" registry
-// repository) is a distinct, explicit override and converges. Dev images
-// (localhost/... built from main or the pinned operatorRevision checkout)
-// and explicit third-party overrides take the convergence wait. Delete
-// together with the legacy patch path once a post-#701 operator release is
-// published and the demo pins are bumped (kubernaut#2764 follow-up).
+// AuthWebhook caBundle itself. The classifier is deliberately
+// repository-name-based and fail-open toward the legacy patch: EVERY image
+// reference under the release repository — the RC27 default digest, another
+// release tag, OR an explicit override pointing into that repository (a dev
+// tag or digest under quay.io/kubernaut-ai/kubernaut-operator-image) — is
+// treated as a pre-#701 artifact, because image content cannot be
+// introspected and the legacy patch writes the same ca.crt the operator
+// would converge (safe either way; it only freezes rotation authority with
+// the harness until the follow-up pin bump). The match is repository-bounded:
+// a DIFFERENT repository whose name merely starts with the same text (e.g. a
+// "-dev" registry repository), localhost/main-built images, and other
+// third-party overrides take the convergence wait. Note that an override
+// supplying only OperatorImageTag composes with the default release
+// repository and therefore also routes to the legacy patch. Delete together
+// with the legacy patch path once a post-#701 operator release is published
+// and the demo pins are bumped (kubernaut#2764 follow-up).
 func demoOperatorNeedsLegacyCABundlePatch(operatorImage string) bool {
 	image := strings.TrimSpace(operatorImage)
 	return image == demoOperatorImageRepository ||
@@ -242,11 +247,12 @@ func buildDemoOperatorDeploymentConfig(ctx context.Context, kubeconfigPath, kind
 		ClusterName: kindClusterName,
 		Namespace:   kubernautSystem, KubeconfigPath: kubeconfigPath, OperatorChartPath: operatorChart, OperatorChartVersion: operatorChartVersion, DependencyChartPath: dependencyChart, DependencyChartVersion: dependencyChartVersion,
 		OperatorImage: operatorImage, RelatedImages: relatedImages,
-		// #2764: every published release image predates
-		// kubernaut-operator#701 (no release tag contains it) and cannot
-		// converge the caBundle itself; release-profile targets keep the
-		// legacy harness patch. Source checkouts at the bumped
-		// operatorRevision pin and every explicit dev image converge.
+		// #2764: the legacy-patch classifier is repository-name-based and
+		// fail-open toward the patch (see demoOperatorNeedsLegacyCABundlePatch):
+		// every image under the release repository — including explicit
+		// overrides pointing into it — keeps the legacy harness patch;
+		// localhost/main-built images, the bumped operatorRevision checkout,
+		// and other third-party overrides converge.
 		AuthWebhookCABundleLegacyPatch: demoOperatorNeedsLegacyCABundlePatch(operatorImage),
 		PostgreSQLImage:                demoPostgreSQLImageDefault,
 		ValkeyImage:                    demoValkeyImageDefault,

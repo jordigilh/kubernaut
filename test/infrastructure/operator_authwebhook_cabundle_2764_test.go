@@ -657,6 +657,91 @@ users:
 				Expect(action.GetVerb()).ToNot(Equal("update"), "an expired legacy context must not patch webhook configurations")
 			}
 		})
+		It("UT-2764-020 [BR-E2E-001]: the Secret-read timeout cause RETAINS the actual read error via %w (OCR: don't discard err)", func() {
+			// Zero budget + a seamed reader returning a distinctive error:
+			// the wrapper's Secret-read expiry path must chain the read error
+			// into the timeout cause, not discard it.
+			origTimeout := operatorAuthWebhookCAConvergenceTimeout
+			operatorAuthWebhookCAConvergenceTimeout = 0
+			defer func() { operatorAuthWebhookCAConvergenceTimeout = origTimeout }()
+
+			origReader := operatorAuthWebhookCASecretReader
+			operatorAuthWebhookCASecretReader = func(ctx context.Context, kubeconfigPath, namespace string) ([]byte, error) {
+				return nil, errors.New("secret read stalled mysteriously")
+			}
+			defer func() { operatorAuthWebhookCASecretReader = origReader }()
+
+			var invoked [][]string
+			origCollector := operatorCAConvergenceCollector
+			operatorCAConvergenceCollector = func(ctx context.Context, kubeconfigPath string, args ...string) string {
+				invoked = append(invoked, args)
+				return collectedDiagnostics
+			}
+			defer func() { operatorCAConvergenceCollector = origCollector }()
+
+			config := convergenceConfig() // clientset construction uses the bogus kubeconfig path; it must parse
+			kubeconfigPath := filepath.Join(GinkgoT().TempDir(), "kubeconfig")
+			Expect(os.WriteFile(kubeconfigPath, []byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: c
+  cluster:
+    server: https://127.0.0.1:1
+contexts:
+- name: c
+  context:
+    cluster: c
+    user: u
+current-context: c
+users:
+- name: u
+  user: {}
+`), 0o600)).To(Succeed())
+			config.KubeconfigPath = kubeconfigPath
+
+			err := WaitForOperatorAuthWebhookCAConvergence(context.Background(), config, writer)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("timed out reading the authwebhook-tls Secret"))
+			Expect(err.Error()).To(ContainSubstring("secret read stalled mysteriously"),
+				"the actual read error must be retained in the timeout cause, not discarded")
+			Expect(invoked).To(HaveLen(2), "both diagnostic collections still run")
+		})
+
+		It("UT-2764-021 [BR-E2E-001]: the legacy fallback's Secret read converges on the descriptive sentinel after context expiry (OCR rule)", func() {
+			// The wrapper always derives its bound; with the caller's deadline
+			// already expired (the read consumed the whole budget), the kubectl
+			// Secret read returns context.DeadlineExceeded from os/exec — the
+			// wrapper must return the loop's descriptive sentinel, not the
+			// bare context error.
+			expired, cancel := context.WithTimeout(context.Background(), 0)
+			defer cancel()
+
+			kubeconfigPath := filepath.Join(GinkgoT().TempDir(), "kubeconfig")
+			Expect(os.WriteFile(kubeconfigPath, []byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: c
+  cluster:
+    server: https://127.0.0.1:1
+contexts:
+- name: c
+  context:
+    cluster: c
+    user: u
+current-context: c
+users:
+- name: u
+  user: {}
+`), 0o600)).To(Succeed())
+			config := convergenceConfig()
+			config.KubeconfigPath = kubeconfigPath
+
+			err := ensureOperatorAuthWebhookCABundleLegacy(expired, config, writer)
+			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(errLegacyAuthWebhookCABundlePatchTimeout),
+				"a Secret read failing after context expiry must surface the legacy loop's descriptive sentinel")
+			Expect(err.Error()).ToNot(BeEquivalentTo(context.DeadlineExceeded.Error()))
+		})
 	})
 })
 
