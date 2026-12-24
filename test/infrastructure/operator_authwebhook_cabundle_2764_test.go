@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -508,10 +509,13 @@ users:
 			Expect(invoked).To(HaveLen(2), "both diagnostic collections must run on the wrapper's polling-timeout path")
 		})
 
-		It("UT-2764-016 [BR-E2E-001]: operatorDeploymentFailure runs all three diagnostic collections under a non-cancelled, bounded context (CodeRabbit: assert diagnostic execution and context lifetime)", func() {
+		It("UT-2764-016 [BR-E2E-001]: operatorDeploymentFailure runs all three diagnostic collections under a non-cancelled, bounded context, with each result in its section (CodeRabbit: assert diagnostic execution and context lifetime)", func() {
 			// Record the ACTUAL diagnostic invocations and their contexts:
 			// the caller's cancellation must not reach them (WithoutCancel)
-			// and each context must carry the bounded 30s deadline.
+			// and each context must carry the bounded 30s deadline. Each
+			// collection returns a DISTINCT value asserted to land in its
+			// own diagnostics section, so discarding any result fails the
+			// spec (CodeRabbit r5050962433).
 			type invocation struct {
 				ctxErr      error
 				deadline    time.Time
@@ -527,7 +531,7 @@ users:
 				// mistake for caller cancellation.
 				deadline, hasDeadline := ctx.Deadline()
 				invoked = append(invoked, invocation{ctxErr: ctx.Err(), deadline: deadline, hasDeadline: hasDeadline, args: args})
-				return "collected"
+				return fmt.Sprintf("collection-result-%d", len(invoked))
 			}
 			defer func() { operatorDeploymentFailureCollector = origCollector }()
 
@@ -551,10 +555,29 @@ users:
 				Expect(call.deadline.Sub(before)).To(BeNumerically("<=", operatorDeploymentFailureDiagnosticsTimeout+time.Second),
 					"invocation %d must be bounded by the failure-diagnostics timeout", index)
 			}
-			Expect(writer.String()).To(ContainSubstring("--- status ---"),
-				"failure diagnostics must still be collected despite the cancelled caller context")
-			Expect(writer.String()).To(ContainSubstring("--- dependencies ---"),
-				"all three diagnostic collections must run under the bounded, cancellation-decoupled context")
+			// Each collection's DISTINCT result must land in its own
+			// diagnostics section — discarding a result now fails the spec.
+			output := writer.String()
+			sectionValue := func(header, nextHeader string) string {
+				start := strings.Index(output, header)
+				Expect(start).To(BeNumerically(">=", 0), "diagnostics must contain section %q", header)
+				rest := output[start+len(header):]
+				end := len(rest)
+				if nextHeader != "" {
+					if n := strings.Index(rest, nextHeader); n >= 0 {
+						end = n
+					}
+				}
+				return rest[:end]
+			}
+			Expect(sectionValue("--- status ---", "--- conditions ---")).To(ContainSubstring("collection-result-1"),
+				"the CR-status result must appear in the status section")
+			Expect(sectionValue("--- conditions ---", "--- events ---")).To(ContainSubstring("collection-result-1"),
+				"conditions mirror the status collection")
+			Expect(sectionValue("--- events ---", "--- dependencies ---")).To(ContainSubstring("collection-result-2"),
+				"the events result must appear in the events section")
+			Expect(sectionValue("--- dependencies ---", "")).To(ContainSubstring("collection-result-3"),
+				"the dependencies result must appear in the dependencies section")
 		})
 
 		It("UT-2764-017 [BR-E2E-001]: a first read stalling until the budget names the read failure in the timeout cause (CodeRabbit: retain the current read error)", func() {
@@ -609,6 +632,27 @@ users:
 			Expect(err.Error()).To(ContainSubstring("timed out waiting for AuthWebhook webhook configurations"),
 				"context expiry must surface the loop's descriptive error, not a bare DeadlineExceeded")
 			Expect(err).ToNot(MatchError(context.DeadlineExceeded))
+			for _, action := range clientset.Actions() {
+				Expect(action.GetVerb()).ToNot(Equal("update"), "an expired legacy context must not patch webhook configurations")
+			}
+		})
+		It("UT-2764-019 [BR-E2E-001]: a read returning after the context expires still gets the descriptive timeout error (CodeRabbit r5051004514 reactor suggestion)", func() {
+			// The bot's exact probe: a reactor returning
+			// context.DeadlineExceeded simulates a context-aware read that
+			// fails AFTER expiry — the loop must return its descriptive
+			// timeout error, never the bare context error, and never patch.
+			mutating := buildMutating()
+			validating := buildValidating()
+			clientset = fake.NewSimpleClientset(mutating, validating)
+			clientset.PrependReactor("get", "mutatingwebhookconfigurations", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, context.DeadlineExceeded
+			})
+
+			err := waitAndPatchOperatorAuthWebhookCABundle(context.Background(), clientset, "kubernaut-system", []byte(secretCA), writer)
+			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(errLegacyAuthWebhookCABundlePatchTimeout),
+				"a read failing after context expiry must surface the loop's descriptive timeout error")
+			Expect(err.Error()).ToNot(BeEquivalentTo(context.DeadlineExceeded.Error()))
 			for _, action := range clientset.Actions() {
 				Expect(action.GetVerb()).ToNot(Equal("update"), "an expired legacy context must not patch webhook configurations")
 			}

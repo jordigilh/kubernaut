@@ -2391,6 +2391,13 @@ func ensureOperatorAuthWebhookCABundleLegacy(ctx context.Context, config Operato
 	return waitAndPatchOperatorAuthWebhookCABundle(ctx, clientset, config.Namespace, caBundle, writer)
 }
 
+// errLegacyAuthWebhookCABundlePatchTimeout is the legacy loop's single
+// descriptive timeout error: every expiry path — the loop timer, the context
+// clock, and any read/patch operation that returns after the context
+// expired — converges on it, so no path can surface a bare
+// context.DeadlineExceeded (CodeRabbit timing correction, r5051004514).
+var errLegacyAuthWebhookCABundlePatchTimeout = errors.New("timed out waiting for AuthWebhook webhook configurations")
+
 func waitAndPatchOperatorAuthWebhookCABundle(ctx context.Context, clientset kubernetes.Interface, namespace string, caBundle []byte, writer io.Writer) error {
 	mutatingName := namespace + "-authwebhook-mutating"
 	validatingName := namespace + "-authwebhook-validating"
@@ -2399,11 +2406,21 @@ func waitAndPatchOperatorAuthWebhookCABundle(ctx context.Context, clientset kube
 	for {
 		mutating, validating, ready, err := getOperatorAuthWebhookConfigurations(ctx, clientset, mutatingName, validatingName)
 		if err != nil {
+			// A read returning AFTER the context expired surfaces a wrapped
+			// DeadlineExceeded ahead of the select's ctx.Done arm; route it
+			// to the same descriptive timeout error (CodeRabbit: a reactor
+			// returning context.DeadlineExceeded covers this path).
+			if errors.Is(err, context.DeadlineExceeded) {
+				return errLegacyAuthWebhookCABundlePatchTimeout
+			}
 			return err
 		}
 		if ready {
 			patched, err := patchOperatorAuthWebhookConfigurations(ctx, clientset, mutating, validating, caBundle)
 			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					return errLegacyAuthWebhookCABundlePatchTimeout
+				}
 				return err
 			}
 			if patched {
@@ -2416,14 +2433,14 @@ func waitAndPatchOperatorAuthWebhookCABundle(ctx context.Context, clientset kube
 			// Both clocks (this context and the loop timer below) converge on
 			// the same descriptive error, so a Secret read longer than one
 			// poll period — which lets the context expire first — can never
-			// surface a bare DeadlineExceeded (CodeRabbit timing correction).
-			// A cancelled caller propagates as-is.
+			// surface a bare DeadlineExceeded. A cancelled caller propagates
+			// as-is.
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return errors.New("timed out waiting for AuthWebhook webhook configurations")
+				return errLegacyAuthWebhookCABundlePatchTimeout
 			}
 			return ctx.Err()
 		case <-deadline.C:
-			return errors.New("timed out waiting for AuthWebhook webhook configurations")
+			return errLegacyAuthWebhookCABundlePatchTimeout
 		case <-time.After(legacyAuthWebhookCABundlePatchPeriod):
 		}
 	}
