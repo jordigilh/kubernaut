@@ -447,7 +447,8 @@ func emitEventToA2A(ctx context.Context, evt ka.InvestigationEvent, text string)
 // watchTerminalEventsSafetyNetNs bounds how long WatchTerminalEvents will
 // wait for a terminal event before giving up (#2094, v1.6 clone #2095). It
 // is deliberately much larger than KA's own inactivity timeout (~10m
-// default) or DefaultSessionTTL (30m per ka/session_pool.go) so it never
+// default) or DefaultSessionTTL (30m per
+// internal/kubernautagent/mcp/session_manager.go) so it never
 // fires for a legitimately long-running session -- it only bounds the case
 // where the expected session_ended/done signal is truly lost (a pool
 // onRelease callback that never fires, or a dropped events channel). Stored

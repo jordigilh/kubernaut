@@ -22,6 +22,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
 	prom "github.com/jordigilh/kubernaut/pkg/apifrontend/prometheus"
@@ -276,6 +277,9 @@ func registerInvestigationTool(srv *mcp.Server, cfg *MCPBridgeConfig, sem *semap
 				Triager:       cfg.Triager,
 				ScopeChecker:  cfg.ScopeChecker,
 				ClusterLister: cfg.ClusterLister,
+				// #2853 (AF-CRIT-2): AF-side per-user concurrent session
+				// cap, shared with the A2A lane's UserLimiter instance.
+				SessionLimiter: cfg.UserLimiter,
 			}, args, false, "")
 		})
 }
@@ -581,16 +585,38 @@ func handleToolExecError[In any](ctx, toolCtx context.Context, cfg *MCPBridgeCon
 	if toolCtx.Err() != nil {
 		resultLabel = "timeout"
 	}
+	// #2853 (AF-CRIT-2): a per-user session-cap refusal is a rate-limit
+	// outcome, not a generic error — classify it like denyRateLimited so
+	// metrics and audit distinguish capacity refusals from failures.
+	rateLimited := errors.Is(err, httputil.ErrRateLimited)
+	if rateLimited {
+		resultLabel = "rate_limited"
+	}
 	recordMetrics(cfg, toolName, resultLabel, start)
 	redacted := security.RedactError(err)
 	errDetail := map[string]string{"error": redacted}
+	// #2853: the dedicated EventRateLimitDenied (tier user_session) was
+	// already emitted at the refusal point (tools.acquireSessionSlot);
+	// this protocol-level trace must not read as a generic tool failure,
+	// so it carries the compact classifier instead of the full error
+	// string (AU-2 reconstruction disambiguation).
+	if rateLimited {
+		errDetail["error"] = "rate_limited"
+	}
 	enrichAuditFromArgs(errDetail, input)
 	if cfg.Namespace != "" {
 		errDetail["namespace"] = cfg.Namespace
 	}
 	emitAudit(ctx, cfg, toolName, audit.EventMCPToolFailed, errDetail)
-	cfg.Logger.Error(err, "tool call failed",
-		"tool", toolName, "result", resultLabel, "user", usernameFromCtx(ctx))
+	if rateLimited {
+		// Info, not Error: a capacity refusal is a client outcome, not a
+		// service fault (parity with denyRateLimited's severity).
+		cfg.Logger.Info("tool call rate limited",
+			"tool", toolName, "result", resultLabel, "user", usernameFromCtx(ctx))
+	} else {
+		cfg.Logger.Error(err, "tool call failed",
+			"tool", toolName, "result", resultLabel, "user", usernameFromCtx(ctx))
+	}
 	return toolErrorResult(redacted), resultLabel
 }
 
