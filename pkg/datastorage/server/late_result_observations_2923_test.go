@@ -28,7 +28,10 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/yaml"
 
+	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/reconstruction"
 	kubelog "github.com/jordigilh/kubernaut/pkg/log"
@@ -144,8 +147,49 @@ var _ = Describe("ReconstructRemediationRequest late_result_observations (#2923)
 		Expect(obs.AgentSessionCompletedAt.Value.UTC()).To(Equal(time.Date(2026, 1, 12, 19, 52, 0, 0, time.UTC)))
 		Expect(obs.AnalysisCompletedAt.Value.UTC()).To(Equal(time.Date(2026, 1, 12, 19, 25, 0, 0, time.UTC)))
 		Expect(obs.ObservedAt.Value.UTC()).To(Equal(observed))
-		Expect(response.RemediationRequestYaml).To(ContainSubstring("kind: RemediationRequest"),
-			"the reconstructed RR is present and unchanged by the observation")
 		Expect(mock.ExpectationsWereMet()).To(Succeed())
+
+		// CodeRabbit follow-up: a substring check proves nothing about RR
+		// invariance — compare the reconstructed RR Spec+Status WITH and
+		// WITHOUT the late-result event (identical genesis fixture, two
+		// handler runs). The observation must change nothing in the RR.
+		baselineDB, baselineMock, err := sqlmock.New()
+		Expect(err).ToNot(HaveOccurred())
+		defer func() { _ = baselineDB.Close() }()
+		baselineMock.ExpectQuery("SELECT").
+			WithArgs("rr-late-pub").
+			WillReturnRows(sqlmock.NewRows(cols).
+				AddRow(
+					"55555555-5555-5555-5555-555555555555", "1.0", "gateway.signal.received", "gateway", "signal_received",
+					"rr-late-pub", observed.Add(-30*time.Minute), "success", nil,
+					nil, nil, nil, nil, nil,
+					[]byte(`{"event_type":"gateway.signal.received","signal_type":"alert","signal_name":"HighCPU","namespace":"default","fingerprint":"fp-late-pub-0000000000000000000000000000000000000000000000000000000000000000","signal_labels":{"severity":"critical"},"signal_annotations":{"summary":"CPU high"},"original_payload":{"message":"cpu high"}}`), nil, "default", nil,
+					nil, nil, nil,
+				))
+		baselineRes, err := NewHandler(WithSQLDB(baselineDB), WithLogger(kubelog.NewLogger(kubelog.DefaultOptions()))).
+			ReconstructRemediationRequest(ctx, ogenclient.ReconstructRemediationRequestParams{CorrelationID: "rr-late-pub"})
+		Expect(err).ToNot(HaveOccurred())
+		baselineResponse, ok := baselineRes.(*ogenclient.ReconstructionResponse)
+		Expect(ok).To(BeTrue())
+		Expect(baselineResponse.LateResultObservations).To(BeEmpty(),
+			"the baseline (no late-result event) carries no observations")
+
+		rrWith := unmarshalRRFor2923(response.RemediationRequestYaml)
+		rrWithout := unmarshalRRFor2923(baselineResponse.RemediationRequestYaml)
+		Expect(rrWith.Spec).To(Equal(rrWithout.Spec),
+			"the late-result event must not change the reconstructed RR Spec")
+		Expect(rrWith.Status).To(Equal(rrWithout.Status),
+			"the late-result event must not change the reconstructed RR Status")
 	})
 })
+
+// unmarshalRRFor2923 decodes a reconstructed-RR YAML into the CRD type for
+// differential comparison. ObjectMeta is zeroed: BuildRemediationRequest
+// stamps per-run annotations (reconstructed-at, correlation-id provenance)
+// that legitimately differ between handler invocations.
+func unmarshalRRFor2923(yamlText string) remediationv1.RemediationRequest {
+	var rr remediationv1.RemediationRequest
+	ExpectWithOffset(1, yaml.Unmarshal([]byte(yamlText), &rr)).To(Succeed())
+	rr.ObjectMeta = metav1.ObjectMeta{}
+	return rr
+}
