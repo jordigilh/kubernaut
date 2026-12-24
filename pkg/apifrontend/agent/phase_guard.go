@@ -1437,11 +1437,13 @@ func enforceGroundingGuard(ctx agent.Context, args map[string]any) {
 // approval_ref marker absent even when approval work exists.
 //
 // This deterministically overwrites args["rr_id"] with the session's
-// server-owned RR identity -- session.StateKeyActiveRRID, persisted by
+// server-verified RR identity -- session.StateKeyActiveRRID, persisted by
 // storeActiveRRID from the kubernaut_investigate/kubernaut_reconnect
-// RESPONSE (KA/server-owned, never model-authored), the same session-state
-// seam canonicalGroundedRCA substitutes RCA facts from, and the same
-// identity EventBridge.SetRRContext carries. When no identity is recorded
+// RESPONSE (KA-owned), or, when a successful -- i.e. backend-verified --
+// kubernaut_reconnect response omits it, from that call's input arg (see
+// storeActiveRRID). This is the same session-state seam canonicalGroundedRCA
+// substitutes RCA facts from, and the same identity
+// EventBridge.SetRRContext carries. When no identity is recorded
 // (no investigate/reconnect ran in this session, or a terminal tool cleared
 // it), the unverified hint is REMOVED rather than passed through: no
 // approval work exists, so the transcript's approval_ref must stay absent
@@ -1453,7 +1455,12 @@ func groundPresentDecisionRRID(state adksession.State, args map[string]any, logg
 	if args == nil || state == nil {
 		return
 	}
-	stored, _ := state.Get(stateKeyActiveRRID)
+	// stateGet logs genuine backend failures (distinct from the benign
+	// not-exist case) so a state-store fault is never silently
+	// indistinguishable from "no approval work recorded" (review nit 2,
+	// #2909). Fail-closed behavior is identical either way: a missing or
+	// unreadable identity removes the unverified hint.
+	stored, _ := stateGet(state, stateKeyActiveRRID, logger)
 	rrID, _ := stored.(string)
 	if rrID == "" {
 		if _, present := args["rr_id"]; present {

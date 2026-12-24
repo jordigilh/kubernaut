@@ -361,7 +361,7 @@ consumed by kubernaut-console#402's adapter.
    function call; the approval action surface never rides the transcript
    (RAR-08, NAV-04; console follow-up kubernaut-console#406). The stored
    `rr_id` the marker is derived from is grounded server-side by the phase
-   guard (#2909): overwritten with the session's server-owned RR identity
+   guard (#2909): overwritten with the session's server-verified RR identity
    (or removed when no approval work exists) before the args are yielded,
    so `approval_ref` is trustworthy at the source. Forward-only: sessions
    stored before #2909 keep the model hint; console#406's candidate-key +

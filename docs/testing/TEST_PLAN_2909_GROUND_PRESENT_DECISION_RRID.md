@@ -90,3 +90,19 @@ called from two production entry points:
 - "Transcript read's `approval_ref` projection needs no change and its
   existing tests stay green" → UT-AF-2909-008 + full existing
   `sessiontranscript` suite.
+
+## Known residuals (adversarial review, #2909 loop round 1)
+
+1. **Same-response co-emission race (accepted class, pre-existing)**: if the
+   model emits `kubernaut_present_decision` in the same response as a
+   driver-entry tool (ADK runs one response's tool calls concurrently),
+   `sanitizePresentDecisionResponse` may read `StateKeyActiveRRID` before
+   the concurrent investigate's after-callback stores it, deleting a correct
+   hint from the yielded/stored args. Identical exposure already accepted
+   for `StateKeyGroundedContentAvailable` (#2817 round-5 concurrency
+   caveat); requires a pathological co-emission, and console#406's
+   authoritative-read verification is defense-in-depth.
+2. `StateKeyActiveRRID` may, after a successful (backend-verified)
+   `kubernaut_reconnect` whose response omits `rr_id`, hold the call's
+   input arg rather than a response-reported value (`storeActiveRRID`
+   fallback) — verified by the reconnect itself having succeeded.
