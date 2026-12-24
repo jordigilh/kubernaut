@@ -198,13 +198,20 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 			Expect(writer.String()).To(ContainSubstring("operator"), "failure output must surface operator-side diagnostics (logs/events)")
 		})
 
-		It("UT-2764-007 [BR-E2E-001]: only the digest-pinned pre-#701 RC27 demo image keeps the legacy patch; post-#701 targets converge", func() {
-			Expect(demoOperatorNeedsLegacyCABundlePatch(demoOperatorImageRC27)).To(BeTrue(),
-				"the pre-#701 RC27 release profile cannot converge and must keep the harness patch")
+		It("UT-2764-007 [BR-E2E-001]: every pre-#701 release image keeps the legacy patch; dev/post-#701 targets converge", func() {
+			// No kubernaut-operator release tag contains #701, so any
+			// release-resolved image (default RC27 digest, another release
+			// tag, or a digest override on the release repository) cannot
+			// converge and must keep the harness patch.
+			Expect(demoOperatorNeedsLegacyCABundlePatch(demoOperatorImageRC27)).To(BeTrue())
+			Expect(demoOperatorNeedsLegacyCABundlePatch("quay.io/kubernaut-ai/kubernaut-operator-image:1.6.0-rc32")).To(BeTrue())
+			Expect(demoOperatorNeedsLegacyCABundlePatch("quay.io/kubernaut-ai/kubernaut-operator-image@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")).To(BeTrue())
 			Expect(demoOperatorNeedsLegacyCABundlePatch("localhost/kubernaut-operator:26a3ea981dcd88bd787f95c2acada7488a5aac7a")).To(BeFalse(),
 				"a main-built operator at the bumped pin converges the bundle itself")
 			Expect(demoOperatorNeedsLegacyCABundlePatch("localhost/kubernaut-operator:9f99757-dev")).To(BeFalse(),
 				"an explicit dev image override converges the bundle itself")
+			Expect(demoOperatorNeedsLegacyCABundlePatch("registry.example.invalid/kubernaut-operator:custom")).To(BeFalse(),
+				"an explicit third-party override takes the convergence wait; a pre-#701 revision there fails with convergence diagnostics")
 			Expect(demoOperatorNeedsLegacyCABundlePatch("")).To(BeFalse())
 		})
 

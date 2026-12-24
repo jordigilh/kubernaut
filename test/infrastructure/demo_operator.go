@@ -142,13 +142,17 @@ func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
 
 // demoOperatorNeedsLegacyCABundlePatch reports whether a demo operator image
 // predates kubernaut-operator#701 and therefore cannot converge the
-// AuthWebhook caBundle itself. Only the untouched digest-pinned RC27 release
-// profile qualifies (#2764); every other target (source checkouts at the
-// bumped operatorRevision pin, explicit images, newer release lines) includes
-// #701 and converges. Delete together with the legacy patch path once a
-// post-#701 operator release is published and the demo pins are bumped.
+// AuthWebhook caBundle itself. Every published release artifact in the
+// demoOperatorImageRepository predates #701 (no operator release tag contains
+// it as of this change), so any release-resolved image — the RC27 default
+// digest, another release tag, or a digest override — keeps the legacy
+// harness patch. Dev images (localhost/... built from main or the pinned
+// operatorRevision checkout) and explicit third-party overrides converge and
+// take the convergence wait. Delete together with the legacy patch path once
+// a post-#701 operator release is published and the demo pins are bumped
+// (kubernaut#2764 follow-up).
 func demoOperatorNeedsLegacyCABundlePatch(operatorImage string) bool {
-	return strings.TrimSpace(operatorImage) == demoOperatorImageRC27
+	return strings.HasPrefix(strings.TrimSpace(operatorImage), demoOperatorImageRepository)
 }
 
 // BuildDemoConsoleIngressManifest creates the administrator-owned browser edge
@@ -233,10 +237,11 @@ func buildDemoOperatorDeploymentConfig(ctx context.Context, kubeconfigPath, kind
 		ClusterName: kindClusterName,
 		Namespace:   kubernautSystem, KubeconfigPath: kubeconfigPath, OperatorChartPath: operatorChart, OperatorChartVersion: operatorChartVersion, DependencyChartPath: dependencyChart, DependencyChartVersion: dependencyChartVersion,
 		OperatorImage: operatorImage, RelatedImages: relatedImages,
-		// #2764: only the digest-pinned RC27 release profile predates
-		// kubernaut-operator#701 and cannot converge the caBundle itself;
-		// it keeps the legacy harness patch. Source checkouts at the bumped
-		// operatorRevision pin and every explicit post-#701 image converge.
+		// #2764: every published release image predates
+		// kubernaut-operator#701 (no release tag contains it) and cannot
+		// converge the caBundle itself; release-profile targets keep the
+		// legacy harness patch. Source checkouts at the bumped
+		// operatorRevision pin and every explicit dev image converge.
 		AuthWebhookCABundleLegacyPatch: demoOperatorNeedsLegacyCABundlePatch(operatorImage),
 		PostgreSQLImage:                demoPostgreSQLImageDefault,
 		ValkeyImage:                    demoValkeyImageDefault,

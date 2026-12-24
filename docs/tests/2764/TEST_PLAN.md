@@ -25,7 +25,7 @@ The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`Valid
 | C1 | After the `authwebhook-tls` Secret exists and the CR is applied, the harness POLLS the operator-owned `<ns>-authwebhook-mutating/validating` configurations until every `clientConfig.caBundle` is non-empty and EQUALS the Secret's `ca.crt` (wrong trust domain — e.g. the inter-service CA — fails the assertion). |
 | C2 | The harness performs NO writes (update/patch) against the webhook configurations on convergence-capable targets; the operator is the only writer. |
 | C3 | On convergence timeout, the failure surfaces operator-side diagnostics (controller-manager logs, application events) and names the missing capability (operator image predating kubernaut-operator#701). |
-| C4 | The digest-pinned RC27 demo release profile — the sole qualified operator target that predates #701 (no operator release contains #701 as of this change) — keeps the legacy harness patch as an explicit fallback (`AuthWebhookCABundleLegacyPatch`). Delete this path once a post-#701 operator release is published and the demo pins are bumped. |
+| C4 | Published release-profile operator images — none of which contain #701 (verified: rc27/rc32 are behind the #701 merge commit) — keep the legacy harness patch as an explicit fallback (`AuthWebhookCABundleLegacyPatch`, selected for any image in the `quay.io/kubernaut-ai/kubernaut-operator-image` repository). Delete this path once a post-#701 operator release is published and the demo pins are bumped. |
 
 ## 3. Precondition evidence
 
@@ -43,7 +43,7 @@ The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`Valid
 | UT-2764-004 | Every bundle equals the Secret's `ca.crt` → converged | C1 |
 | UT-2764-005 | Operator (simulated foreign writer) populates bundles mid-poll → wait succeeds and the harness performs no update/patch actions | C1, C2 |
 | UT-2764-006 | Operator never converges → timeout error + operator diagnostics in output | C3 |
-| UT-2764-007 | Legacy fallback selection: only the RC27 digest image → legacy patch; pinned/main-built/explicit images → convergence | C4 |
+| UT-2764-007 | Legacy fallback selection: every release-repository image (RC27 digest, other release tags, digest overrides) → legacy patch; localhost/main-built/explicit third-party images → convergence | C4 |
 | UT-2764-008 | Legacy fallback behavior: empty bundles are patched from the Secret's `ca.crt` | C4 |
 | UT-2758-DEMO-003 (updated) | Pinned source-checkout demo CR omits `spec.fleet.scopeCheck.backend` (pin now contains #647) | scope |
 
@@ -52,9 +52,9 @@ The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`Valid
 | Component | Production entry point | Wiring code location | IT test ID |
 |-----------|----------------------|---------------------|-----------|
 | `WaitForOperatorAuthWebhookCAConvergence` | `prepareOperatorCRAndWait` → `DeployOperatorManagedApplication` (FP/Fleet qualification + demo) | `test/infrastructure/operator_deployment.go` | `IT-2492-CR-001` |
-| `ensureOperatorAuthWebhookCABundleLegacy` | same, RC27 demo profile only | same | `UT-2764-008` + demo lane |
+| `ensureOperatorAuthWebhookCABundleLegacy` | same, release-profile demo targets | same | `UT-2764-008` + demo lane |
 
 ## 6. Residuals / accepted risks
 
 - Unvalidated dev checkouts (`KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV=true`) and explicit operator image overrides of unknown revision default to the convergence wait; a pre-#701 revision there fails with C3 diagnostics instead of silently patching. Accepted: the contract is operator-owned convergence, and the error names the cause.
-- The legacy RC27 fallback (C4) is temporary debt, removed by the follow-up pin bump once a post-#701 operator release exists.
+- The legacy release-profile fallback (C4) is temporary debt, removed by the follow-up pin bump once a post-#701 operator release exists. Until then the fallback also covers future release tags that may already contain #701; that is safe (the patch writes the same ca.crt the operator would converge) but freezes rotation authority with the harness — the follow-up bump resolves it.

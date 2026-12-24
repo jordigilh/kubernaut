@@ -1564,11 +1564,12 @@ type OperatorDeploymentConfig struct {
 	DemoArtifacts          *DemoArtifactResolutionRecord
 	// AuthWebhookCABundleLegacyPatch keeps the pre-kubernaut-operator#701
 	// manual caBundle patch for operator targets that cannot converge it
-	// themselves (the demo's digest-pinned RC27 release profile). Every
-	// post-#701 target — CI qualification operators built from main and
-	// source checkouts at the bumped operatorRevision pin — converges the
-	// bundle itself, so the default (false) waits for operator convergence
-	// and asserts it equals the authwebhook-tls Secret's ca.crt (#2764).
+	// themselves (the demo's release-profile operator images — no published
+	// operator release contains #701). Every post-#701 target — CI
+	// qualification operators built from main and source checkouts at the
+	// bumped operatorRevision pin — converges the bundle itself, so the
+	// default (false) waits for operator convergence and asserts it equals
+	// the authwebhook-tls Secret's ca.crt (#2764).
 	AuthWebhookCABundleLegacyPatch bool
 }
 
@@ -2228,11 +2229,12 @@ func operatorAuthWebhookCABundlesConverged(mutating *admissionregistrationv1.Mut
 
 // ensureOperatorAuthWebhookCABundleLegacy is the pre-kubernaut-operator#701
 // manual workaround retained ONLY for operator targets that cannot converge
-// the bundle themselves (the demo's digest-pinned RC27 release profile). The
-// harness stands in for the external CA writer and patches both webhook
-// configurations with the authwebhook-tls Secret's ca.crt. Delete this path
-// once a post-#701 operator release is published and the demo pins are bumped
-// (kubernaut#2764 follow-up).
+// the bundle themselves (the demo's release-profile operator images — no
+// published operator release contains #701). The harness stands in for the
+// external CA writer and patches both webhook configurations with the
+// authwebhook-tls Secret's ca.crt. Delete this path once a post-#701 operator
+// release is published and the demo pins are bumped (kubernaut#2764
+// follow-up).
 func ensureOperatorAuthWebhookCABundleLegacy(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) error {
 	clientset, err := getKubernetesClient(config.KubeconfigPath)
 	if err != nil {
