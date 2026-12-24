@@ -248,37 +248,30 @@ func lateResultObservationsFromParsed(parsedData []reconstruction.ParsedAuditDat
 		if pd.EventType != reconstruction.EventTypeAnalysisLateResultObserved {
 			continue
 		}
-		observations = append(observations, ogenclient.LateResultObservation{
-			SessionID:               lateResultOptString(pd.LateResultSessionID),
-			AgentSessionPhase:       lateResultOptString(pd.LateResultAgentPhase),
-			AgentSessionCompletedAt: lateResultOptTime(pd.LateResultAgentCompletedAt),
-			AnalysisCompletedAt:     lateResultOptTime(pd.LateResultAnalysisCompletedAt),
-			ObservedAt:              lateResultOptTime(pd.LateResultObservedAt),
-		})
+		obs := ogenclient.LateResultObservation{
+			SessionID:         lateResultOptString(pd.LateResultSessionID),
+			AgentSessionPhase: lateResultOptString(pd.LateResultAgentPhase),
+		}
+		if !pd.LateResultAgentCompletedAt.IsZero() {
+			obs.AgentSessionCompletedAt = ogenclient.NewOptDateTime(pd.LateResultAgentCompletedAt)
+		}
+		if !pd.LateResultAnalysisCompletedAt.IsZero() {
+			obs.AnalysisCompletedAt = ogenclient.NewOptDateTime(pd.LateResultAnalysisCompletedAt)
+		}
+		if !pd.LateResultObservedAt.IsZero() {
+			obs.ObservedAt = ogenclient.NewOptDateTime(pd.LateResultObservedAt)
+		}
+		observations = append(observations, obs)
 	}
 	return observations
 }
 
-// lateResultOptString maps a parsed RFC3339 string field onto the optional
-// response field: unset when empty (OCR round: an empty value is omitted,
-// never recorded as a set empty string).
+// lateResultOptString maps a parsed string field onto the optional response
+// field: unset when empty (an empty value is omitted, never recorded as a
+// set empty string).
 func lateResultOptString(s string) ogenclient.OptString {
 	if s == "" {
 		return ogenclient.OptString{}
 	}
 	return ogenclient.NewOptString(s)
-}
-
-// lateResultOptTime maps a parsed RFC3339 timestamp onto the optional
-// response field: unset when empty or unparseable (a malformed timestamp is
-// omitted rather than zero-valued).
-func lateResultOptTime(s string) ogenclient.OptDateTime {
-	if s == "" {
-		return ogenclient.OptDateTime{}
-	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return ogenclient.OptDateTime{}
-	}
-	return ogenclient.NewOptDateTime(t)
 }

@@ -60,11 +60,13 @@ type ParsedAuditData struct {
 	// NOT consumed by rrFieldMappers: the event mutates no RR fields; its
 	// reconstruction surface is the response's late_result_observations
 	// (handler_reconstruction.go's lateResultObservationsFromParsed).
+	// Timestamps stay time.Time end-to-end (OCR review: no string
+	// round-trips); the zero value means unset.
 	LateResultSessionID           string
 	LateResultAgentPhase          string
-	LateResultAgentCompletedAt    string // RFC3339, the AgentSession's own completion
-	LateResultAnalysisCompletedAt string // RFC3339, the analysis's own terminal commit
-	LateResultObservedAt          string // RFC3339, the audit event's timestamp
+	LateResultAgentCompletedAt    time.Time // the AgentSession's own completion
+	LateResultAnalysisCompletedAt time.Time // the analysis's own terminal commit
+	LateResultObservedAt          time.Time // the audit event's timestamp
 
 	// Workflow fields (Gap #5-6)
 	SelectedWorkflowRef *WorkflowRefData  // from workflowexecution.selection.completed
@@ -360,12 +362,12 @@ func parseAIAnalysisLateResultObserved(event ogenclient.AuditEvent) (*ParsedAudi
 	// "late" from "on-time" — extract both (OCR round 1: dropping them
 	// silently lost the evidence while storing everything else).
 	if payload.AgentSessionCompletedAt.IsSet() {
-		data.LateResultAgentCompletedAt = payload.AgentSessionCompletedAt.Value.Format(time.RFC3339)
+		data.LateResultAgentCompletedAt = payload.AgentSessionCompletedAt.Value
 	}
 	if payload.AnalysisCompletedAt.IsSet() {
-		data.LateResultAnalysisCompletedAt = payload.AnalysisCompletedAt.Value.Format(time.RFC3339)
+		data.LateResultAnalysisCompletedAt = payload.AnalysisCompletedAt.Value
 	}
-	data.LateResultObservedAt = event.EventTimestamp.Format(time.RFC3339)
+	data.LateResultObservedAt = event.EventTimestamp
 
 	return data, nil
 }

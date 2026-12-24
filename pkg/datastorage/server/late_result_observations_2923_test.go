@@ -40,9 +40,9 @@ var _ = Describe("lateResultObservationsFromParsed (#2923)", func() {
 				CorrelationID:                 "rr-late-1",
 				LateResultSessionID:           "sess-late-1",
 				LateResultAgentPhase:          "Completed",
-				LateResultAgentCompletedAt:    "2026-01-12T19:52:00Z",
-				LateResultAnalysisCompletedAt: "2026-01-12T19:25:00Z",
-				LateResultObservedAt:          observedAt.Format(time.RFC3339),
+				LateResultAgentCompletedAt:    time.Date(2026, 1, 12, 19, 52, 0, 0, time.UTC),
+				LateResultAnalysisCompletedAt: time.Date(2026, 1, 12, 19, 25, 0, 0, time.UTC),
+				LateResultObservedAt:          observedAt,
 			},
 		}
 
@@ -51,9 +51,9 @@ var _ = Describe("lateResultObservationsFromParsed (#2923)", func() {
 		Expect(obs).To(HaveLen(1), "only the late-result event is collected")
 		Expect(obs[0].SessionID.Value).To(Equal("sess-late-1"))
 		Expect(obs[0].AgentSessionPhase.Value).To(Equal("Completed"))
-		Expect(obs[0].AgentSessionCompletedAt.Value.Format(time.RFC3339)).To(Equal("2026-01-12T19:52:00Z"))
-		Expect(obs[0].AnalysisCompletedAt.Value.Format(time.RFC3339)).To(Equal("2026-01-12T19:25:00Z"))
-		Expect(obs[0].ObservedAt.Value.Format(time.RFC3339)).To(Equal(observedAt.Format(time.RFC3339)))
+		Expect(obs[0].AgentSessionCompletedAt.Value.UTC()).To(Equal(time.Date(2026, 1, 12, 19, 52, 0, 0, time.UTC)))
+		Expect(obs[0].AnalysisCompletedAt.Value.UTC()).To(Equal(time.Date(2026, 1, 12, 19, 25, 0, 0, time.UTC)))
+		Expect(obs[0].ObservedAt.Value.UTC()).To(Equal(observedAt))
 	})
 
 	It("UT-DS-2923-010: an empty observation set yields nil (response field stays unset)", func() {
@@ -71,7 +71,8 @@ var _ = Describe("lateResultObservationsFromParsed (#2923)", func() {
 		Expect(obs).To(HaveLen(1))
 		Expect(obs[0].SessionID.Value).To(Equal("sess-late-1"))
 		Expect(obs[0].AgentSessionPhase.Set).To(BeFalse())
-		Expect(obs[0].ObservedAt.Set).To(BeFalse())
+		Expect(obs[0].ObservedAt.Set).To(BeFalse(),
+			"a zero time.Time means unset — omitted, never zero-valued")
 	})
 })
 
