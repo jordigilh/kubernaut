@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -507,20 +508,88 @@ users:
 			Expect(invoked).To(HaveLen(2), "both diagnostic collections must run on the wrapper's polling-timeout path")
 		})
 
-		It("UT-2764-016 [BR-E2E-001]: operatorDeploymentFailure completes its diagnostics under a cancelled caller context (CodeRabbit: bound the caller's diagnostics)", func() {
-			// The failure diagnostics are derived WITHOUT the caller's
-			// cancellation and bounded by their own timeout, so a cancelled
-			// (or deadline-less) caller can neither block them indefinitely
-			// nor suppress them.
+		It("UT-2764-016 [BR-E2E-001]: operatorDeploymentFailure runs all three diagnostic collections under a non-cancelled, bounded context (CodeRabbit: assert diagnostic execution and context lifetime)", func() {
+			// Record the ACTUAL diagnostic invocations and their contexts:
+			// the caller's cancellation must not reach them (WithoutCancel)
+			// and each context must carry the bounded 30s deadline.
+			type invocation struct {
+				ctxErr      error
+				deadline    time.Time
+				hasDeadline bool
+				args        []string
+			}
+			var invoked []invocation
+			origCollector := operatorDeploymentFailureCollector
+			operatorDeploymentFailureCollector = func(ctx context.Context, kubeconfigPath string, args ...string) string {
+				// Snapshot the context state at INVOCATION time: the
+				// function's own deferred cancel() invalidates it after
+				// return, which is exactly what the assertions must not
+				// mistake for caller cancellation.
+				deadline, hasDeadline := ctx.Deadline()
+				invoked = append(invoked, invocation{ctxErr: ctx.Err(), deadline: deadline, hasDeadline: hasDeadline, args: args})
+				return "collected"
+			}
+			defer func() { operatorDeploymentFailureCollector = origCollector }()
+
 			cancelled, cancel := context.WithCancel(context.Background())
 			cancel()
 			config := convergenceConfig()
+			before := time.Now()
 			err := operatorDeploymentFailure(cancelled, config, "IT-2492-CR-001", errors.New("boom"), writer)
 			Expect(err).To(MatchError(ContainSubstring("IT-2492-CR-001: boom")))
+
+			Expect(invoked).To(HaveLen(3), "all three diagnostic collections must execute")
+			// Collection-specific commands, in order: CR status, events, dependencies.
+			Expect(invoked[0].args).To(ContainElement(operatorCRName), "the first collection reads the Kubernaut CR status")
+			Expect(invoked[1].args).To(ContainElement("events"), "the second collection reads application events")
+			Expect(invoked[2].args).To(ContainElement("deployments,services,pods"), "the third collection reads workload dependencies")
+			for index, call := range invoked {
+				Expect(call.ctxErr).To(BeNil(),
+					"invocation %d must run under a NON-cancelled context despite the cancelled caller", index)
+				Expect(call.hasDeadline).To(BeTrue(), "invocation %d must carry a bounded deadline", index)
+				Expect(call.deadline.After(before)).To(BeTrue(), "invocation %d deadline must be in the future", index)
+				Expect(call.deadline.Sub(before)).To(BeNumerically("<=", operatorDeploymentFailureDiagnosticsTimeout+time.Second),
+					"invocation %d must be bounded by the failure-diagnostics timeout", index)
+			}
 			Expect(writer.String()).To(ContainSubstring("--- status ---"),
 				"failure diagnostics must still be collected despite the cancelled caller context")
 			Expect(writer.String()).To(ContainSubstring("--- dependencies ---"),
 				"all three diagnostic collections must run under the bounded, cancellation-decoupled context")
+		})
+
+		It("UT-2764-017 [BR-E2E-001]: a first read stalling until the budget names the read failure in the timeout cause (CodeRabbit: retain the current read error)", func() {
+			// Zero budget: the context is already expired when the FIRST poll
+			// runs, and the reactor surfaces the read error — the timeout
+			// cause must carry it, not the generic missing-convergence
+			// message. Deterministic: no timing race.
+			origTimeout := operatorAuthWebhookCAConvergenceTimeout
+			operatorAuthWebhookCAConvergenceTimeout = 0
+			defer func() { operatorAuthWebhookCAConvergenceTimeout = origTimeout }()
+
+			mutating := buildMutating(nil)
+			validating := buildValidating(nil)
+			clientset = fake.NewSimpleClientset(mutating, validating)
+			clientset.PrependReactor("get", "mutatingwebhookconfigurations", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, fmt.Errorf("first read stalled: %w", context.DeadlineExceeded)
+			})
+
+			var invoked [][]string
+			origCollector := operatorCAConvergenceCollector
+			operatorCAConvergenceCollector = func(ctx context.Context, kubeconfigPath string, args ...string) string {
+				invoked = append(invoked, args)
+				return collectedDiagnostics
+			}
+			defer func() { operatorCAConvergenceCollector = origCollector }()
+
+			pollCtx, cancelBudget, budgetDeadline := applyOperatorAuthWebhookCAConvergenceBudget(context.Background())
+			defer cancelBudget()
+			err := pollOperatorAuthWebhookCAConvergence(pollCtx, clientset, convergenceConfig(), []byte(secretCA), budgetDeadline, writer)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("webhook configuration reads kept failing"),
+				"the timeout cause must name the read path when the first read stalls to the deadline")
+			Expect(err.Error()).To(ContainSubstring("first read stalled"),
+				"the CURRENT read error must be retained in the cause, not discarded")
+			Expect(invoked).To(HaveLen(2), "both diagnostic collections still run on this timeout path")
 		})
 	})
 })

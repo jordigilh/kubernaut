@@ -2247,7 +2247,15 @@ func pollOperatorAuthWebhookCAConvergence(ctx context.Context, clientset kuberne
 		mutating, validating, _, err := getOperatorAuthWebhookConfigurations(ctx, clientset, mutatingName, validatingName)
 		if err != nil {
 			if operatorAuthWebhookCAConvergenceBudgetExpired(ctx, budgetDeadline) {
-				return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, operatorAuthWebhookCAConvergenceTimeoutCause(lastReadErr), writer)
+				// Use the CURRENT read error when no earlier one exists: a
+				// first read stalling until the deadline is itself evidence
+				// about the read path, not the generic missing-convergence
+				// message (CodeRabbit: retain the current read error).
+				cause := lastReadErr
+				if cause == nil {
+					cause = err
+				}
+				return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, operatorAuthWebhookCAConvergenceTimeoutCause(cause), writer)
 			}
 			// Transient read failures (throttling, momentary connection
 			// blips) poll within the budget exactly like NotFound — one blip
@@ -2924,6 +2932,13 @@ func writeOperatorArtifact(directory, name string, data []byte) (string, error) 
 // (CodeRabbit: bound the caller's diagnostics).
 var operatorDeploymentFailureDiagnosticsTimeout = 30 * time.Second
 
+// operatorDeploymentFailureCollector runs a kubectl diagnostic collection
+// for operatorDeploymentFailure. Package-level so UT-2764-016 can record the
+// invocations and their contexts — proving all three collections EXECUTE,
+// each under a non-cancelled, bounded context (CodeRabbit: assert diagnostic
+// execution and context lifetime, not printed headers).
+var operatorDeploymentFailureCollector = kubectlDiagnostic
+
 func operatorDeploymentFailure(ctx context.Context, config OperatorDeploymentConfig, scenario string, cause error, writer io.Writer) error {
 	diagnosticsCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operatorDeploymentFailureDiagnosticsTimeout)
 	defer cancel()
@@ -2933,10 +2948,10 @@ func operatorDeploymentFailure(ctx context.Context, config OperatorDeploymentCon
 			diagnostic.CRManifest = string(data)
 		}
 	}
-	diagnostic.Status = kubectlDiagnostic(diagnosticsCtx, config.KubeconfigPath, "-n", config.Namespace, "get", "kubernaut", operatorCRName, "-o", "yaml")
+	diagnostic.Status = operatorDeploymentFailureCollector(diagnosticsCtx, config.KubeconfigPath, "-n", config.Namespace, "get", "kubernaut", operatorCRName, "-o", "yaml")
 	diagnostic.Conditions = diagnostic.Status
-	diagnostic.Events = kubectlDiagnostic(diagnosticsCtx, config.KubeconfigPath, "-n", config.Namespace, "get", "events", "--sort-by=.lastTimestamp")
-	diagnostic.Dependencies = kubectlDiagnostic(diagnosticsCtx, config.KubeconfigPath, "-n", config.Namespace, "get", "deployments,services,pods")
+	diagnostic.Events = operatorDeploymentFailureCollector(diagnosticsCtx, config.KubeconfigPath, "-n", config.Namespace, "get", "events", "--sort-by=.lastTimestamp")
+	diagnostic.Dependencies = operatorDeploymentFailureCollector(diagnosticsCtx, config.KubeconfigPath, "-n", config.Namespace, "get", "deployments,services,pods")
 	data := []byte(BuildOperatorDiagnostics(diagnostic))
 	if config.DiagnosticsDir != "" {
 		_, _ = writeOperatorArtifact(config.DiagnosticsDir, "operator-diagnostics.txt", data)
