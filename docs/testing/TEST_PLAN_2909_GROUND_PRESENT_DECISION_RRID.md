@@ -114,3 +114,17 @@ called from two production entry points:
    from this fallback by `toolCallSucceeded`'s session_expired gate
    (CodeRabbit inline r5040755757): no session is established, so the
    rejected target never becomes the trusted identity.
+3. **Decision-to-RR binding (owner-ruled ACCEPTED RESIDUAL per corpus)**:
+   the marker carries the session's active RR identity, which after a
+   failed retargeting investigate or a same-user reconnect to a different
+   RR may differ from the RR the decision content relates to. Dispositioned
+   against the architecture of record and control objectives (PR #2931
+   ruling comment): #2903 GAP 2 chose marker semantics deliberately (no
+   cross-source join); authorization (AC-6), audit-of-record (AU-2/AU-3,
+   DD-AUDIT-003 catalogs on the unified audit table), and reconstruction
+   (CC7.2 via correlation_id) all run through authoritative surfaces
+   independent of the transcript; SI-10 is closed by this PR; ASVS 7.x
+   render-time control is carried by console#406's mandatory candidate-key
+   + authoritative-read verification. Worst case is presentational
+   adjacency — a genuine approval-link candidate beside a no-data or
+   retargeted decision. No binding follow-up required by controls.
