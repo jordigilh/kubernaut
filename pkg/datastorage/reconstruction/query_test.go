@@ -206,7 +206,10 @@ var _ = Describe("QueryAuditEventsForReconstruction", func() {
 		// EventData carries the late_result_observed discriminator — not
 		// merely an AIAnalysis payload — and (c) the observation fields.
 		ts := time.Date(2026, 1, 12, 19, 52, 5, 0, time.UTC)
-		mock.ExpectQuery(`WHERE correlation_id = \$1\s+AND event_type IN \((?:[^)]*[\s\S])*'aianalysis\.analysis\.late_result_observed'`).
+		// Strict match: the event type must appear INSIDE the IN list's
+		// parentheses — [^)]* cannot cross the closing paren (CodeRabbit
+		// follow-up: the earlier [\s\S]* variant matched past the list).
+		mock.ExpectQuery(`WHERE correlation_id = \$1\s+AND event_type IN \([^)]*'aianalysis\.analysis\.late_result_observed'`).
 			WithArgs("corr-late-1").
 			WillReturnRows(sqlmock.NewRows(auditEventColumns).AddRow(
 				"33333333-3333-3333-3333-333333333333", "1.0", "aianalysis.analysis.late_result_observed", "analysis", "analysis_late_result_observed",
