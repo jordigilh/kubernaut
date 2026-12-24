@@ -544,7 +544,7 @@ users:
 			Expect(invoked[1].args).To(ContainElement("events"), "the second collection reads application events")
 			Expect(invoked[2].args).To(ContainElement("deployments,services,pods"), "the third collection reads workload dependencies")
 			for index, call := range invoked {
-				Expect(call.ctxErr).To(BeNil(),
+				Expect(call.ctxErr).ToNot(HaveOccurred(),
 					"invocation %d must run under a NON-cancelled context despite the cancelled caller", index)
 				Expect(call.hasDeadline).To(BeTrue(), "invocation %d must carry a bounded deadline", index)
 				Expect(call.deadline.After(before)).To(BeTrue(), "invocation %d deadline must be in the future", index)
