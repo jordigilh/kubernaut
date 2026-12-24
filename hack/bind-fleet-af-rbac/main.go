@@ -75,5 +75,5 @@ func main() {
 		fmt.Fprintf(os.Stderr, "\n❌ bind-fleet-af-rbac failed: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Println("\n✅ Demo example capability-role bundles (per-group), console-access/console-reader/console-inventory-reader (sre group) and console cluster-reader capabilities bound.")
+	fmt.Println("\n✅ Demo example capability-role bundles (per-group), console-access/console-reader/console-inventory-reader (sre group), console cluster-reader capabilities, and console-access + remediation-case-reader (console-remediation-reader persona) bound.")
 }

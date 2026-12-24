@@ -1256,10 +1256,11 @@ func bindConsoleReadQualificationRBAC(ctx context.Context, kubeconfigPath string
 		return fmt.Errorf("console remediation case reader RBAC binding failed: %w", err)
 	}
 	// #2757 positive journey: the console-remediation-reader persona
-	// (keycloak-realm-demo.json's reader-user) holds ONLY the
-	// remediation-case reader grant — no agent tools, no other console
-	// read — so the E2E positive journey proves least-privilege console
-	// access rather than riding the sre persona's broader grants.
+	// (keycloak-realm-demo.json's reader-user) holds only the
+	// console-access login gate (#2934) plus the remediation-case reader
+	// grant — no agent tools, no other console read — so the E2E positive
+	// journey proves least-privilege console access rather than riding the
+	// sre persona's broader grants.
 	// Issue #2934: the persona also needs the operator-rendered
 	// console-access login gate, or the reader capabilities alone cannot
 	// authenticate into the console UI; bound alone (not the full
