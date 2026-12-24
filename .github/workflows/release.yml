@@ -133,12 +133,12 @@ jobs:
           [[ -n "$DEPENDENCY_CHART" ]] || { echo "::error::candidate dependency chart ref is missing"; exit 1; }
           # #2764: the FP/Fleet lanes this candidate feeds WAIT for the
           # operator to converge the AuthWebhook caBundle (kubernaut#2759).
-          # Candidate operators MUST be built from a source including
-          # kubernaut-operator#701 (merged as 26a3ea9, 2026-12-03); a
-          # pre-#701 candidate fails qualification at the convergence gate
-          # with operator diagnostics. There is no harness fallback here —
-          # the demo's pre-#701 release-profile fallback does not apply to
-          # the release qualification profile.
+          # Qualification requirement: candidate operators must be built from
+          # a source including kubernaut-operator#701. Image content cannot
+          # be introspected here, so a pre-#701 candidate is not rejected at
+          # this step — it fails qualification at the convergence gate with
+          # operator diagnostics naming the cause. The demo's pre-#701
+          # release-profile fallback does not apply to this profile.
           echo "::notice::candidate operator must include kubernaut-operator#701 (AuthWebhook caBundle convergence)"
           echo "operator_sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "operator_image=$IMAGE" >> "$GITHUB_OUTPUT"

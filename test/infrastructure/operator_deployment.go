@@ -2344,9 +2344,12 @@ func hasOperatorAuthWebhookCABundleRevision(annotations map[string]string) bool 
 }
 
 // legacyAuthWebhookCABundlePatchTimeout bounds the pre-#701 fallback's
-// reads (Secret + polling + patches); it matches the fallback loop's own
-// deadline so a stalled API read cannot outlive it (CodeRabbit #2933:
-// bound API reads by the lane's deadline, sibling of the convergence wait).
+// reads (Secret + polling + patches). The loop's own timer fires at exactly
+// this deadline; the wrapper applies it plus one poll period of slack (see
+// ensureOperatorAuthWebhookCABundleLegacy) so the loop's descriptive timer
+// error wins deterministically over the context's bare DeadlineExceeded
+// (CodeRabbit #2933: bound API reads by the lane's deadline, sibling of the
+// convergence wait; OCR: the two clocks must not race).
 var legacyAuthWebhookCABundlePatchTimeout = 2 * time.Minute
 
 // ensureOperatorAuthWebhookCABundleLegacy is the pre-kubernaut-operator#701
@@ -2358,15 +2361,16 @@ var legacyAuthWebhookCABundlePatchTimeout = 2 * time.Minute
 // release is published and the demo pins are bumped (kubernaut#2764
 // follow-up).
 func ensureOperatorAuthWebhookCABundleLegacy(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) error {
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		// One poll period of slack over the loop's own deadline so the loop's
-		// descriptive timer error wins deterministically instead of racing
-		// this context's bare DeadlineExceeded (OCR: the two clocks must not
-		// race).
-		bounded, cancel := context.WithTimeout(ctx, legacyAuthWebhookCABundlePatchTimeout+legacyAuthWebhookCABundlePatchPeriod)
-		defer cancel()
-		ctx = bounded
-	}
+	// Always derive the fallback's own bound: WithTimeout shortens to the
+	// caller's deadline when that is nearer, so the 2-minute (+ one poll
+	// period of slack) bound holds on every path, and the loop's descriptive
+	// timer error wins deterministically over a bare DeadlineExceeded
+	// (CodeRabbit #2933: bound API reads by the lane's deadline; OCR: a
+	// caller's later deadline must not let a stalled read outlive the
+	// fallback's bound).
+	bounded, cancel := context.WithTimeout(ctx, legacyAuthWebhookCABundlePatchTimeout+legacyAuthWebhookCABundlePatchPeriod)
+	defer cancel()
+	ctx = bounded
 	clientset, err := getKubernetesClient(config.KubeconfigPath)
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client for AuthWebhook CA bundle: %w", err)
