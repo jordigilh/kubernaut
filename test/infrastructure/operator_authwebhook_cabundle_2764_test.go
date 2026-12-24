@@ -276,6 +276,25 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 			Expect(err).NotTo(HaveOccurred())
 			Expect(patchedValidating.Webhooks[0].ClientConfig.CABundle).To(Equal([]byte(secretCA)))
 		})
+		It("UT-2764-010 [BR-E2E-001]: the legacy fallback propagates an expired read immediately and never patches past its deadline (CodeRabbit #2933 sibling sweep)", func() {
+			mutating := buildMutating(nil)
+			validating := buildValidating(nil)
+			clientset = fake.NewSimpleClientset(mutating, validating)
+
+			// A context-expired read fails; the loop must surface it on the
+			// first poll instead of retrying or patching past its deadline.
+			// (The real client honors ctx; the fake is simulated via the
+			// reactor. The wrapper bounds the caller's ctx by
+			// legacyAuthWebhookCABundlePatchTimeout when it has no deadline.)
+			clientset.PrependReactor("get", "mutatingwebhookconfigurations", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, context.Canceled
+			})
+			err := waitAndPatchOperatorAuthWebhookCABundle(context.Background(), clientset, "kubernaut-system", []byte(secretCA), writer)
+			Expect(err).To(MatchError(context.Canceled))
+			for _, action := range clientset.Actions() {
+				Expect(action.GetVerb()).ToNot(Equal("update"), "an expired legacy context must not patch webhook configurations")
+			}
+		})
 	})
 })
 

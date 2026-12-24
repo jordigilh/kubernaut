@@ -46,6 +46,7 @@ The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`Valid
 | UT-2764-006 | Operator never converges → timeout error + both diagnostic collections (operator logs, application events) asserted via labeled sections and the command builder | C3 |
 | UT-2764-007 | Legacy fallback selection: every release-repository image (bare repo, RC27 digest, other release tags, digest overrides) → legacy patch; repository-boundary neighbors (`-image-dev`), localhost/main-built/explicit third-party images → convergence | C4 |
 | UT-2764-008 | Legacy fallback behavior: empty bundles are patched from the Secret's `ca.crt` | C4 |
+| UT-2764-010 | Legacy fallback propagates an expired read immediately and never patches past its deadline (wrapper bounds caller ctx by the fallback deadline; CodeRabbit #2933 sibling sweep) | C3, C4 |
 | UT-2758-DEMO-003 (updated) | Pinned source-checkout demo CR omits `spec.fleet.scopeCheck.backend` (pin now contains #647) | scope |
 
 ## 5. Wiring manifest
@@ -58,4 +59,5 @@ The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`Valid
 ## 6. Residuals / accepted risks
 
 - Unvalidated dev checkouts (`KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV=true`) and explicit operator image overrides of unknown revision default to the convergence wait; a pre-#701 revision there fails with C3 diagnostics instead of silently patching. Accepted: the contract is operator-owned convergence, and the error names the cause.
+- The pre-existing fleet VIP diagnostic spec `IT-FLEET-2502-001/002` is timing-flaky on loaded machines (observed intermittently on this branch's local runs; unrelated to the caBundle change — the suite passes on retry and in CI).
 - The legacy release-profile fallback (C4) is temporary debt, removed by the follow-up pin bump once a post-#701 operator release exists. Until then the fallback also covers future release tags that may already contain #701; that is safe (the patch writes the same ca.crt the operator would converge) but freezes rotation authority with the harness — the follow-up bump resolves it.

@@ -2281,7 +2281,18 @@ func hasOperatorAuthWebhookCABundleRevision(annotations map[string]string) bool 
 // authwebhook-tls Secret's ca.crt. Delete this path once a post-#701 operator
 // release is published and the demo pins are bumped (kubernaut#2764
 // follow-up).
+// legacyAuthWebhookCABundlePatchTimeout bounds the pre-#701 fallback's
+// reads (Secret + polling + patches); it matches the fallback loop's own
+// deadline so a stalled API read cannot outlive it (CodeRabbit #2933:
+// bound API reads by the lane's deadline, sibling of the convergence wait).
+var legacyAuthWebhookCABundlePatchTimeout = 2 * time.Minute
+
 func ensureOperatorAuthWebhookCABundleLegacy(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) error {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		bounded, cancel := context.WithTimeout(ctx, legacyAuthWebhookCABundlePatchTimeout)
+		defer cancel()
+		ctx = bounded
+	}
 	clientset, err := getKubernetesClient(config.KubeconfigPath)
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client for AuthWebhook CA bundle: %w", err)
@@ -2296,7 +2307,7 @@ func ensureOperatorAuthWebhookCABundleLegacy(ctx context.Context, config Operato
 func waitAndPatchOperatorAuthWebhookCABundle(ctx context.Context, clientset kubernetes.Interface, namespace string, caBundle []byte, writer io.Writer) error {
 	mutatingName := namespace + "-authwebhook-mutating"
 	validatingName := namespace + "-authwebhook-validating"
-	deadline := time.NewTimer(2 * time.Minute)
+	deadline := time.NewTimer(legacyAuthWebhookCABundlePatchTimeout)
 	defer deadline.Stop()
 	for {
 		mutating, validating, ready, err := getOperatorAuthWebhookConfigurations(ctx, clientset, mutatingName, validatingName)
