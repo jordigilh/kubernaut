@@ -1362,7 +1362,8 @@ var _ = Describe("Transient verification read error after create collision (#279
 			"a verification read error on a backend the create proved exists is never terminal evidence")
 		Expect(meta.FindStatusCondition(got.Status.Conditions, weconditions.ConditionOwnBackendCollisionObserved)).To(BeNil(),
 			"the bounded protocol is reserved for VERIFIED mismatches — its presence here would mean the unverified gate was bypassed")
-		Expect(persistRecorderEvents(reconciler)).To(ContainElement(ContainSubstring("ServiceUnavailable")),
+		Expect(persistRecorderEvents(reconciler)).To(ContainElement(
+			And(ContainSubstring("CollisionUnverified"), ContainSubstring("ServiceUnavailable"))),
 			"the CollisionUnverified event carries the failure cause for diagnosis")
 	})
 })
