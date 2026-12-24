@@ -314,6 +314,7 @@ Kubernaut consists of 12 microservices with different responsibilities. Not all 
 |------------|-------------|----------|
 | `aianalysis.analysis.completed` | AI analysis completed with full KA response (SOC2 reconstruction, DD-AUDIT-004) | **P0** |
 | `aianalysis.analysis.failed` | AI analysis failed (KA timeout, invalid response, etc.) | **P0** |
+| `aianalysis.analysis.late_result_observed` | Terminal AgentSession result observed after the analysis's own Failed commit (#2923 backstop deep tail; BR-AUDIT-005 reconstruction, SOC2 CC7.2, FedRAMP AU-2/AU-3, retention category per AU-11) | **P1** |
 | `aianalysis.phase.transition` | AIAnalysis phase state machine transition | P0 |
 | `aianalysis.aiagent.call` | Call to Kubernaut Agent (KA) recorded (endpoint, HTTP status, duration) | P0 |
 | `aianalysis.aiagent.submit` / `.result` | `AgentSession` lifecycle with KA (BR-AA-KA-065.1/.2) | P0 |

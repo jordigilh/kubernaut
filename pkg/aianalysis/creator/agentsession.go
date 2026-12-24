@@ -57,6 +57,16 @@ func NewAgentSessionCreator(c client.Client, s *runtime.Scheme) *AgentSessionCre
 	}
 }
 
+// AgentSessionName is the deterministic AgentSession name for a
+// RemediationRequest name (the as-<rr> contract). Single source of truth for
+// every production site that must resolve the child by name:
+// GetOrCreate, DeleteForCascadeCancel, and the reconciler's #2923
+// late-result observation (OCR round 1: the contract was previously
+// hardcoded in three places).
+func AgentSessionName(rrName string) string {
+	return fmt.Sprintf("as-%s", rrName)
+}
+
 // GetOrCreate returns the AgentSession for the given AIAnalysis, creating it
 // if it does not already exist (BR-AA-KA-065.1). Idempotent: a second call
 // for the same AIAnalysis returns the same object, no duplicate Create.
@@ -76,7 +86,7 @@ func (c *AgentSessionCreator) GetOrCreate(ctx context.Context, analysis *aianaly
 		return nil, fmt.Errorf("cannot create AgentSession: AIAnalysis %s/%s has an empty RemediationRequestRef.Name", analysis.Namespace, analysis.Name)
 	}
 
-	name := fmt.Sprintf("as-%s", analysis.Spec.RemediationRequestRef.Name)
+	name := AgentSessionName(analysis.Spec.RemediationRequestRef.Name)
 
 	existing := &agentsessionv1.AgentSession{}
 	err := c.client.Get(ctx, client.ObjectKey{Name: name, Namespace: analysis.Namespace}, existing)
@@ -214,7 +224,7 @@ func (c *AgentSessionCreator) DeleteForCascadeCancel(ctx context.Context, analys
 	if analysis == nil || analysis.Spec.RemediationRequestRef.Name == "" {
 		return fmt.Errorf("cannot cascade-cancel AgentSession without an AIAnalysis parent reference")
 	}
-	name := fmt.Sprintf("as-%s", analysis.Spec.RemediationRequestRef.Name)
+	name := AgentSessionName(analysis.Spec.RemediationRequestRef.Name)
 	as := &agentsessionv1.AgentSession{}
 	key := client.ObjectKey{Name: name, Namespace: analysis.Namespace}
 	if err := c.client.Get(ctx, key, as); err != nil {
