@@ -670,11 +670,23 @@ func restoreDecisionSelectionContext(ctx agent.Context, state adksession.State) 
 
 // toolCallSucceeded reports whether a tool call completed without a Go error
 // and without an embedded "error" field in its response payload.
+// #2909/#2931 (CodeRabbit inline r5040755757, SI-10): it also treats a
+// graceful "session_expired" status as NOT succeeded -- kubernaut_reconnect
+// returns status "session_expired" with a nil error when the RR is missing
+// or terminal (ka_interactive.go, #1472), and no session is established by
+// such a call. Without this, the after-callback's driver-entry recording
+// (storeActiveRRID's input-arg fallback) persisted the REJECTED target as
+// the session's trusted RR identity, which enforceGroundingGuard then
+// injected into present_decision's stored args -- exposing a fabricated
+// approval_ref for a remediation the server had just refused to reactivate.
 func toolCallSucceeded(callErr error, resp map[string]any) bool {
 	if callErr != nil || resp == nil {
 		return false
 	}
 	if errVal, ok := resp["error"]; ok && errVal != nil {
+		return false
+	}
+	if status, _ := resp["status"].(string); status == "session_expired" {
 		return false
 	}
 	return true

@@ -220,4 +220,69 @@ var _ = Describe("present_decision rr_id grounding guard (#2909, BR-INTERACTIVE-
 		Expect(args["rr_id"]).To(Equal("rr-authoritative-2909"),
 			"only confirmed-successful driver-entry calls may populate the trusted identity")
 	})
+
+	It("IT-AF-2909-004: a session_expired reconnect (graceful, nil error) never populates the trusted identity (CodeRabbit inline r5040755757, SI-10)", func() {
+		state := newMapState()
+		ctx := context.Background()
+		toolCtx := statefulToolContext{fakeToolContext: fakeToolContext{Context: ctx}, state: state}
+		before, after := NewPhaseGuardForTest()
+
+		// HandleReconnect's #1472 shape: RR missing or terminal -> graceful
+		// result, NO error field, nil Go error, no rr_id echoed.
+		_, err := after(toolCtx, fakeTool{name: "kubernaut_reconnect"}, map[string]any{"rr_id": "rr-rejected-2909"}, map[string]any{
+			"status":  "session_expired",
+			"message": "Investigation session expired: remediation request \"rr-rejected-2909\" no longer exists. Start a new investigation.",
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		args := presentDecisionArgs(nil)
+		_, err = before(toolCtx, fakeTool{name: presentDecisionTool}, args)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(args).NotTo(HaveKey("rr_id"),
+			"the rejected reconnect target must not become the decision's approval_ref: no session was established")
+	})
+
+	It("IT-AF-2909-005: a session_expired retarget reconnect does not overwrite an established identity", func() {
+		state := newMapState()
+		ctx := context.Background()
+		toolCtx := statefulToolContext{fakeToolContext: fakeToolContext{Context: ctx}, state: state}
+		before, after := NewPhaseGuardForTest()
+
+		_, err := after(toolCtx, fakeTool{name: investigateTool}, map[string]any{"interaction_mode": session.InteractionModeFullRemediation}, map[string]any{
+			"session_id": "sess-2909d", "rr_id": "rr-authoritative-2909", "status": "completed",
+			"summary": "Memory pressure", "rca": map[string]any{"severity": "critical", "confidence": 0.9, "rca_summary": "Memory pressure"},
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Reconnect to a terminal RR rejected gracefully: prior identity survives.
+		_, err = after(toolCtx, fakeTool{name: "kubernaut_reconnect"}, map[string]any{"rr_id": "rr-terminal-2909"}, map[string]any{
+			"status": "session_expired", "message": "Investigation session expired: remediation request is in terminal phase.",
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		args := presentDecisionArgs(nil)
+		_, err = before(toolCtx, fakeTool{name: presentDecisionTool}, args)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(args["rr_id"]).To(Equal("rr-authoritative-2909"))
+	})
+
+	It("IT-AF-2909-006: a SUCCESSFUL reconnect that omits rr_id still records the input identity (fallback preserved)", func() {
+		state := newMapState()
+		ctx := context.Background()
+		toolCtx := statefulToolContext{fakeToolContext: fakeToolContext{Context: ctx}, state: state}
+		before, after := NewPhaseGuardForTest()
+
+		// kubernaut_reconnect takes rr_id as input but does not echo it in
+		// the response (storeActiveRRID fallback) -- a genuine (non-expired)
+		// result must still establish the identity.
+		_, err := after(toolCtx, fakeTool{name: "kubernaut_reconnect"}, map[string]any{"rr_id": "rr-live-2909"}, map[string]any{
+			"session_id": "sess-2909e", "status": "active", "message": "Reconnected.",
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		args := presentDecisionArgs(nil)
+		_, err = before(toolCtx, fakeTool{name: presentDecisionTool}, args)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(args["rr_id"]).To(Equal("rr-live-2909"))
+	})
 })

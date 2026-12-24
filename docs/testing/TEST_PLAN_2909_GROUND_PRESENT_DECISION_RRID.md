@@ -68,6 +68,10 @@ artifact at both layers, same as the RCA substitution (#2071/#2105).
 |----|----------|--------|
 | IT-AF-2909-001 | Through `phaseGuardBefore` (production `before` callback from `NewPhaseGuardForTest`) on `kubernaut_present_decision` after a successful `kubernaut_investigate` whose *response* carried `rr_id`: stored args carry the verified identity even when the model supplied a wrong hint | phaseGuardBefore → enforceGroundingGuard → session state (storeActiveRRID) |
 | IT-AF-2909-002 | Same, model omitted the hint: identity injected from state | same |
+| IT-AF-2909-003 | A driver-entry call with a Go error / `error`-field response never populates or overwrites the trusted identity | phaseGuardAfterTool `!isSuccess` gate precedes storeActiveRRID |
+| IT-AF-2909-004 | A graceful `session_expired` reconnect (nil error, no `error` field — RR missing/terminal per #1472) never populates the trusted identity; the decision carries no `approval_ref` | toolCallSucceeded session_expired gate → phaseGuardAfterTool |
+| IT-AF-2909-005 | A `session_expired` retarget reconnect does not overwrite an established identity | same |
+| IT-AF-2909-006 | A successful reconnect that omits `rr_id` in its response still records the input identity (fallback preserved, per the finding's explicit ask) | storeActiveRRID input-arg fallback |
 
 ## Wiring Manifest
 
@@ -105,4 +109,8 @@ called from two production entry points:
 2. `StateKeyActiveRRID` may, after a successful (backend-verified)
    `kubernaut_reconnect` whose response omits `rr_id`, hold the call's
    input arg rather than a response-reported value (`storeActiveRRID`
-   fallback) — verified by the reconnect itself having succeeded.
+   fallback) — verified by the reconnect itself having succeeded. Graceful
+   `session_expired` reconnects (RR missing/terminal, #1472) are excluded
+   from this fallback by `toolCallSucceeded`'s session_expired gate
+   (CodeRabbit inline r5040755757): no session is established, so the
+   rejected target never becomes the trusted identity.
