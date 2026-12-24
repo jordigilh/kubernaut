@@ -591,6 +591,28 @@ users:
 				"the CURRENT read error must be retained in the cause, not discarded")
 			Expect(invoked).To(HaveLen(2), "both diagnostic collections still run on this timeout path")
 		})
+		It("UT-2764-018 [BR-E2E-001]: the legacy fallback returns its descriptive error whichever clock expires first (CodeRabbit timing correction)", func() {
+			// A Secret read longer than one poll period lets the WRAPPER's
+			// context expire before the loop timer starts. The loop must
+			// still return its descriptive timeout error — never a bare
+			// context.DeadlineExceeded. Constructed by passing an
+			// already-expired deadline to the loop directly (the equivalent
+			// of the read having consumed the entire budget).
+			mutating := buildMutating()
+			validating := buildValidating()
+			clientset = fake.NewSimpleClientset(mutating, validating)
+
+			expiredCtx, cancel := context.WithTimeout(context.Background(), 0)
+			defer cancel()
+			err := waitAndPatchOperatorAuthWebhookCABundle(expiredCtx, clientset, "kubernaut-system", []byte(secretCA), writer)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("timed out waiting for AuthWebhook webhook configurations"),
+				"context expiry must surface the loop's descriptive error, not a bare DeadlineExceeded")
+			Expect(err).ToNot(MatchError(context.DeadlineExceeded))
+			for _, action := range clientset.Actions() {
+				Expect(action.GetVerb()).ToNot(Equal("update"), "an expired legacy context must not patch webhook configurations")
+			}
+		})
 	})
 })
 

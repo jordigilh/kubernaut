@@ -54,6 +54,7 @@ The operator has converged the AuthWebhook `MutatingWebhookConfiguration`/`Valid
 | UT-2764-007 | Legacy fallback selection: every release-repository image (bare repo, RC27 digest, other release tags, digest overrides) → legacy patch; repository-boundary neighbors (`-image-dev`), localhost/main-built/explicit third-party images → convergence | C4 |
 | UT-2764-008 | Legacy fallback behavior: empty bundles are patched from the Secret's `ca.crt` | C4 |
 | UT-2764-010 | Legacy fallback propagates an expired read immediately and never patches past its deadline (wrapper bounds caller ctx by the fallback deadline; CodeRabbit #2933 sibling sweep) | C3, C4 |
+| UT-2764-018 | Legacy fallback returns its descriptive timeout error whichever clock expires first — a Secret read longer than one poll period (ctx expires before the loop timer) can never surface a bare DeadlineExceeded (CodeRabbit timing correction) | C4 |
 | UT-2758-DEMO-003 (updated) | Pinned source-checkout demo CR omits `spec.fleet.scopeCheck.backend` (pin now contains #647) | scope |
 
 ## 5. Wiring manifest

@@ -2354,10 +2354,11 @@ func hasOperatorAuthWebhookCABundleRevision(annotations map[string]string) bool 
 // legacyAuthWebhookCABundlePatchTimeout bounds the pre-#701 fallback's
 // reads (Secret + polling + patches). The loop's own timer fires at exactly
 // this deadline; the wrapper applies it plus one poll period of slack (see
-// ensureOperatorAuthWebhookCABundleLegacy) so the loop's descriptive timer
-// error wins deterministically over the context's bare DeadlineExceeded
-// (CodeRabbit #2933: bound API reads by the lane's deadline, sibling of the
-// convergence wait; OCR: the two clocks must not race).
+// ensureOperatorAuthWebhookCABundleLegacy). Both expiry paths return the
+// same descriptive error, so the two clocks cannot race into a bare
+// DeadlineExceeded — even when a Secret read longer than one poll period
+// lets the context expire first (CodeRabbit #2933: bound API reads by the
+// lane's deadline, sibling of the convergence wait).
 var legacyAuthWebhookCABundlePatchTimeout = 2 * time.Minute
 
 // ensureOperatorAuthWebhookCABundleLegacy is the pre-kubernaut-operator#701
@@ -2412,6 +2413,14 @@ func waitAndPatchOperatorAuthWebhookCABundle(ctx context.Context, clientset kube
 		}
 		select {
 		case <-ctx.Done():
+			// Both clocks (this context and the loop timer below) converge on
+			// the same descriptive error, so a Secret read longer than one
+			// poll period — which lets the context expire first — can never
+			// surface a bare DeadlineExceeded (CodeRabbit timing correction).
+			// A cancelled caller propagates as-is.
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return errors.New("timed out waiting for AuthWebhook webhook configurations")
+			}
 			return ctx.Err()
 		case <-deadline.C:
 			return errors.New("timed out waiting for AuthWebhook webhook configurations")
