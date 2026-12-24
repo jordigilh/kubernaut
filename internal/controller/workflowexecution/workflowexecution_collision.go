@@ -84,6 +84,10 @@ func (r *WorkflowExecutionReconciler) getOriginalWFEFromJob(ctx context.Context,
 // HandleAlreadyExists handles the race condition where PipelineRun already exists
 // DD-WE-003: Layer 2 - Execution-time collision handling (not routing)
 // V1.0: Fails WFE if race condition detected (RO should have prevented this)
+// #2806: a verification read failure (any non-NotFound Get error) is an
+// UNVERIFIED collision — the create's AlreadyExists is server truth the
+// PipelineRun exists, so the WFE requeues and terminal marks stay reserved
+// for VERIFIED identity mismatches (Job-lane parity with #2796).
 // ========================================
 func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, err error) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
@@ -114,9 +118,24 @@ func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, w
 		if apierrors.IsNotFound(getErr) {
 			return r.resolveCacheLagCollision(ctx, wfe, resourceName, getErr, logger)
 		}
-		logger.Error(getErr, "Failed to get existing PipelineRun", "execution_name", resourceName)
-		markErr := r.MarkFailedWithReason(ctx, wfe, "RaceConditionError", fmt.Sprintf("PipelineRun already exists but failed to verify ownership: %v", getErr))
-		return ctrl.Result{}, markErr
+		// #2806 (Job-lane parity with #2796 round 6, CodeRabbit 7A1GDJ):
+		// the create just reported AlreadyExists, so ANY non-NotFound
+		// verification read failure (ServiceUnavailable, timeout, Forbidden,
+		// Invalid) is an UNVERIFIED collision — the create is a server write,
+		// so AlreadyExists is server truth the PipelineRun exists, and a
+		// failed read is absence of evidence, never grounds for the
+		// RaceConditionError terminal mark. Unlike the Job lane the read
+		// lives here in the controller (adoption/retention/replacement
+		// classification needs the full PipelineRun), so no
+		// ErrUnverifiedCollision join is needed — the WFE is already in the
+		// collision lane. Emit the rate-limited CollisionUnverified warning
+		// (same observability contract as the Job lane) and return the error
+		// so controller-runtime requeues with backoff; a permanently failing
+		// read keeps the WFE Pending and observable, and the next reconcile
+		// decides afresh.
+		logger.Error(getErr, "Verification read of colliding PipelineRun failed; requeueing as unverified", "execution_name", resourceName)
+		r.emitCollisionUnverifiedWarning(wfe, resourceName, getErr)
+		return ctrl.Result{}, fmt.Errorf("verify existing PipelineRun %s/%s after create collision: %w", r.ExecutionNamespace, resourceName, getErr)
 	}
 	return r.resolveCollidingPipelineRun(ctx, wfe, resourceName, existingPR, logger)
 }
