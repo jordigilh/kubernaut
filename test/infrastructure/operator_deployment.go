@@ -2343,6 +2343,12 @@ func hasOperatorAuthWebhookCABundleRevision(annotations map[string]string) bool 
 	return annotations != nil && strings.TrimSpace(annotations[operatorAuthWebhookCABundleRevisionAnnotation]) != ""
 }
 
+// legacyAuthWebhookCABundlePatchTimeout bounds the pre-#701 fallback's
+// reads (Secret + polling + patches); it matches the fallback loop's own
+// deadline so a stalled API read cannot outlive it (CodeRabbit #2933:
+// bound API reads by the lane's deadline, sibling of the convergence wait).
+var legacyAuthWebhookCABundlePatchTimeout = 2 * time.Minute
+
 // ensureOperatorAuthWebhookCABundleLegacy is the pre-kubernaut-operator#701
 // manual workaround retained ONLY for operator targets that cannot converge
 // the bundle themselves (the demo's release-profile operator images — no
@@ -2351,12 +2357,6 @@ func hasOperatorAuthWebhookCABundleRevision(annotations map[string]string) bool 
 // authwebhook-tls Secret's ca.crt. Delete this path once a post-#701 operator
 // release is published and the demo pins are bumped (kubernaut#2764
 // follow-up).
-// legacyAuthWebhookCABundlePatchTimeout bounds the pre-#701 fallback's
-// reads (Secret + polling + patches); it matches the fallback loop's own
-// deadline so a stalled API read cannot outlive it (CodeRabbit #2933:
-// bound API reads by the lane's deadline, sibling of the convergence wait).
-var legacyAuthWebhookCABundlePatchTimeout = 2 * time.Minute
-
 func ensureOperatorAuthWebhookCABundleLegacy(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) error {
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		// One poll period of slack over the loop's own deadline so the loop's
