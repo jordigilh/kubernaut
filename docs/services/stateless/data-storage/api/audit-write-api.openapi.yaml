@@ -83,7 +83,7 @@ paths:
 
             **Examples**:
             - Gateway: `gateway.signal.received`, `gateway.signal.deduplicated`
-            - AI Analysis: `aianalysis.analysis.completed`, `aianalysis.analysis.failed`
+            - AI Analysis: `aianalysis.analysis.completed`, `aianalysis.analysis.failed`, `aianalysis.analysis.late_result_observed`
             - Workflow: `workflow.workflow.started`, `workflow.workflow.completed`
           schema:
             type: string
