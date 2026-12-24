@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -191,5 +192,32 @@ var _ = Describe("present_decision rr_id grounding guard (#2909, BR-INTERACTIVE-
 		_, err = before(toolCtx, fakeTool{name: presentDecisionTool}, args)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(args["rr_id"]).To(Equal("rr-authoritative-2909b"))
+	})
+
+	It("IT-AF-2909-003: a FAILED driver-entry call never populates or overwrites the trusted identity (CodeRabbit inline, #2931)", func() {
+		state := newMapState()
+		ctx := context.Background()
+		toolCtx := statefulToolContext{fakeToolContext: fakeToolContext{Context: ctx}, state: state}
+		before, after := NewPhaseGuardForTest()
+
+		// Earlier successful investigate establishes rr-authoritative-2909.
+		_, err := after(toolCtx, fakeTool{name: investigateTool}, map[string]any{"interaction_mode": session.InteractionModeFullRemediation}, map[string]any{
+			"session_id": "sess-2909c", "rr_id": "rr-authoritative-2909", "status": "completed",
+			"summary": "Memory pressure", "rca": map[string]any{"severity": "critical", "confidence": 0.9, "rca_summary": "Memory pressure"},
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Failed retargeting investigate for a different RR: response carries
+		// no rr_id and an error -- must NOT touch the stored identity
+		// (phaseGuardAfterTool's !isSuccess early return precedes
+		// storeActiveRRID).
+		_, err = after(toolCtx, fakeTool{name: investigateTool}, nil, map[string]any{"error": "investigation failed"}, errors.New("investigation failed"))
+		Expect(err).NotTo(HaveOccurred())
+
+		args := presentDecisionArgs(nil)
+		_, err = before(toolCtx, fakeTool{name: presentDecisionTool}, args)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(args["rr_id"]).To(Equal("rr-authoritative-2909"),
+			"only confirmed-successful driver-entry calls may populate the trusted identity")
 	})
 })

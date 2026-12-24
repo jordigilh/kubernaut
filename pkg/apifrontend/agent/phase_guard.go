@@ -1470,7 +1470,11 @@ func groundPresentDecisionRRID(state adksession.State, args map[string]any, logg
 		return
 	}
 	if hint, _ := args["rr_id"].(string); hint != rrID {
-		logger.Info("grounding-guard grounded rr_id from session state", "hint", hint, "rr_id", rrID)
+		// Log that a replacement occurred WITHOUT retaining the rejected
+		// model-authored text (CodeRabbit trivial, #2931): the hint is
+		// unvalidated model output and must not reach log readers under
+		// the logging system's access/retention rules.
+		logger.Info("grounding-guard replaced unverified model rr_id hint with session RR identity", "rr_id", rrID)
 	}
 	args["rr_id"] = rrID
 }
