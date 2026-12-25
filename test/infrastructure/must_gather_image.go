@@ -104,6 +104,29 @@ type MustGatherDataStorageOptions struct {
 // it can be invoked independently of whatever triggered it (e.g. a suite
 // teardown, or a wrapper that survives that process being killed on
 // timeout) -- the failure mode that motivated replacing MustGatherPodLogs.
+// bestEffortLogTee forwards every write to the caller's writer while also
+// appending to the run log (#2936 review). The log is best-effort: a write
+// failure (quota, size limit) is reported once on the caller's writer and
+// disables further log writes — it must never fail the collection. The
+// caller's writer keeps exec.Cmd's error-propagation semantics unchanged.
+// Safe under os/exec's Stdout==Stderr single-writer serialization.
+type bestEffortLogTee struct {
+	dst    io.Writer
+	log    io.Writer
+	broken bool
+}
+
+func (t *bestEffortLogTee) Write(p []byte) (int, error) {
+	if !t.broken && t.log != nil {
+		if _, err := t.log.Write(p); err != nil {
+			t.broken = true
+			_, _ = fmt.Fprintf(t.dst,
+				"  ⚠️ must-gather run log write failed; further log writes disabled: %v\n", err)
+		}
+	}
+	return t.dst.Write(p)
+}
+
 func RunMustGatherImage(ctx context.Context, opts RunMustGatherImageOptions, writer io.Writer) error {
 	if err := validateMustGatherOptions(opts); err != nil {
 		return err
@@ -120,11 +143,39 @@ func RunMustGatherImage(ctx context.Context, opts RunMustGatherImageOptions, wri
 
 	args := buildMustGatherPodmanArgs(opts, kubeconfigPath)
 
+	// #2935: the container's output is the only record of why a fail-closed
+	// post-sanitize gate (e.g. #2839/#2891 betterleaks) refused to ship —
+	// the E2E suites' GinkgoWriter never reaches the job log in multi-proc
+	// mode, and the container is --rm'd. Persist it beside the collection
+	// directory (gather.sh archives only the COLLECTION_NAME subdirectory,
+	// so it never enters the bundle or faces the AU-9 gate), where the
+	// existing artifact upload picks it up.
+	runLogPath := filepath.Join(opts.OutputDir, "must-gather-run.log")
+	runLog, logErr := os.OpenFile(runLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if logErr != nil {
+		_, _ = fmt.Fprintf(writer, "  ⚠️ could not create must-gather run log %s: %v (continuing without it)\n", runLogPath, logErr)
+	}
+	defer func() {
+		if runLog != nil {
+			_ = runLog.Close()
+		}
+	}()
+	tee := &bestEffortLogTee{dst: writer}
+	if runLog != nil {
+		tee.log = runLog
+	}
+
 	_, _ = fmt.Fprintf(writer, "  📋 Running must-gather image %s against cluster %q...\n", opts.Image, opts.ClusterName)
 	cmd := exec.CommandContext(ctx, "podman", args...)
-	cmd.Stdout = writer
-	cmd.Stderr = writer
+	cmd.Stdout = tee
+	cmd.Stderr = tee
 	if err := cmd.Run(); err != nil {
+		if runLog != nil {
+			if tee.broken {
+				return fmt.Errorf("must-gather container run failed: %w (partial container output: %s — a log write failed mid-run)", err, runLogPath)
+			}
+			return fmt.Errorf("must-gather container run failed: %w (full container output: %s)", err, runLogPath)
+		}
 		return fmt.Errorf("must-gather container run failed: %w", err)
 	}
 

@@ -1885,18 +1885,20 @@ func waitForServiceEndpointReady(ctx context.Context, namespace, kubeconfigPath,
 				}
 			}
 		}
-		if ctxErr := sleepOrDone(ctx, 2*time.Second); ctxErr != nil {
+		if ctxErr := sleepOrDone(ctx); ctxErr != nil {
 			return ctxErr
 		}
 	}
 	return fmt.Errorf("service %s had no ready endpoints within %s", serviceName, timeout)
 }
 
-// sleepOrDone sleeps for d, returning early with ctx.Err() if ctx is
-// cancelled first.
-func sleepOrDone(ctx context.Context, d time.Duration) error {
+// sleepOrDone sleeps for the harness-standard 2s poll interval, returning
+// early with ctx.Err() if ctx is cancelled first. The interval is fixed at
+// the call-agnostic default unparam remediation (#2934): every caller passed
+// 2*time.Second, so the parameter was dead.
+func sleepOrDone(ctx context.Context) error {
 	select {
-	case <-time.After(d):
+	case <-time.After(2 * time.Second):
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

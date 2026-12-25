@@ -704,7 +704,7 @@ func waitForAFPersonaRBAC(ctx context.Context, kubeconfigPath string, writer io.
 		} else {
 			err = fmt.Errorf("SubjectAccessReview denied sre/kubernaut_investigate: %s", result.Status.Reason)
 		}
-		if sleepErr := sleepOrDone(ctx, 2*time.Second); sleepErr != nil {
+		if sleepErr := sleepOrDone(ctx); sleepErr != nil {
 			return fmt.Errorf("wait for AF persona RBAC SAR: %w", sleepErr)
 		}
 	}
