@@ -104,6 +104,34 @@ type MustGatherDataStorageOptions struct {
 // it can be invoked independently of whatever triggered it (e.g. a suite
 // teardown, or a wrapper that survives that process being killed on
 // timeout) -- the failure mode that motivated replacing MustGatherPodLogs.
+// bestEffortLogTee forwards every write to the caller's writer while also
+// appending to the must-gather run log (#2936 review, discussion
+// r5051686730). The run log is best-effort diagnostics: a write failure
+// (disk quota, size limit) must NEVER fail an otherwise-successful
+// collection. The first log-write failure is reported once on the caller's
+// writer, further log writes are disabled, and the caller's writer keeps
+// receiving every byte — its return values (including errors) are passed
+// through unchanged so exec.Cmd's error propagation semantics are
+// preserved. Safe for exec.Cmd's Stdout==Stderr single-goroutine Write
+// contract (os/exec serializes Writes when both fields hold the same
+// writer value).
+type bestEffortLogTee struct {
+	dst    io.Writer
+	log    io.Writer
+	broken bool
+}
+
+func (t *bestEffortLogTee) Write(p []byte) (int, error) {
+	if !t.broken && t.log != nil {
+		if _, err := t.log.Write(p); err != nil {
+			t.broken = true
+			_, _ = fmt.Fprintf(t.dst,
+				"  ⚠️ must-gather run log write failed; further log writes disabled: %v\n", err)
+		}
+	}
+	return t.dst.Write(p)
+}
+
 func RunMustGatherImage(ctx context.Context, opts RunMustGatherImageOptions, writer io.Writer) error {
 	if err := validateMustGatherOptions(opts); err != nil {
 		return err
@@ -141,9 +169,9 @@ func RunMustGatherImage(ctx context.Context, opts RunMustGatherImageOptions, wri
 			_ = runLog.Close()
 		}
 	}()
-	tee := writer
+	tee := &bestEffortLogTee{dst: writer}
 	if runLog != nil {
-		tee = io.MultiWriter(writer, runLog)
+		tee.log = runLog
 	}
 
 	_, _ = fmt.Fprintf(writer, "  📋 Running must-gather image %s against cluster %q...\n", opts.Image, opts.ClusterName)

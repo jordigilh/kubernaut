@@ -19,6 +19,7 @@ package infrastructure
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,6 +141,66 @@ var _ = Describe("stripKindProviderBanner", func() {
 			"some unrelated kind CLI error output\n",
 			true, ""),
 	)
+})
+
+// failingWriter is a test double whose Write always fails, counting calls
+// so tests can assert the tee disabled further log writes after the first
+// failure.
+type failingWriter struct {
+	err   error
+	calls int
+}
+
+func (f *failingWriter) Write(_ []byte) (int, error) {
+	f.calls++
+	return 0, f.err
+}
+
+var _ = Describe("bestEffortLogTee", func() {
+	// #2936 review (discussion r5051686730): a run-log write failure must
+	// not fail the collection — the tee reports the failure once on the
+	// caller's writer, disables further log writes, and keeps forwarding.
+	It("UT-INFRA-MUSTGATHER-015: a run-log write failure never propagates to the container result", func() {
+		var dst bytes.Buffer
+		log := &failingWriter{err: errors.New("disk quota exceeded")}
+		tee := &bestEffortLogTee{dst: &dst, log: log}
+
+		n, err := tee.Write([]byte("line 1\n"))
+		Expect(err).NotTo(HaveOccurred(), "the dst write's result is the tee's result")
+		Expect(n).To(Equal(7))
+		Expect(dst.String()).To(ContainSubstring("line 1"))
+		Expect(dst.String()).To(ContainSubstring("disk quota exceeded"),
+			"the first log-write failure is surfaced on the caller's writer")
+
+		_, err = tee.Write([]byte("line 2\n"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(dst.String()).To(ContainSubstring("line 2"),
+			"forwarding continues after the log broke")
+		Expect(log.calls).To(Equal(1),
+			"no further log writes after the first failure")
+	})
+
+	It("UT-INFRA-MUSTGATHER-016: caller-writer errors and byte counts pass through unchanged", func() {
+		dst := &failingWriter{err: errors.New("writer closed")}
+		var log bytes.Buffer
+		tee := &bestEffortLogTee{dst: dst, log: &log}
+
+		_, err := tee.Write([]byte("payload\n"))
+		Expect(err).To(MatchError("writer closed"),
+			"exec.Cmd's error propagation over the caller's writer is preserved")
+		Expect(log.String()).To(Equal("payload\n"),
+			"the log received the bytes even though the destination rejected them")
+	})
+
+	It("UT-INFRA-MUSTGATHER-017: a nil log writer degrades to plain forwarding", func() {
+		var dst bytes.Buffer
+		tee := &bestEffortLogTee{dst: &dst}
+
+		n, err := tee.Write([]byte("forwarded\n"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(n).To(Equal(10))
+		Expect(dst.String()).To(Equal("forwarded\n"))
+	})
 })
 
 var _ = Describe("RunMustGatherImage input validation", func() {
