@@ -544,12 +544,14 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 		Expect(renderedCR.Spec.Fleet.ScopeCheck).To(BeNil())
 	})
 
-	It("UT-2758-DEMO-003 [BR-PLATFORM-014]: fleet demo CR from the pinned operator source checkout renders scopeCheck", func() {
+	It("UT-2758-DEMO-003 [BR-PLATFORM-014]: fleet demo CR from the pinned operator source checkout omits scopeCheck", func() {
 		clearFleetScopeBackendSelectorEnv()
-		// The source-checkout path requires an explicit operator image
-		// (resolveDemoOperatorDeploymentInputs errors without one); it must
-		// not veto the backend selection — the CRD comes from the checkout.
-		Expect(os.Setenv("KUBERNAUT_OPERATOR_IMAGE", "localhost/kubernaut-operator:ad80481-dev")).To(Succeed())
+		// #2764: operatorRevision was bumped past kubernaut-operator#647
+		// (and #701), so the pinned checkout's CRD no longer carries
+		// spec.fleet.scopeCheck and the CR must omit the backend. The
+		// source-checkout path requires an explicit operator image
+		// (resolveDemoOperatorDeploymentInputs errors without one).
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_IMAGE", "localhost/kubernaut-operator:26a3ea9-dev")).To(Succeed())
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_ROOT", "/tmp/kubernaut-operator")).To(Succeed())
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_SHA", operatorRevision)).To(Succeed())
 		fleet := &FleetDeployOptions{
@@ -565,8 +567,7 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 		var renderedCR operatorCRManifest
 		Expect(yaml.Unmarshal([]byte(cr), &renderedCR)).To(Succeed())
 		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
-		Expect(renderedCR.Spec.Fleet.ScopeCheck).NotTo(BeNil())
-		Expect(renderedCR.Spec.Fleet.ScopeCheck.Backend).To(Equal(operatorFleetScopeBackendFMC))
+		Expect(renderedCR.Spec.Fleet.ScopeCheck).To(BeNil())
 	})
 
 	It("UT-2758-DEMO-004 [BR-PLATFORM-014]: fleet demo CR from a non-pinned operator source checkout omits scopeCheck", func() {

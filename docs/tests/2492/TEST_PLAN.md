@@ -55,7 +55,7 @@ application Helm chart.
 - `BR-PLATFORM-014`: preserve the stable Fleet demo/QE environment and lifecycle.
 - `DD-TEST-015`: provision Fleet infrastructure before the application configuration is reconciled.
 - Issue #2492: run FP and Fleet against an operator-built deployment.
-- Operator revision `ad80481c3fb7cd1ea3c9d29c26b3d9a36a360906`.
+- Operator revision `26a3ea981dcd88bd787f95c2acada7488a5aac7a` (kubernaut-operator#701 merge commit; bumped from `ad80481c3fb7cd1ea3c9d29c26b3d9a36a360906` by #2764 so the pinned source checkout converges the AuthWebhook caBundle the harness now waits for instead of patching).
 - `docs/testing/TEST_PLAN_TEMPLATE.md`.
 
 ### 2.2 Cross-References
@@ -166,7 +166,7 @@ or a non-operator application deployment path.
 
 | Item | Version/Commit | Notes |
 |------|----------------|-------|
-| Upstream operator | `ad80481c3fb7cd1ea3c9d29c26b3d9a36a360906` | Exact qualification source |
+| Upstream operator | `26a3ea981dcd88bd787f95c2acada7488a5aac7a` | Exact qualification source (#2764: #701 merge commit, replaces `ad80481...`) |
 | Kind node | `kindest/node:v1.37.0@sha256:a1ed56cf...` | Existing pinned FP profile |
 | PostgreSQL | `docker.io/library/postgres:16.4@sha256:e62fbf9d...` | Operator harness Kind profile; record resolved digest per run |
 | Valkey | `docker.io/valkey/valkey:8.0.2@sha256:57bcc49c...` | `kubernaut-development-dependencies:0.1.1-run.4@sha256:53a3155522cab4d...`; CR uses Valkey mTLS Secret references |

@@ -114,7 +114,10 @@ var _ = Describe("issue #2492 operator deployment contracts", func() {
 	It("UT-2492-ARTIFACT-001 [BR-PLATFORM-014]: defaults to the pinned rc27 release inputs", func() {
 		resolved, err := ResolveDemoOperatorArtifacts(DemoArtifactResolutionInput{})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(operatorRevision).To(Equal("ad80481c3fb7cd1ea3c9d29c26b3d9a36a360906"))
+		// #2764: the source-checkout pin includes kubernaut-operator#701, the
+		// first revision whose operator converges the AuthWebhook caBundle the
+		// harness now waits for instead of patching.
+		Expect(operatorRevision).To(Equal("26a3ea981dcd88bd787f95c2acada7488a5aac7a"))
 		Expect(resolved.KubernautVersion).To(Equal("1.6.0-rc27"))
 		Expect(resolved.OperatorVersion).To(Equal("1.6.0-rc27"))
 		Expect(resolved.OperatorImage).To(Equal("quay.io/kubernaut-ai/kubernaut-operator-image@sha256:bb98764927daef2e8e5feb871187799840174ca1ec35cc991247e94f34931c3a"))
