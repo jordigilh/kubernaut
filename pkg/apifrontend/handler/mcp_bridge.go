@@ -31,6 +31,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 )
 
@@ -549,7 +550,7 @@ func denyRBAC(ctx context.Context, cfg *MCPBridgeConfig, toolName string, start 
 	recordMetrics(cfg, toolName, "denied", start)
 	// BR-AUDIT-005 / AU-3, SI-10 (#2500): preserve protocol provenance for
 	// every MCP denial path without weakening the fail-closed guard.
-	emitAudit(ctx, cfg, toolName, audit.EventAuthAccessDenied, map[string]string{"endpoint": "mcp"})
+	emitAudit(ctx, cfg, toolName, audit.EventAuthAccessDenied, map[string]string{"endpoint": string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointMcp)})
 	cfg.Logger.Info("tool call denied by RBAC", "tool", toolName, "user", usernameFromCtx(ctx))
 	return toolErrorResult(err.Error())
 }
@@ -630,7 +631,7 @@ func handleApprovalDecisionDenied[In any](ctx context.Context, cfg *MCPBridgeCon
 		errorCode = "stale_review"
 	}
 	detail := map[string]string{
-		"tool_outcome":          "denied",
+		"tool_outcome":          string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeDenied),
 		"execution_duration_ms": fmt.Sprintf("%d", time.Since(start).Milliseconds()),
 		"error_code":            errorCode,
 	}
@@ -679,7 +680,7 @@ func handleToolSuccess[In any](ctx context.Context, cfg *MCPBridgeConfig, toolNa
 	durationMs := fmt.Sprintf("%d", time.Since(start).Milliseconds())
 	recordMetrics(cfg, toolName, "success", start)
 	auditDetail := map[string]string{
-		"tool_outcome":          "success",
+		"tool_outcome":          string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeSuccess),
 		"execution_duration_ms": durationMs,
 	}
 	enrichAuditFromArgs(auditDetail, input)
