@@ -48,6 +48,7 @@ Wiring: the backstop runs inside `buildXxxPayload`, the production persist path 
 
 ## 4. Out of scope (receipted)
 
+- **Fallback observability (deferred to #2946)**: `detailEnum`'s default path is silent — a producer bug persists as a semantically different value with no trace (OCR confirming-pass finding on `2bf19f127`, medium). The fix needs a metric/log seam through the builder table (new machinery, owner design decision) and must cover the whole containment family (`detailEnum`, the `degraded` switch, `ambiguityValueReason`, `consoleResultState`), not one helper. Deferred per the in-loop scope rule.
 - The three typed-domain keys keep their producer types; swapping them for ogen constants would duplicate a single source of truth the CRD/auth packages already own.
 - Schema enum narrowing (e.g. dead `Decision` values `reject`/`investigate_more`/`cancel` have no producer) — removing enum values is a breaking wire change; DD-AF-025 is additive-only. A future feature recording real user decisions at `ka_tools.go:374` owns revisiting the wildcard question for that field.
 - Emitter sites for the three typed keys (`auth/middleware.go`, `session/service.go`, `statemachine.go`) — already compile-safe.
