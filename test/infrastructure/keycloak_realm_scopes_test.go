@@ -38,12 +38,14 @@ import (
 // active session; no token lifetime is extended and no strictness is
 // weakened.
 
+type realmClientEntry struct {
+	ClientID             string   `json:"clientId"`
+	DefaultClientScopes  []string `json:"defaultClientScopes"`
+	OptionalClientScopes []string `json:"optionalClientScopes"`
+}
+
 type realmClientScopesFixture struct {
-	Clients []struct {
-		ClientID             string   `json:"clientId"`
-		DefaultClientScopes  []string `json:"defaultClientScopes"`
-		OptionalClientScopes []string `json:"optionalClientScopes"`
-	} `json:"clients"`
+	Clients      []realmClientEntry `json:"clients"`
 	ClientScopes []struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
@@ -112,11 +114,7 @@ var _ = Describe("Keycloak console client offline_access (UT-INFRA-2941-002)", f
 	It("grants offline_access to the kubernaut-console client", func() {
 		realm := loadRealmClientScopesFixture()
 
-		var console *struct {
-			ClientID             string   `json:"clientId"`
-			DefaultClientScopes  []string `json:"defaultClientScopes"`
-			OptionalClientScopes []string `json:"optionalClientScopes"`
-		}
+		var console *realmClientEntry
 		for i := range realm.Clients {
 			if realm.Clients[i].ClientID == "kubernaut-console" {
 				console = &realm.Clients[i]
