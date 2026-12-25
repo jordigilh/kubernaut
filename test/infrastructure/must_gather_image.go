@@ -105,16 +105,11 @@ type MustGatherDataStorageOptions struct {
 // teardown, or a wrapper that survives that process being killed on
 // timeout) -- the failure mode that motivated replacing MustGatherPodLogs.
 // bestEffortLogTee forwards every write to the caller's writer while also
-// appending to the must-gather run log (#2936 review, discussion
-// r5051686730). The run log is best-effort diagnostics: a write failure
-// (disk quota, size limit) must NEVER fail an otherwise-successful
-// collection. The first log-write failure is reported once on the caller's
-// writer, further log writes are disabled, and the caller's writer keeps
-// receiving every byte — its return values (including errors) are passed
-// through unchanged so exec.Cmd's error propagation semantics are
-// preserved. Safe for exec.Cmd's Stdout==Stderr single-goroutine Write
-// contract (os/exec serializes Writes when both fields hold the same
-// writer value).
+// appending to the run log (#2936 review). The log is best-effort: a write
+// failure (quota, size limit) is reported once on the caller's writer and
+// disables further log writes — it must never fail the collection. The
+// caller's writer keeps exec.Cmd's error-propagation semantics unchanged.
+// Safe under os/exec's Stdout==Stderr single-writer serialization.
 type bestEffortLogTee struct {
 	dst    io.Writer
 	log    io.Writer
@@ -148,20 +143,16 @@ func RunMustGatherImage(ctx context.Context, opts RunMustGatherImageOptions, wri
 
 	args := buildMustGatherPodmanArgs(opts, kubeconfigPath)
 
-	// #2935: the container's own output is the only record of WHY the
-	// fail-closed post-sanitize gates (e.g. the #2839/#2891 betterleaks
-	// gate) refused to ship. In the E2E suites' multi-proc mode the
-	// caller's writer (GinkgoWriter) is not flushed to the job log for a
-	// failing spec, and the container is --rm'd, so that record was lost
-	// on every failure. Persist it BESIDE the collection directory — the
-	// tar step archives only the COLLECTION_NAME subdirectory, so the run
-	// log never enters the shipped bundle and is not subject to the AU-9
-	// gate — where the CI must-gather artifact upload already picks it up.
+	// #2935: the container's output is the only record of why a fail-closed
+	// post-sanitize gate (e.g. #2839/#2891 betterleaks) refused to ship —
+	// the E2E suites' GinkgoWriter never reaches the job log in multi-proc
+	// mode, and the container is --rm'd. Persist it beside the collection
+	// directory (gather.sh archives only the COLLECTION_NAME subdirectory,
+	// so it never enters the bundle or faces the AU-9 gate), where the
+	// existing artifact upload picks it up.
 	runLogPath := filepath.Join(opts.OutputDir, "must-gather-run.log")
 	runLog, logErr := os.OpenFile(runLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if logErr != nil {
-		// Best-effort diagnostics: the collection itself must not fail
-		// because the log could not be created — surface it, never swallow.
 		_, _ = fmt.Fprintf(writer, "  ⚠️ could not create must-gather run log %s: %v (continuing without it)\n", runLogPath, logErr)
 	}
 	defer func() {
@@ -181,9 +172,6 @@ func RunMustGatherImage(ctx context.Context, opts RunMustGatherImageOptions, wri
 	if err := cmd.Run(); err != nil {
 		if runLog != nil {
 			if tee.broken {
-				// The log write failed mid-run: the log may be a truncated
-				// prefix — say so rather than promising the full output
-				// (#2936 review round-2).
 				return fmt.Errorf("must-gather container run failed: %w (partial container output: %s — a log write failed mid-run)", err, runLogPath)
 			}
 			return fmt.Errorf("must-gather container run failed: %w (full container output: %s)", err, runLogPath)

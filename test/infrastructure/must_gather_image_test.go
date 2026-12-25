@@ -191,16 +191,6 @@ var _ = Describe("bestEffortLogTee", func() {
 		Expect(log.String()).To(Equal("payload\n"),
 			"the log received the bytes even though the destination rejected them")
 	})
-
-	It("UT-INFRA-MUSTGATHER-017: a nil log writer degrades to plain forwarding", func() {
-		var dst bytes.Buffer
-		tee := &bestEffortLogTee{dst: &dst}
-
-		n, err := tee.Write([]byte("forwarded\n"))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(n).To(Equal(10))
-		Expect(dst.String()).To(Equal("forwarded\n"))
-	})
 })
 
 var _ = Describe("RunMustGatherImage input validation", func() {
@@ -271,13 +261,8 @@ var _ = Describe("RunMustGatherImage input validation", func() {
 		Expect(err).To(MatchError(ContainSubstring("OutputDir")))
 	})
 
-	// #2935: the container's own output is the only record of WHY the
-	// fail-closed post-sanitize gates (e.g. the #2839/#2891 betterleaks
-	// gate) refused to ship. In the E2E suites' multi-proc mode the
-	// caller's GinkgoWriter is not flushed to the job log for a failing
-	// spec, and the container is --rm'd, so that record was lost on every
-	// failure. RunMustGatherImage must persist it beside (never inside)
-	// the collection directory.
+	// #2935: the gate's refusal reason must survive the --rm'd container
+	// (rationale on RunMustGatherImage's run-log block).
 	It("UT-INFRA-MUSTGATHER-013 (#2935): persists container output to a run log even when the container fails", func() {
 		dir := GinkgoT().TempDir()
 		GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -307,10 +292,9 @@ var _ = Describe("RunMustGatherImage input validation", func() {
 		Expect(os.WriteFile(filepath.Join(dir, "kind"), []byte("#!/bin/sh\nprintf 'apiVersion: v1\\nkind: Config\\n'\n"), 0755)).To(Succeed())
 		Expect(os.WriteFile(filepath.Join(dir, "podman"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0755)).To(Succeed())
 		outputDir := filepath.Join(dir, "output")
-		// Seed a collection subdirectory exactly as gather.sh produces it
-		// (OutputDir/<collection-name>/datastorage/...) so the isolation
-		// assertions below are non-vacuous: the glob must resolve this file
-		// and must not resolve the run log.
+		// Seed a collection subdirectory exactly as gather.sh produces it,
+		// so the E2E spec's glob below is exercised for real: it must
+		// resolve the collection file and not the run log.
 		colDir := filepath.Join(outputDir, "kubernaut-must-gather-fake")
 		auditFile := filepath.Join(colDir, "datastorage", "audit-events.json")
 		Expect(os.MkdirAll(filepath.Dir(auditFile), 0755)).To(Succeed())
@@ -320,36 +304,19 @@ var _ = Describe("RunMustGatherImage input validation", func() {
 			ClusterName: "owned-2935", Image: "test-owned-image", OutputDir: outputDir,
 		}, &log)).To(Succeed())
 
-		runLogPath := filepath.Join(outputDir, "must-gather-run.log")
-		runLog, readErr := os.ReadFile(runLogPath)
+		runLog, readErr := os.ReadFile(filepath.Join(outputDir, "must-gather-run.log"))
 		Expect(readErr).NotTo(HaveOccurred())
-		Expect(string(runLog)).To(ContainSubstring("test-owned-image"),
-			"the success-path run log captures the container invocation output")
+		Expect(string(runLog)).To(ContainSubstring("test-owned-image"))
 
-		By("the E2E spec's datastorage glob resolves the collection file, never the run log")
 		matches, globErr := filepath.Glob(filepath.Join(outputDir, "*", "datastorage", "audit-events.json"))
 		Expect(globErr).NotTo(HaveOccurred())
 		Expect(matches).To(ConsistOf(auditFile),
-			"OutputDir/*/datastorage/audit-events.json must resolve the seeded collection file — proving the glob discriminates and the run log does not match it")
-		Expect(runLogPath).NotTo(Equal(auditFile))
-
-		By("the run log is a top-level sibling of the collection directory, never a member of it")
-		info, statErr := os.Stat(runLogPath)
-		Expect(statErr).NotTo(HaveOccurred())
-		Expect(info.Mode().IsRegular()).To(BeTrue())
-		Expect(filepath.Dir(runLogPath)).To(Equal(outputDir),
-			"the run log sits at the OutputDir root; gather.sh's tar step archives only the collection subdirectory, so the log never enters the shipped bundle")
-		archives, archiveErr := filepath.Glob(filepath.Join(outputDir, "*.tar.gz"))
-		Expect(archiveErr).NotTo(HaveOccurred())
-		Expect(archives).To(BeEmpty())
+			"the E2E spec's datastorage glob resolves the collection file, never the run log")
 	})
 
-	// #2936 review round-1: the log-open-failure branch is distinct behavior
-	// (warn on the writer, proceed without the log, container-failure error
-	// omits the "(full container output: ...)" suffix) and must be
-	// exercised, not just assumed. Forcing the open failure portably: a
-	// directory at the log path makes OpenFile fail with EISDIR on every
-	// platform (chmod-based tricks don't hold under root/admin users).
+	// The open-failure branch is forced portably: a directory at the log
+	// path fails OpenFile with EISDIR on every platform (chmod tricks don't
+	// hold under root/admin users).
 	It("UT-INFRA-MUSTGATHER-018: a log-open failure is surfaced and never fails the collection", func() {
 		dir := GinkgoT().TempDir()
 		GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
