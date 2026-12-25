@@ -10,10 +10,11 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// UT-AF-2930-001..010 [BR-AUDIT-005, AU-3, AU-12, SI-10]: an out-of-contract
+// UT-AF-2930-001..008/010 [BR-AUDIT-005, AU-3, AU-12, SI-10]: an out-of-contract
 // producer value for a required enum field defaults per DD-AF-012 instead of
 // dropping the AU-12 event at persist-path validation; a valid value passes
-// through unchanged.
+// through unchanged. UT-AF-2930-009 pins the #2500 endpoint exemption
+// (stays fail-closed).
 var _ = Describe("UT-AF-2930 enum containment", func() {
 
 	// serializedField returns event_data[key] from the stored event's wire
