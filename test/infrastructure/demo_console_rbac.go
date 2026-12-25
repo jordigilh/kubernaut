@@ -18,7 +18,6 @@ package infrastructure
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -194,13 +193,15 @@ func waitForDemoConsoleAccessRBAC(ctx context.Context, kubeconfigPath, group str
 				demoConsoleReaderSARUser, group, result.Status.Reason)
 		}
 		if sleepErr := sleepOrDone(pollCtx); sleepErr != nil {
-			// Distinguish the two terminal causes: the poll deadline
-			// expiring (RBAC never converged) vs the caller's context
-			// being cancelled (parent gave up or suite teardown).
-			if errors.Is(sleepErr, context.DeadlineExceeded) {
-				return fmt.Errorf("demo console access RBAC SAR did not allow console access within 60s: %w", err)
+			// Distinguish the terminal causes. Check the CALLER's context
+			// first: a pollCtx deadline fires either from this function's
+			// own 60s budget or from the caller's earlier deadline, so
+			// only a clean caller (ctx.Err() == nil) means the 60s poll
+			// budget itself expired (RBAC never converged).
+			if ctx.Err() != nil {
+				return fmt.Errorf("demo console access RBAC SAR wait ended by caller context: %w (last probe error: %w)", ctx.Err(), err)
 			}
-			return fmt.Errorf("demo console access RBAC SAR wait aborted: %w", sleepErr)
+			return fmt.Errorf("demo console access RBAC SAR did not allow console access within 60s: %w", err)
 		}
 	}
 }
