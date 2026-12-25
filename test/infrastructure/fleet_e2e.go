@@ -609,6 +609,20 @@ func SetupFleetE2EInfrastructure(ctx context.Context, clusterName, kubeconfigPat
 	}
 	addFleetWorkloadNamespaces(afRemediateNS)
 
+	// Issue #2934: the console-remediation-reader persona's console-access
+	// login gate must be bound HERE, after the operator application's
+	// reconciliation rendered the kubernaut-console-access ClusterRole from
+	// the CR. The fleet infra callback above (provisionFleetCoreInfra /
+	// bindConsoleReadQualificationRBAC) runs BEFORE the operator exists --
+	// binding an operator-rendered role there fails the SAR wait on every
+	// fresh hub (PR #2940 review finding). The binding grants ONLY the
+	// login gate (not the full three-role demo set) so the persona stays
+	// least-privileged (AC-6); the harness-owned remediation-case reader
+	// capabilities were already bound in the infra phase.
+	if err := BindDemoConsoleAccessRBAC(ctx, kubeconfigPath, kubernautSystem, "console-remediation-reader", writer); err != nil {
+		return builtImages, seededUUIDs, afRemediateNS, remoteKubeconfigPath, fmt.Errorf("console access (reader persona) RBAC binding failed: %w", err)
+	}
+
 	// DD-FLEET-008 (BR-FLEET-004, Issue #2326): seed one dedicated,
 	// fully-isolated workflow fixture that declares
 	// execution.clusterId: prod-east, fold its real catalog UUID into Mock
@@ -1256,10 +1270,15 @@ func bindConsoleReadQualificationRBAC(ctx context.Context, kubeconfigPath string
 		return fmt.Errorf("console remediation case reader RBAC binding failed: %w", err)
 	}
 	// #2757 positive journey: the console-remediation-reader persona
-	// (keycloak-realm-demo.json's reader-user) holds ONLY the
+	// (keycloak-realm-demo.json's reader-user) holds only the
+	// console-access login gate (#2934, bound post-reconciliation in
+	// SetupFleetE2EInfrastructure -- see its comment) plus the
 	// remediation-case reader grant — no agent tools, no other console
 	// read — so the E2E positive journey proves least-privilege console
 	// access rather than riding the sre persona's broader grants.
+	// The reader capabilities are harness-owned (this function renders
+	// their ClusterRole itself), so they bind safely here in the
+	// pre-operator infra phase.
 	if err := BindConsoleRemediationCaseReaderRBAC(ctx, kubeconfigPath, "console-remediation-reader", writer); err != nil {
 		return fmt.Errorf("console remediation case reader (least-privilege persona) RBAC binding failed: %w", err)
 	}

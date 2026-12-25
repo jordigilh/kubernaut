@@ -314,6 +314,18 @@ func finalizeDemoOperatorApplication(ctx context.Context, config OperatorDeploym
 	if err := BindDemoConsoleRBAC(ctx, config.KubeconfigPath, config.Namespace, "sre", writer); err != nil {
 		return fmt.Errorf("failed to bind demo console RBAC: %w", err)
 	}
+	// Issue #2934: the console-remediation-reader deny persona
+	// (reader-user) must pass the console-access login gate and hold the
+	// remediation-case read capabilities in the local demo lane too, not
+	// only in the fleet E2E lane. Console access is bound alone (not the
+	// full three-role demo set) so the persona stays least-privileged
+	// (AC-6): every other capability remains deny-by-default.
+	if err := BindDemoConsoleAccessRBAC(ctx, config.KubeconfigPath, config.Namespace, "console-remediation-reader", writer); err != nil {
+		return fmt.Errorf("failed to bind demo console access RBAC for the reader persona: %w", err)
+	}
+	if err := BindConsoleRemediationCaseReaderRBAC(ctx, config.KubeconfigPath, "console-remediation-reader", writer); err != nil {
+		return fmt.Errorf("failed to bind Console remediation case reader RBAC (local demo lane): %w", err)
+	}
 	return nil
 }
 

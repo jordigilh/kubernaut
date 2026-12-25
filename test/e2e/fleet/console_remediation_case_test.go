@@ -137,8 +137,9 @@ var _ = Describe("E2E-AF-2757 [AC-6, AU-2, AU-3, SI-10, CC6.1, CC7.2]: Console r
 	It("E2E-AF-2757-JOURNEY-001: serves the recorded RR journey — list, exact case and workspace verification", func() {
 		// The positive journey authenticates as the least-privilege
 		// console-reader-only persona (reader-user /
-		// console-remediation-reader group, holding ONLY the
-		// remediation-case reader grant), not the sre persona whose
+		// console-remediation-reader group, holding only the
+		// console-access login gate (#2934) plus the remediation-case
+		// reader grant), not the sre persona whose
 		// broader grants would mask a capability regression (#2763
 		// review finding 7).
 		token := getAFConsoleReaderToken()
@@ -277,8 +278,9 @@ var afApproverToken string
 
 // getAFConsoleReaderToken fetches (and caches) a Keycloak password-grant
 // token for the demo realm's reader-user (console-remediation-reader
-// group): the least-privilege persona holding ONLY the remediation-case
-// reader grant (#2763 review finding 7).
+// group): the least-privilege persona holding only the console-access
+// login gate (#2934) plus the remediation-case reader grant (#2763
+// review finding 7).
 func getAFConsoleReaderToken() string {
 	if afConsoleReaderToken != "" {
 		return afConsoleReaderToken

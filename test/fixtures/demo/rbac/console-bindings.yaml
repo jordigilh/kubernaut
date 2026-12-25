@@ -24,6 +24,13 @@
 # operator reconciliation (infrastructure.BindDemoConsoleRBAC); this file is
 # the human SOP artifact and is parity-tested against the harness output
 # (test/infrastructure/demo_console_rbac_test.go, UT-INFRA-2703-005).
+#
+# The harness additionally binds the console-access login gate for the
+# qualification-only console-remediation-reader persona
+# (infrastructure.BindDemoConsoleAccessRBAC, Issue #2934, label
+# kubernaut.ai/demo-rbac: "2934"). That binding is E2E-harness wiring for
+# the deny-persona journeys, not part of the human SOP, so it has no
+# counterpart here.
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
