@@ -35,6 +35,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/remediationcase"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
 
 // Console investigation cancellation route (#2370, BR-API-022).
@@ -210,7 +211,7 @@ func (h *ConsoleInvestigationCancelHandler) ServeHTTP(w http.ResponseWriter, r *
 	if status == "" {
 		status = "cancelled"
 	}
-	h.emitAudit(r.Context(), user, rrID, result.SessionID, status, "success")
+	h.emitAudit(r.Context(), user, rrID, result.SessionID, status, string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeSuccess))
 
 	// #2370 CodeRabbit F4: record the InvestigationSession as Cancelled
 	// after a successful authorized cancel — the route bypasses the MCP
@@ -273,7 +274,7 @@ func (h *ConsoleInvestigationCancelHandler) serveInvokeError(w http.ResponseWrit
 			// server-side only, never echoed to the caller.
 			h.logger.Info("investigation cancellation rejected: caller is not the active driver",
 				"rr_id", rrID, "username", user.Username)
-			h.emitAudit(r.Context(), user, rrID, "", "rejected", "failure")
+			h.emitAudit(r.Context(), user, rrID, "", "rejected", string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure))
 			h.writeProblem(w, r, http.StatusForbidden, "Forbidden", "investigation is driven by another user")
 			return
 		case "forbidden":
@@ -281,7 +282,7 @@ func (h *ConsoleInvestigationCancelHandler) serveInvokeError(w http.ResponseWrit
 			// the generic 503 (#2370 review finding 7).
 			h.logger.Info("investigation cancellation rejected: KA-side RBAC denial",
 				"rr_id", rrID, "username", user.Username)
-			h.emitAudit(r.Context(), user, rrID, "", "rejected", "failure")
+			h.emitAudit(r.Context(), user, rrID, "", "rejected", string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure))
 			h.writeProblem(w, r, http.StatusForbidden, "Forbidden", "not authorized to cancel investigations")
 			return
 		case "not_found":
@@ -291,13 +292,13 @@ func (h *ConsoleInvestigationCancelHandler) serveInvokeError(w http.ResponseWrit
 			// CodeRabbit AVNb9). The investigation ended without this
 			// request's cancellation (expiry, another driver) and keeps
 			// its own terminal record.
-			h.emitAudit(r.Context(), user, rrID, "", "already_cancelled", "success")
+			h.emitAudit(r.Context(), user, rrID, "", "already_cancelled", string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeSuccess))
 			h.writeCancelled(w, r, user, rrID, "", true)
 			return
 		}
 	}
 	h.logger.Error(err, "investigation cancellation KA invocation failed (fail closed)", "rr_id", rrID)
-	h.emitAudit(r.Context(), user, rrID, "", "unavailable", "failure")
+	h.emitAudit(r.Context(), user, rrID, "", "unavailable", string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure))
 	h.writeProblem(w, r, http.StatusServiceUnavailable, "Unavailable", "investigation cancellation unavailable")
 }
 
@@ -334,9 +335,9 @@ func (h *ConsoleInvestigationCancelHandler) emitAudit(ctx context.Context, user 
 		"session_id":        sessionID,
 		"status":            status,
 		"ka_correlation_id": sessionID,
-		"delegation_type":   "interactive",
+		"delegation_type":   string(ogenclient.ApifrontendKADelegatedPayloadDelegationTypeInteractive),
 		"tool_outcome":      outcome,
-		"result_type":       "cancelled",
+		"result_type":       string(ogenclient.ApifrontendKAResultReceivedPayloadResultTypeCancelled),
 		"delivery":          "console_browser_safe",
 	}
 	h.auditor.Emit(ctx, &audit.Event{
@@ -364,7 +365,7 @@ func (h *ConsoleInvestigationCancelHandler) emitAuthDenied(ctx context.Context, 
 		Type:   audit.EventAuthAccessDenied,
 		UserID: user.Username,
 		Detail: map[string]string{
-			"endpoint": "console-investigation-cancel",
+			"endpoint": string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointConsoleInvestigationCancel),
 			"reason":   reason,
 		},
 	})

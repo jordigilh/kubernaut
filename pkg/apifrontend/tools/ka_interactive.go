@@ -16,6 +16,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/validate"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
 
 // InteractiveActionArgs defines the shared input for interactive investigation actions.
@@ -87,8 +88,8 @@ func invokeInteractiveAction(ctx context.Context, mcpClient ka.MCPClient, action
 // actionResultTypes maps interactive actions to their OpenAPI result_type enum
 // value for EventKAResultReceived (enum: rca_complete, rca_failed, timeout, cancelled).
 var actionResultTypes = map[string]string{
-	"complete": "rca_complete",
-	"cancel":   "cancelled",
+	"complete": string(ogenclient.ApifrontendKAResultReceivedPayloadResultTypeRcaComplete),
+	"cancel":   string(ogenclient.ApifrontendKAResultReceivedPayloadResultTypeCancelled),
 }
 
 // actionToolNames maps interactive actions to their canonical tool name for
@@ -109,8 +110,8 @@ func interactiveAuditDetail(action, rrID string, result *ka.InvokeActionResult, 
 		"session_id":        result.SessionID,
 		"status":            result.Status,
 		"ka_correlation_id": result.SessionID,
-		"delegation_type":   "interactive",
-		"tool_outcome":      "success",
+		"delegation_type":   string(ogenclient.ApifrontendKADelegatedPayloadDelegationTypeInteractive),
+		"tool_outcome":      string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeSuccess),
 	}
 	if rt, ok := actionResultTypes[action]; ok && auditType == audit.EventKAResultReceived {
 		d["result_type"] = rt

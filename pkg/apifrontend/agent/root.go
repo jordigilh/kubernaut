@@ -39,11 +39,12 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
 
 // resultLabelSuccess is the tool-call/audit result label used when a tool
 // invocation completes without error.
-const resultLabelSuccess = "success"
+const resultLabelSuccess = string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeSuccess)
 
 // NewRootAgent creates the ADK root agent with all registered tools.
 // Returns the agent, the full tool list (for RBAC filtering), and any error.
@@ -289,7 +290,7 @@ func denyRBACGuard(ctx agent.Context, auditor audit.Emitter, toolName, userID, r
 	}
 	detail := map[string]string{
 		"tool_name": toolName,
-		"endpoint":  "a2a",
+		"endpoint":  string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointA2a),
 	}
 	if reason != "" {
 		detail["reason"] = reason
@@ -429,7 +430,7 @@ func newRateLimitGuard(limiter *ratelimit.UserLimiter, auditor audit.Emitter) ll
 				UserID: identity.Username,
 				Detail: map[string]string{
 					"tool_name": t.Name(),
-					"endpoint":  "a2a",
+					"endpoint":  string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointA2a),
 					"tier":      "a2a_tool",
 				},
 			})
@@ -703,7 +704,7 @@ func BuildToolAuditDetailForTest(ctx agent.Context, t tool.Tool, input map[strin
 func buildToolAuditDetail(ctx agent.Context, t tool.Tool, input map[string]any, toolErr error) map[string]string {
 	result := resultLabelSuccess
 	if toolErr != nil {
-		result = "failure"
+		result = string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure)
 		logr.FromContextOrDiscard(ctx).Error(toolErr, "tool call failed", "tool", t.Name())
 	}
 
