@@ -373,6 +373,22 @@ var _ = Describe("Demo console reader-persona RBAC wiring (UT-INFRA-2934-002)", 
 			"fleet_e2e.go must call BindDemoConsoleAccessRBAC; the reader capabilities alone cannot pass the login gate (#2934)")
 	})
 
+	It("binds the console-access login gate AFTER operator reconciliation, never in the pre-operator infra phase (PR #2940 review finding)", func() {
+		data := readFile(filepath.Join("test", "infrastructure", "fleet_e2e.go"))
+		By("The binding call must come after the operator application setup, whose reconciliation renders kubernaut-console-access")
+		setupIdx := strings.Index(data, "SetupFullPipelineInfrastructure(ctx")
+		Expect(setupIdx).To(BeNumerically(">=", 0), "fleet_e2e.go must reference the operator application setup")
+		callIdx := strings.LastIndex(data, "BindDemoConsoleAccessRBAC(ctx")
+		Expect(callIdx).To(BeNumerically(">", setupIdx),
+			"the fleet-lane console-access binding must run after SetupFullPipelineInfrastructure; on a fresh hub the pre-operator infra phase cannot pass its SAR wait (kubernaut-console-access is rendered by the operator from the CR)")
+
+		By("The pre-operator infra-phase binder must NOT carry the console-access binding")
+		bindFn := regexp.MustCompile(`(?s)func bindConsoleReadQualificationRBAC\(.*?\n}`).FindString(data)
+		Expect(bindFn).NotTo(BeEmpty(), "bindConsoleReadQualificationRBAC must exist")
+		Expect(bindFn).NotTo(ContainSubstring("BindDemoConsoleAccessRBAC"),
+			"bindConsoleReadQualificationRBAC runs before the operator exists; an operator-rendered-role binding there fails on every fresh cluster")
+	})
+
 	It("the manual make target binds both halves of the reader grant surface", func() {
 		data := readFile(filepath.Join("hack", "bind-fleet-af-rbac", "main.go"))
 		Expect(consoleAccessWiringCallPattern.FindString(data)).NotTo(BeEmpty(),
