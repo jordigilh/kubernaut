@@ -18,8 +18,11 @@ package infrastructure
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2" //nolint:revive,staticcheck
 	. "github.com/onsi/gomega"    //nolint:revive,staticcheck
@@ -52,11 +55,15 @@ type realmClientScopesFixture struct {
 	} `json:"clientScopes"`
 }
 
-func loadRealmClientScopesFixture() realmClientScopesFixture {
+func loadRealmClientScopesJSON() []byte {
 	data, err := os.ReadFile(filepath.Join(getProjectRoot(), "test", "infrastructure", "keycloak-realm-demo.json")) //nolint:gosec // G304: known project path
 	Expect(err).NotTo(HaveOccurred())
+	return data
+}
+
+func loadRealmClientScopesFixture() realmClientScopesFixture {
 	var realm realmClientScopesFixture
-	Expect(json.Unmarshal(data, &realm)).To(Succeed())
+	Expect(json.Unmarshal(loadRealmClientScopesJSON(), &realm)).To(Succeed())
 	return realm
 }
 
@@ -86,6 +93,44 @@ var _ = Describe("Keycloak realm client scopes (UT-INFRA-2941-001)", func() {
 	})
 })
 
+// validateRealmScopeDescriptions enforces Keycloak's H2 255-char VARCHAR
+// limit on every clientScope description in a realm document. The limit is
+// enforced by Java's String.length(), i.e. UTF-16 code units (BMP characters
+// count 1, astral-plane characters count 2); one oversized description
+// aborts the whole realm import.
+func validateRealmScopeDescriptions(realmJSON []byte) error {
+	var realm struct {
+		ClientScopes []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"clientScopes"`
+	}
+	if err := json.Unmarshal(realmJSON, &realm); err != nil {
+		return fmt.Errorf("parsing realm document: %w", err)
+	}
+	for _, scope := range realm.ClientScopes {
+		if units := utf16Length(scope.Description); units > 255 {
+			return fmt.Errorf("client scope %q description is %d chars, over the 255-char limit",
+				scope.Name, units)
+		}
+	}
+	return nil
+}
+
+// utf16Length returns the length of s in UTF-16 code units, matching Java's
+// String.length() and therefore H2's VARCHAR length semantics.
+func utf16Length(s string) int {
+	units := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			units += 2
+		} else {
+			units++
+		}
+	}
+	return units
+}
+
 // UT-INFRA-2941-003 [BR-PLATFORM-014]: every clientScope description must
 // stay under Keycloak's H2 255-char DESCRIPTION column limit. Keycloak's
 // import batches ALL clientScope upserts together, so one oversized
@@ -95,13 +140,28 @@ var _ = Describe("Keycloak realm client scopes (UT-INFRA-2941-001)", func() {
 // the "groups" scope hit the same limit before, see the realm file comment).
 var _ = Describe("Keycloak realm client scope descriptions (UT-INFRA-2941-003)", func() {
 	It("keeps every clientScope description under the H2 255-char limit", func() {
-		realm := loadRealmClientScopesFixture()
+		Expect(validateRealmScopeDescriptions(loadRealmClientScopesJSON())).To(Succeed())
+	})
 
-		for _, scope := range realm.ClientScopes {
-			Expect(len(scope.Description)).To(BeNumerically("<=", 255),
-				"clientScope %q description is %d chars; H2's DESCRIPTION column limit is 255 and one oversized description aborts the whole realm import",
-				scope.Name, len(scope.Description))
+	// Boundary probes: H2's VARCHAR limit counts UTF-16 code units (Java
+	// String.length), not UTF-8 bytes, so 255 'é' (510 bytes) passes and
+	// 256 'é' fails reporting 256 chars, not bytes. Astral-plane
+	// characters count 2 units each: 128 emoji = 256 units fails.
+	It("counts UTF-16 code units, not bytes, at the limit boundary", func() {
+		mk := func(description string) []byte {
+			return []byte(`{"clientScopes":[{"name":"probe","description":` + strconv.Quote(description) + `}]}`)
 		}
+
+		Expect(validateRealmScopeDescriptions(mk(strings.Repeat("x", 255)))).To(Succeed())
+		Expect(validateRealmScopeDescriptions(mk(strings.Repeat("é", 255)))).To(Succeed())
+
+		err := validateRealmScopeDescriptions(mk(strings.Repeat("é", 256)))
+		Expect(err).To(MatchError(ContainSubstring(`client scope "probe" description is 256 chars`)))
+
+		Expect(validateRealmScopeDescriptions(mk(strings.Repeat("\U0001F600", 127)))).To(Succeed())
+
+		err = validateRealmScopeDescriptions(mk(strings.Repeat("\U0001F600", 128)))
+		Expect(err).To(MatchError(ContainSubstring(`client scope "probe" description is 256 chars`)))
 	})
 })
 
