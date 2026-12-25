@@ -45,7 +45,8 @@ type realmClientScopesFixture struct {
 		OptionalClientScopes []string `json:"optionalClientScopes"`
 	} `json:"clients"`
 	ClientScopes []struct {
-		Name string `json:"name"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
 	} `json:"clientScopes"`
 }
 
@@ -79,6 +80,25 @@ var _ = Describe("Keycloak realm client scopes (UT-INFRA-2941-001)", func() {
 				Expect(defined).To(HaveKey(scope),
 					"client %q references undefined client scope %q (invalid_scope at login)", client.ClientID, scope)
 			}
+		}
+	})
+})
+
+// UT-INFRA-2941-003 [BR-PLATFORM-014]: every clientScope description must
+// stay under Keycloak's H2 255-char DESCRIPTION column limit. Keycloak's
+// import batches ALL clientScope upserts together, so one oversized
+// description aborts the whole realm import and the Keycloak pod never
+// becomes ready (receipt: PR #2945's first run — all four Keycloak-deploying
+// E2E lanes failed at rollout with the 478-char offline_access description;
+// the "groups" scope hit the same limit before, see the realm file comment).
+var _ = Describe("Keycloak realm client scope descriptions (UT-INFRA-2941-003)", func() {
+	It("keeps every clientScope description under the H2 255-char limit", func() {
+		realm := loadRealmClientScopesFixture()
+
+		for _, scope := range realm.ClientScopes {
+			Expect(len(scope.Description)).To(BeNumerically("<=", 255),
+				"clientScope %q description is %d chars; H2's DESCRIPTION column limit is 255 and one oversized description aborts the whole realm import",
+				scope.Name, len(scope.Description))
 		}
 	})
 })
