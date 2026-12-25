@@ -36,10 +36,13 @@ import (
 // mid-run (nightly 51549313456: 36 cascading failures at ~68 min).
 //
 // Business requirement: BR-PLATFORM-014 (demo infra contract). This is
-// lane/test-infra auth plumbing, not production security: granting
-// offline_access only enables the standard OIDC refresh flow for an
-// active session; no token lifetime is extended and no strictness is
-// weakened.
+// lane/test-infra auth plumbing, not production security. The access-token
+// lifetime is unchanged. Note the offline-token semantics (CodeRabbit
+// #2945): offline tokens are NOT limited to an active SSO session -- they
+// are governed by Keycloak's offline-session rules and can outlive a
+// browser logout. Accepted for this e2e/demo-only realm (console login
+// already requires e2e-only client secrets); no production realm grants
+// this scope.
 
 type realmClientEntry struct {
 	ClientID             string   `json:"clientId"`
@@ -168,8 +171,10 @@ var _ = Describe("Keycloak realm client scope descriptions (UT-INFRA-2941-003)",
 // UT-INFRA-2941-002 [BR-PLATFORM-014]: the kubernaut-console client must
 // grant offline_access (default or optional), pairing with the operator's
 // oauth2-proxy scope request (kubernaut-operator#723), or the proxy can
-// never obtain a refresh token and the console session hard-expires at the
-// 60-minute access-token lifespan.
+// never obtain an offline token and the console session hard-expires at
+// the 60-minute access-token lifespan. The minted offline token is
+// governed by Keycloak's offline-session rules, not the SSO session
+// (CodeRabbit #2945 finding on offline-token semantics).
 var _ = Describe("Keycloak console client offline_access (UT-INFRA-2941-002)", func() {
 	It("grants offline_access to the kubernaut-console client", func() {
 		realm := loadRealmClientScopesFixture()
@@ -185,6 +190,6 @@ var _ = Describe("Keycloak console client offline_access (UT-INFRA-2941-002)", f
 		granted := append([]string{}, console.DefaultClientScopes...)
 		granted = append(granted, console.OptionalClientScopes...)
 		Expect(granted).To(ContainElement("offline_access"),
-			"console client must grant offline_access so oauth2-proxy refresh (operator #723) mints a refresh token")
+			"console client must grant offline_access so oauth2-proxy (operator #723) can obtain an offline token governed by Keycloak's offline-session rules")
 	})
 })

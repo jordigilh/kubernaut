@@ -375,7 +375,7 @@
     },
     {
       "name": "offline_access",
-      "description": "OpenID Connect scope: offline_access. Hand-authored realm imports don't auto-seed Keycloak's standard scopes. Grants refresh-token minting for console oauth2-proxy session refresh (#2941). No mappers; offline token issuance is core Keycloak behavior.",
+      "description": "OpenID Connect scope: offline_access. Hand-authored realm imports don't auto-seed Keycloak's standard scopes. Grants offline-token minting for console oauth2-proxy session refresh (#2941). No mappers; offline token issuance is core Keycloak behavior.",
       "protocol": "openid-connect",
       "attributes": {
         "include.in.token.scope": "false",
