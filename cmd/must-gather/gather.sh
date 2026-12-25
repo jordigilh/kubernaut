@@ -60,10 +60,11 @@ EXTRA_NAMESPACES_CSV=""
 # (including the archive gate's delete). PID is chosen over a UUID because
 # it adds no external tool dependency (uuidgen is not guaranteed in the
 # image) and keeps names lexicographically sortable by timestamp. Same-host
-# concurrent runs have distinct PIDs; the containerized E2E path runs each
-# gather in its own PID namespace AND its own OutputDir
-# (/tmp/kubernaut-must-gather/{service}/{cluster}), so names never collide
-# there either.
+# concurrent runs have distinct PIDs. Containerized runs are NOT separated
+# by the suffix: gather is the container entrypoint (PID 1 in every
+# container), so two same-second containers sharing a bind-mounted dest-dir
+# build the same name -- containerized runs avoid collisions by giving each
+# run its own OutputDir (e.g. /tmp/kubernaut-must-gather/{service}/{cluster}).
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 COLLECTION_NAME="kubernaut-must-gather-${TIMESTAMP}-$$"
 

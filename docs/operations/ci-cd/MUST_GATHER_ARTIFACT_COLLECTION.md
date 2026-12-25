@@ -44,6 +44,11 @@ collection directory and rejected leftovers the producer (`gather.sh`, fail-clos
    instead, so artifact readers see an honest "no validated bundle" rather than a
    silently missing artifact.
 
+Invariant: an existing readable bundle under the run's output roots is the producer's
+success receipt for that run — so nothing else may write `kubernaut-must-gather-*.tar.gz`
+bundles under those roots. The apifrontend audit-proof spec therefore collects to
+`kubernaut-audit-proof/<eventID>` under the temp root, outside the searched prefix.
+
 The shared publisher script is `scripts/ci/publish_must_gather_bundles.sh`
 (`bash scripts/ci/publish_must_gather_bundles.sh LANE DEST_DIR [SEARCH_ROOT...]`); it
 always exits 0 — it runs after the job already failed and must not mask that failure —
@@ -59,8 +64,12 @@ producer, so in practice they can only ever ship the unavailable note; if a lane
 gains a producer, its validated bundles ship automatically.
 
 **Related**: `gather.sh` collection names now carry a PID suffix
-(`kubernaut-must-gather-<YYYYMMDD-HHMMSS>-<PID>`) so two same-second runs into the same
-`--dest-dir` can no longer share (and sweep) a collection directory — issue #2877, half 2.
+(`kubernaut-must-gather-<YYYYMMDD-HHMMSS>-<PID>`) so two same-second **host** runs into
+the same `--dest-dir` can no longer share (and sweep) a collection directory — issue
+#2877, half 2. Containerized runs are not separated by the suffix: gather is the
+container entrypoint (PID 1 in every container), so containerized runs need distinct
+output directories — the E2E lanes give each run its own OutputDir
+(e.g. `/tmp/kubernaut-must-gather/{service}/{cluster}`).
 
 ---
 
@@ -358,7 +367,7 @@ git push origin feature-branch
 - [x] Retention policy set to 14 days
 - [x] `if-no-files-found: warn` prevents hard failures
 - [x] Unique artifact names with `${{ github.run_id }}`
-- [x] Bundle names are unique per run (timestamp + PID suffix)
+- [x] Bundle names are unique per host run (timestamp + PID suffix); containerized runs require distinct output directories (gather is PID 1 in every container)
 - [x] Documentation updated with access instructions
 
 ---
@@ -393,5 +402,5 @@ git push origin feature-branch
 ---
 
 **Status**: ✅ Ready for production use
-**Last Updated**: December 23, 2026 (Issue #2877: gated-bundle publisher contract; collection-name PID suffix)
+**Last Updated**: December 25, 2026 (Issue #2877: gated-bundle publisher contract; collection-name PID suffix; audit-proof output moved outside publisher search roots)
 **Maintainer**: Kubernaut Team

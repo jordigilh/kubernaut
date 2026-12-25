@@ -24,7 +24,7 @@ Kubernaut Must-Gather is an enterprise diagnostic collection tool following the 
 
 ### Output
 
-Compressed tarball: `kubernaut-must-gather-<timestamp>-<pid>.tar.gz` (typically <500MB; the PID suffix keeps concurrent same-second runs from colliding — issue #2877)
+Compressed tarball: `kubernaut-must-gather-<timestamp>-<pid>.tar.gz` (typically <500MB; the PID suffix keeps concurrent same-second **host** runs from colliding — issue #2877. Containerized runs all execute gather as PID 1, so they need distinct output directories instead)
 
 ---
 

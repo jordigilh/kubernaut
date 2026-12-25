@@ -141,7 +141,14 @@ var _ = Describe("DS Audit Sink (G8)", Label("e2e", "phase4", "g8"), func() {
 		ownedClusters := apifrontendE2EClusterNames(afE2ELaneFromEnv(), fleetAFSetupAttempted)
 		Expect(ownedClusters).ToNot(BeEmpty())
 		opts := kinfra.RunMustGatherImageOptions{ClusterName: ownedClusters[0], Image: image,
-			OutputDir: filepath.Join(os.TempDir(), "kubernaut-must-gather", "audit-proof", fresh.EventID.Value.String()), Namespace: e2eNamespace, UsePodman: true}
+			// Outside the /tmp/kubernaut-must-gather* publisher search roots: a bundle
+			// here is this spec's own receipt, not the failed run's producer receipt.
+			OutputDir: filepath.Join(os.TempDir(), "kubernaut-audit-proof", fresh.EventID.Value.String()), Namespace: e2eNamespace, UsePodman: true}
+		// Pinned so a path edit cannot silently re-enter the publisher's
+		// /tmp/kubernaut-must-gather* search roots (issue #2877 review) —
+		// both the os.TempDir-relative and the literal /tmp forms.
+		Expect(strings.HasPrefix(opts.OutputDir, filepath.Join(os.TempDir(), "kubernaut-must-gather"))).To(BeFalse())
+		Expect(strings.HasPrefix(opts.OutputDir, "/tmp/kubernaut-must-gather")).To(BeFalse())
 		// DS serves the inter-service leaf, not AF's separately generated leaf.
 		cleanup, err := kinfra.PrepareMustGatherDataStorage(collectorCtx, &opts, clusterKubeconfig, kinfra.InterServiceCAPath(clusterKubeconfig))
 		Expect(err).NotTo(HaveOccurred())

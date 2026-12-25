@@ -90,9 +90,28 @@ func runMustGatherPublisher(lane, destDir string, roots ...string) (string, erro
 // --quoting-style=literal deliberately (see gather.sh's archive gate: an
 // inherited quoting style defeats the leftover grep), and every CI lane
 // that runs these specs (must-gather-e2e-test job, ubuntu-26.04 runners)
-// has GNU tar. This is an environment guard, not a deferred test.
+// has GNU tar. This is an environment guard, not a deferred test. The
+// probe lists a valid empty archive: /dev/null itself is not a tar file,
+// so GNU tar rejects it and the guard would skip everywhere.
 func skipUnlessGnuTar() {
-	if err := exec.Command("tar", "--quoting-style=literal", "-tf", "/dev/null").Run(); err != nil {
+	// Mirror the gate's env -u TAR_OPTIONS: a stray TAR_OPTIONS must not
+	// skip the specs on a host where the publisher's probe would succeed.
+	env := []string{}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "TAR_OPTIONS=") {
+			env = append(env, kv)
+		}
+	}
+	tmp := GinkgoT().TempDir()
+	empty := filepath.Join(tmp, "empty.tar")
+	create := exec.Command("tar", "-cf", empty, "-T", "/dev/null") //nolint:gosec // G204: fixed args
+	create.Env = env
+	if err := create.Run(); err != nil {
+		Skip("host tar cannot create an empty archive; the publisher's archive gate requires GNU tar, present on CI runners")
+	}
+	list := exec.Command("tar", "--quoting-style=literal", "-tf", empty) //nolint:gosec // G204: fixture path
+	list.Env = env
+	if err := list.Run(); err != nil {
 		Skip("host tar lacks --quoting-style (BSD tar); the publisher's archive gate requires GNU tar, present on CI runners")
 	}
 }
