@@ -14,6 +14,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
 
 // MCPToolDef defines a tool to be registered with the MCP server.
@@ -205,7 +206,7 @@ func registerStubTools(srv *mcp.Server, cfg MCPConfig, interactiveEnabled bool) 
 				auditor.Emit(ctx, &audit.Event{
 					Type:   audit.EventToolExecuted,
 					UserID: username,
-					Detail: map[string]string{"tool_name": toolName, "tool_outcome": "failure"},
+					Detail: map[string]string{"tool_name": toolName, "tool_outcome": string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure)},
 				})
 			}
 			return &mcp.CallToolResult{

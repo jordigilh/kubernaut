@@ -45,6 +45,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/validate"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 	"github.com/jordigilh/kubernaut/pkg/remediationrequest"
 	"github.com/jordigilh/kubernaut/pkg/shared/backoff"
@@ -1231,7 +1232,7 @@ func finalizeInvestigationStart(ctx context.Context, cfg *InvestigateConfig, rrI
 				"rr_id":             rrID,
 				"session_id":        result.SessionID,
 				"ka_correlation_id": correlationSessionID,
-				"delegation_type":   "interactive",
+				"delegation_type":   string(ogenclient.ApifrontendKADelegatedPayloadDelegationTypeInteractive),
 				"cluster_id":        clusterID,
 			},
 		})

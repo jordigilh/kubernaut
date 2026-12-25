@@ -9,6 +9,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
 
 // consoleAccessHandler serves GET /a2a/access (#1919): a lightweight,
@@ -66,7 +67,7 @@ func (h *consoleAccessHandler) deny(ctx context.Context, w http.ResponseWriter, 
 			Type:   audit.EventAuthAccessDenied,
 			UserID: user.Username,
 			Detail: map[string]string{
-				"endpoint": "console",
+				"endpoint": string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointConsole),
 				"reason":   reason,
 			},
 		})

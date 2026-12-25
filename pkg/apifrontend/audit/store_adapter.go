@@ -114,6 +114,24 @@ func detailInt(d map[string]string, key string) int {
 	return v
 }
 
+// detailEnum returns the Detail value for key as enum type E when it is one
+// of the generated enum's own allowed values, otherwise def (#2930: all
+// consumers are schema-required fields, so a skipped field would drop the
+// AU-12 event at persist-path validation exactly like the bare cast;
+// validate-and-default per the ambiguityReasonValue DD-AF-012 precedent).
+func detailEnum[E interface {
+	AllValues() []E
+	~string
+}](d map[string]string, key string, def E) E {
+	v := E(detailStr(d, key))
+	for _, allowed := range def.AllValues() {
+		if v == allowed {
+			return v
+		}
+	}
+	return def
+}
+
 func detailStrSlice(d map[string]string, key string) []string {
 	v := detailStr(d, key)
 	if v == "" {
@@ -442,7 +460,7 @@ func buildAuthSuccessPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
 	return ogenclient.NewApifrontendAuthSuccessPayloadAuditEventRequestEventData(ogenclient.ApifrontendAuthSuccessPayload{
 		EventType:  ogenclient.ApifrontendAuthSuccessPayloadEventTypeApifrontendAuthSuccess,
-		AuthMethod: ogenclient.ApifrontendAuthSuccessPayloadAuthMethod(detailStr(d, "auth_method")),
+		AuthMethod: detailEnum(d, "auth_method", ogenclient.ApifrontendAuthSuccessPayloadAuthMethodJwt),
 		Issuer:     ogenclient.NewOptString(detailStr(d, "issuer")),
 		Groups:     detailStrSlice(d, "groups"),
 	})
@@ -452,7 +470,7 @@ func buildAuthFailurePayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
 	return ogenclient.NewApifrontendAuthFailurePayloadAuditEventRequestEventData(ogenclient.ApifrontendAuthFailurePayload{
 		EventType:     ogenclient.ApifrontendAuthFailurePayloadEventTypeApifrontendAuthFailure,
-		AuthMethod:    ogenclient.ApifrontendAuthFailurePayloadAuthMethod(detailStr(d, "auth_method")),
+		AuthMethod:    detailEnum(d, "auth_method", ogenclient.ApifrontendAuthFailurePayloadAuthMethodJwt),
 		FailureReason: detailStr(d, "failure_reason"),
 	})
 }
@@ -489,7 +507,7 @@ func buildSessionCreatedPayload(e *Event) ogenclient.AuditEventRequestEventData 
 		EventType:    ogenclient.ApifrontendSessionCreatedPayloadEventTypeApifrontendSessionCreated,
 		SessionID:    detailStr(d, "session_id"),
 		A2aTaskID:    detailStr(d, "a2a_task_id"),
-		JoinMode:     ogenclient.ApifrontendSessionCreatedPayloadJoinMode(detailStr(d, "join_mode")),
+		JoinMode:     detailEnum(d, "join_mode", ogenclient.ApifrontendSessionCreatedPayloadJoinModeStart),
 		UserIdentity: detailStr(d, "user_identity"),
 		RrRef:        ogenclient.NewOptString(detailStr(d, "rr_ref")),
 	})
@@ -555,7 +573,7 @@ func buildSessionCompletedPayload(e *Event) ogenclient.AuditEventRequestEventDat
 	return ogenclient.NewApifrontendSessionCompletedPayloadAuditEventRequestEventData(ogenclient.ApifrontendSessionCompletedPayload{
 		EventType:       ogenclient.ApifrontendSessionCompletedPayloadEventTypeApifrontendSessionCompleted,
 		SessionID:       detailStr(d, "session_id"),
-		TerminalPhase:   ogenclient.ApifrontendSessionCompletedPayloadTerminalPhase(detailStr(d, "terminal_phase")),
+		TerminalPhase:   detailEnum(d, "terminal_phase", ogenclient.ApifrontendSessionCompletedPayloadTerminalPhaseFailed),
 		TotalDurationMs: detailInt(d, "total_duration_ms"),
 	})
 }
@@ -1138,7 +1156,7 @@ func buildTriageCompletedPayload(e *Event) ogenclient.AuditEventRequestEventData
 	return ogenclient.NewApifrontendTriageCompletedPayloadAuditEventRequestEventData(ogenclient.ApifrontendTriageCompletedPayload{
 		EventType:        ogenclient.ApifrontendTriageCompletedPayloadEventTypeApifrontendTriageCompleted,
 		SessionID:        detailStr(d, "session_id"),
-		TriageOutcome:    ogenclient.ApifrontendTriageCompletedPayloadTriageOutcome(detailStr(d, "triage_outcome")),
+		TriageOutcome:    detailEnum(d, "triage_outcome", ogenclient.ApifrontendTriageCompletedPayloadTriageOutcomeError),
 		TriageDurationMs: detailInt(d, "triage_duration_ms"),
 	})
 }
@@ -1180,7 +1198,7 @@ func buildKADelegatedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 		EventType:       ogenclient.ApifrontendKADelegatedPayloadEventTypeApifrontendKaDelegated,
 		SessionID:       detailStr(d, "session_id"),
 		KaCorrelationID: detailStr(d, "ka_correlation_id"),
-		DelegationType:  ogenclient.ApifrontendKADelegatedPayloadDelegationType(detailStr(d, "delegation_type")),
+		DelegationType:  detailEnum(d, "delegation_type", ogenclient.ApifrontendKADelegatedPayloadDelegationTypeInteractive),
 	})
 }
 
@@ -1190,7 +1208,7 @@ func buildKAResultReceivedPayload(e *Event) ogenclient.AuditEventRequestEventDat
 		EventType:       ogenclient.ApifrontendKAResultReceivedPayloadEventTypeApifrontendKaResultReceived,
 		SessionID:       detailStr(d, "session_id"),
 		KaCorrelationID: detailStr(d, "ka_correlation_id"),
-		ResultType:      ogenclient.ApifrontendKAResultReceivedPayloadResultType(detailStr(d, "result_type")),
+		ResultType:      detailEnum(d, "result_type", ogenclient.ApifrontendKAResultReceivedPayloadResultTypeRcaFailed),
 	})
 }
 
@@ -1199,7 +1217,7 @@ func buildUserDecisionPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	return ogenclient.NewApifrontendUserDecisionPayloadAuditEventRequestEventData(ogenclient.ApifrontendUserDecisionPayload{
 		EventType:  ogenclient.ApifrontendUserDecisionPayloadEventTypeApifrontendUserDecision,
 		SessionID:  detailStr(d, "session_id"),
-		Decision:   ogenclient.ApifrontendUserDecisionPayloadDecision(detailStr(d, "decision")),
+		Decision:   detailEnum(d, "decision", ogenclient.ApifrontendUserDecisionPayloadDecisionInvestigateMore),
 		WorkflowID: ogenclient.NewOptString(detailStr(d, "workflow_id")),
 	})
 }
@@ -1210,6 +1228,9 @@ func buildAuthAccessDeniedPayload(e *Event) ogenclient.AuditEventRequestEventDat
 		EventType: ogenclient.ApifrontendAuthAccessDeniedPayloadEventTypeApifrontendAuthAccessDenied,
 		ToolName:  detailStr(d, "tool_name"),
 		UserRole:  detailStr(d, "user_role"),
+		// #2500 contract: unknown/empty endpoint stays invalid — never
+		// defaulted; the denial record must fail loudly, not record a
+		// fabricated protocol (issue #2930 exempts this field).
 		Endpoint:  ogenclient.ApifrontendAuthAccessDeniedPayloadEndpoint(detailStr(d, "endpoint")),
 		// Required by the schema. SAR answers allow/deny, not policy roles;
 		// serialize an empty array rather than inventing roles or sending null.
@@ -1229,7 +1250,7 @@ func buildToolExecutedPayloadChecked(e *Event) (ogenclient.AuditEventRequestEven
 		SessionID:           detailStr(d, "session_id"),
 		ToolName:            detailStr(d, "tool_name"),
 		ExecutionDurationMs: detailInt(d, "execution_duration_ms"),
-		ToolOutcome:         ogenclient.ApifrontendToolExecutedPayloadToolOutcome(detailStr(d, "tool_outcome")),
+		ToolOutcome:         detailEnum(d, "tool_outcome", ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure),
 	}
 	applyToolExecutedOptionalFields(&payload, d)
 	if err := applyToolExecutedApprovalFields(&payload, e); err != nil {

@@ -19,6 +19,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/shared/audit"
 )
 
@@ -251,9 +252,9 @@ func buildAfterExecuteCallback(log logr.Logger, auditor audit.Emitter) adka2a.Af
 				Detail:        detail,
 			})
 
-			triageOutcome := "no_issue_found"
+			triageOutcome := string(ogenclient.ApifrontendTriageCompletedPayloadTriageOutcomeNoIssueFound)
 			if detail["rr_name"] != "" {
-				triageOutcome = "rr_created"
+				triageOutcome = string(ogenclient.ApifrontendTriageCompletedPayloadTriageOutcomeRrCreated)
 			}
 			auditor.Emit(ctx, &audit.Event{
 				Type:          audit.EventTriageCompleted,
