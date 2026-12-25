@@ -32,7 +32,9 @@
 #
 # If no bundle validates, a short text note is written instead, so artifact
 # readers see an honest "no validated bundle" instead of a silently missing
-# artifact.
+# artifact. A bounded producer-status file (strict-format status lines
+# extracted from run logs, never raw log content) is written whenever a
+# run log exists -- see the status section below.
 #
 # Usage: publish_must_gather_bundles.sh LANE DEST_DIR [SEARCH_ROOT...]
 #   LANE        label for artifact naming, e.g. "e2e-gateway" or
@@ -67,14 +69,17 @@ mkdir -p "${DEST_DIR}" || {
 BUNDLE_GLOB='kubernaut-must-gather-*.tar.gz'
 NOTE_FILE="${DEST_DIR}/must-gather-unavailable-${LANE}.txt"
 
-# Collect candidate bundles from the search roots. Roots that do not exist
-# (e.g. an unexpanded glob when nothing was collected) are skipped, and both
-# duplicate roots and duplicate candidate files are deduplicated, so
-# overlapping/nested search globs never ship or count a bundle twice. Find
-# errors are logged (naming the failed root) but do not abort the publisher.
+# Collect candidate bundles AND producer run logs from the search roots.
+# Roots that do not exist (e.g. an unexpanded glob when nothing was
+# collected) are skipped, and both duplicate roots and duplicate candidate
+# files are deduplicated, so overlapping/nested search globs never ship or
+# count a bundle twice. Find errors are logged (naming the failed root) but
+# do not abort the publisher.
 declare -A seen_roots=()
 declare -A seen_bundles=()
 declare -a candidates=()
+declare -A seen_runlogs=()
+declare -a runlogs=()
 
 # scan_root APPENDS root's candidate bundles to the candidates array,
 # deduplicating. $2 is a stderr capture file; empty means pass find's
@@ -110,6 +115,13 @@ for root in "$@"; do
         fi
         rm -f "${find_err}"
     fi
+    # Run logs (beside collections, written by RunMustGatherImage) carry
+    # the producer's terminal status; extracted below, bounded by format.
+    while IFS= read -r -d '' runlog; do
+        [ -n "${seen_runlogs[${runlog}]:-}" ] && continue
+        seen_runlogs["${runlog}"]=1
+        runlogs+=("${runlog}")
+    done < <(find "${root}" -type f -name "must-gather-run.log" -print0 || true)
 done
 
 # Archive-gate re-verification (mirrors gather.sh's final gate): the listing
@@ -165,7 +177,52 @@ for bundle in "${candidates[@]:-}"; do
     fi
 done
 
+# Bounded producer-outcome publication (#2938-on-#2937 finding): a run log
+# is the only record of why the producer failed closed (multi-proc Ginkgo
+# output never reaches the job log), but it is raw container output -- so
+# only strict-format status lines ship: ^MUST-GATHER-STATUS:
+# reason=[a-z-]+$ (fixed strings emitted by gather.sh; any deviating line
+# is dropped). A run log with no status line is recorded as an interrupted
+# run, keeping it distinguishable from "must-gather never ran".
+STATUS_FILE="${DEST_DIR}/must-gather-producer-status-${LANE}.txt"
+STATUS_TEXT=""
+for runlog in "${runlogs[@]:-}"; do
+    [ -n "${runlog}" ] || continue
+    dir=$(dirname "${runlog}")
+    lines=$(LC_ALL=C grep -aE '^MUST-GATHER-STATUS: reason=[a-z-]+$' "${runlog}" 2>/dev/null || true)
+    if [ -n "${lines}" ]; then
+        # One entry per conforming line: gather.sh emits at most one per
+        # exit, and any conforming line ships (format-bounded, not
+        # enum-validated).
+        while IFS= read -r line; do
+            [ -n "${line}" ] || continue
+            printf -v entry '%s: %s\n' "${dir}" "${line}"
+            STATUS_TEXT+="${entry}"
+        done <<< "${lines}"
+    else
+        printf -v entry '%s: no terminal status (run interrupted, killed, or pre-marker image)\n' "${dir}"
+        STATUS_TEXT+="${entry}"
+    fi
+done
+if [ -n "${STATUS_TEXT}" ]; then
+    if printf '%s' "${STATUS_TEXT}" > "${STATUS_FILE}"; then
+        echo "📋 Published bounded producer status: ${STATUS_FILE}"
+    else
+        echo "⚠️  Could not write the producer-status file ${STATUS_FILE}." >&2
+    fi
+fi
+
 if [ "${SHIPPED}" -eq 0 ]; then
+    # Producer-outcome block only when outcomes exist -- an empty block
+    # would read as a truncated embed when must-gather never ran.
+    NOTE_STATUS_BLOCK=""
+    if [ -n "${STATUS_TEXT}" ]; then
+        NOTE_STATUS_BLOCK="
+Producer outcome(s) -- bounded status lines only; raw run logs are never
+uploaded (must-gather-run.log is runner-local and does not survive
+teardown):
+${STATUS_TEXT}"
+    fi
     if cat > "${NOTE_FILE}" <<EOF
 No validated must-gather bundle was available for this run (lane: ${LANE}).
 
@@ -175,9 +232,8 @@ Possible reasons:
   intentionally NOT uploaded (issue #2877, BR-PLATFORM-001.9).
 - The job failed before must-gather ran (e.g. a BeforeSuite failure), or
   must-gather produced no bundle for this lane.
-
+${NOTE_STATUS_BLOCK}
 Raw expanded must-gather trees are never uploaded as CI artifacts.
-Consult the job log for the producer's own diagnostics.
 EOF
     then
         echo "⚠️  No validated must-gather bundle found; wrote ${NOTE_FILE} instead."

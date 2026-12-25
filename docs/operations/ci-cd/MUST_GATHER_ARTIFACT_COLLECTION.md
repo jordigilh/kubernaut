@@ -43,6 +43,14 @@ collection directory and rejected leftovers the producer (`gather.sh`, fail-clos
 4. When no bundle validates, writes a short `must-gather-unavailable-{lane}.txt` note
    instead, so artifact readers see an honest "no validated bundle" rather than a
    silently missing artifact.
+5. Publishes a **bounded producer status** (`must-gather-producer-status-{lane}.txt`)
+   whenever a `must-gather-run.log` exists under the roots: only strict-format
+   `MUST-GATHER-STATUS: reason=<enum>` lines (fixed strings emitted by `gather.sh`
+   at every exit site; kills and unguarded failures emit none) are extracted — raw
+   run-log content is never uploaded. A
+   run log with no status line is recorded as an interrupted run, distinguishable
+   from "must-gather never ran". The status is embedded in the unavailable note too,
+   so a fail-closed refusal reason survives runner teardown (#2938 direction).
 
 Invariant: an existing readable bundle under the run's output roots is the producer's
 success receipt for that run — so nothing else may write `kubernaut-must-gather-*.tar.gz`
@@ -88,7 +96,7 @@ output directories — the E2E lanes give each run its own OutputDir
       . \
       /tmp/kubernaut-must-gather*
 
-- name: Upload must-gather logs as artifacts
+- name: Upload must-gather artifacts
   if: failure() || cancelled()
   uses: actions/upload-artifact@... # v7
   with:
@@ -96,6 +104,7 @@ output directories — the E2E lanes give each run its own OutputDir
     path: |
       must-gather-*.tar.gz
       must-gather-unavailable-*.txt
+      must-gather-producer-status-*.txt
     retention-days: 14
     if-no-files-found: warn
 ```
@@ -138,7 +147,7 @@ DD-TESTING-003).
       . \
       /tmp/kubernaut-must-gather*
 
-- name: Upload must-gather logs as artifacts
+- name: Upload must-gather artifacts
   if: failure() || cancelled()
   uses: actions/upload-artifact@... # v7
   with:
@@ -146,6 +155,7 @@ DD-TESTING-003).
     path: |
       must-gather-*.tar.gz
       must-gather-unavailable-*.txt
+      must-gather-producer-status-*.txt
     retention-days: 14
     if-no-files-found: warn
 
@@ -363,6 +373,7 @@ git push origin feature-branch
 - [x] Raw expanded `/tmp/kubernaut-must-gather*` trees are never tarred or uploaded (Issue #2877)
 - [x] Publisher re-runs the archive-gate check (readable listing, zero `.pre-sanitize`/`.sanitizing` entries) on every bundle
 - [x] Unavailable-note (`must-gather-unavailable-*.txt`) ships when no bundle validates
+- [x] Bounded producer status (`must-gather-producer-status-*.txt`) ships whenever a run log exists; raw run logs never upload
 - [x] Artifacts only uploaded on failure (`if: failure() || cancelled()`)
 - [x] Retention policy set to 14 days
 - [x] `if-no-files-found: warn` prevents hard failures
@@ -402,5 +413,5 @@ git push origin feature-branch
 ---
 
 **Status**: ✅ Ready for production use
-**Last Updated**: December 25, 2026 (Issue #2877: gated-bundle publisher contract; collection-name PID suffix; audit-proof output moved outside publisher search roots)
+**Last Updated**: December 25, 2026 (Issue #2877: gated-bundle publisher contract; collection-name PID suffix; audit-proof output moved outside publisher search roots; bounded producer-status publication)
 **Maintainer**: Kubernaut Team

@@ -28,6 +28,10 @@ teardown() {
         --dest-dir="${TEST_TEMP_DIR}" \
         --no-sanitize
 
+    # Success path emits the structured producer status (#2938 finding on
+    # #2937): the publisher ships this line, never raw log content.
+    [[ "${output}" == *"MUST-GATHER-STATUS: reason=ok"* ]]
+
     # Verify timestamped directory allows incident correlation
     local collection_dirs=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -type d -name "kubernaut-must-gather-*" | wc -l)
     [ "$collection_dirs" -ge 1 ]
@@ -416,6 +420,7 @@ EOF
     # otherwise still pass).
     assert_failure
     [[ "${output}" == *"secret scanner (betterleaks) found credentials"* ]]
+    [[ "${output}" == *"MUST-GATHER-STATUS: reason=secret-scan-refused"* ]]
     local tarball
     tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
     [ -z "${tarball}" ]
@@ -513,6 +518,7 @@ EOF
         run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
         assert_failure
         [[ "${output}" == *"secret scanner (betterleaks) verification did not complete"* ]]
+        [[ "${output}" == *"MUST-GATHER-STATUS: reason=secret-scan-incomplete"* ]]
         local tarball
         tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
         [ -z "${tarball}" ]
