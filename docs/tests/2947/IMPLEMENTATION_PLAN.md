@@ -9,9 +9,12 @@ checkout; a2a-go citations are v0.3.15 (`go.mod:12`), ADK v2.4.1-76959b0 (`go.mo
 
 Pin, in the API contract, what a send past the reattach window does — for empty and
 explicit contextId — and give the console a receipt-driven fresh-start discriminator
-(BR-SESS-020/021; AU-2/AU-3; SC-7). Issue acceptance criteria 1-5 map to sections
+(BR-SESS-020 continuity / BR-SESS-025 stale invalidation, defined in
+`docs/tests/1472/TEST_PLAN.md §2.3` — no docs/requirements doc exists; see Owner
+decisions; AU-2/AU-3; SC-7). Issue acceptance criteria 1-5 map to sections
 below. Out of scope (issue-scoped): durable session/event store (#892), backward
-paging (#2908), HA/failover (#2606).
+paging (#2908), HA/failover (#2606). Contract-first per the #2908 precedent (spec
+extension lands first as the console adapter's source of truth).
 
 ## Verified server-side semantics (the two windows)
 
@@ -58,7 +61,10 @@ no code change.
 ### D2 — Fresh-start discriminator (reuse/extend; owner-ruling order)
 
 Mutable-holder mechanism (context.Context is immutable — a WithValue at Create can
-never reach After):
+never reach After). Follows the in-repo precedent
+`WithFailureReasonCapture` (`pkg/shared/auth/middleware.go:66-69`): pointer holder
+via WithValue, mutated downstream, read upstream; typed ctx key per
+`pkg/log/context.go:40-46`:
 
 - `SessionInterceptor.Before` (`session_interceptor.go`) injects
   `*attachmentDecision` (bool, default false) into the ctx it returns. The pointer
@@ -144,10 +150,15 @@ documented as-is.
 ## Owner decisions (posted on #2947 for ratification)
 
 - Metadata key name `kubernaut_session_attachment` (a2a Metadata is
-  extension-identifier keyed).
+  extension-identifier keyed; snake_case matches the yaml wire vocabulary; no prior
+  A2A-metadata key exists in the corpus).
 - Presence/absence semantics (only `fresh_start` value; no `reattached` value) —
   avoids the Before-time overclaim class entirely.
 - Contract-stable-bounds wording for 2h/10m (defaults, not deploy-time config).
+- New BR doc: add a `docs/requirements/` entry (BR-SESS-020 lineage per
+  `docs/tests/1472/TEST_PLAN.md §2.3`) for the fresh-start discriminator — BR-SESS
+  IDs currently have no requirements-corpus doc; convention precedent:
+  `docs/requirements/BR-INTERACTIVE.md`.
 
 ## Confidence
 
