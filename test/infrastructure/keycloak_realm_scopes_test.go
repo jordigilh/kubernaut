@@ -193,3 +193,33 @@ var _ = Describe("Keycloak console client offline_access (UT-INFRA-2941-002)", f
 			"console client must grant offline_access so oauth2-proxy (operator #723) can obtain an offline token governed by Keycloak's offline-session rules")
 	})
 })
+
+// UT-INFRA-2941-004 [BR-PLATFORM-014]: every realm user must hold the
+// offline_access realm role. The scope grant alone is insufficient:
+// Keycloak 26.6.4 realm-import creates users with NO default roles, and
+// UserSessionManager.isOfflineTokenAllowed rejects token requests with
+// scope=offline_access for users without the role -- HTTP 400 not_allowed
+// "Offline tokens not allowed for the user or client", which would break
+// console login entirely (worse than the 60-min expiry this PR fixes).
+// Probe receipts, Keycloak 26.6.4 + this realm, 2026-12-25: imported
+// sre-user holds zero realm roles; password grant with offline_access
+// scope returns not_allowed; without the scope a normal refresh token
+// mints fine. CodeRabbit #2945 full-review finding (verified true).
+var _ = Describe("Keycloak realm user offline_access role (UT-INFRA-2941-004)", func() {
+	It("grants the offline_access realm role to every realm user", func() {
+		var realm struct {
+			Users []struct {
+				Username  string   `json:"username"`
+				RealmRoles []string `json:"realmRoles"`
+			} `json:"users"`
+		}
+		Expect(json.Unmarshal(loadRealmClientScopesJSON(), &realm)).To(Succeed())
+
+		Expect(realm.Users).NotTo(BeEmpty())
+		for _, user := range realm.Users {
+			Expect(user.RealmRoles).To(ContainElement("offline_access"),
+				"user %q lacks the offline_access realm role; Keycloak rejects offline-token issuance with not_allowed for role-less imported users",
+				user.Username)
+		}
+	})
+})

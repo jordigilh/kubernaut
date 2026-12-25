@@ -416,6 +416,9 @@
   "users": [
     {
       "username": "sre-user",
+      "realmRoles": [
+        "offline_access"
+      ],
       "enabled": true,
       "email": "sre-user@kubernaut.ai",
       "emailVerified": true,
@@ -434,6 +437,9 @@
     },
     {
       "username": "approver-user",
+      "realmRoles": [
+        "offline_access"
+      ],
       "enabled": true,
       "email": "approver-user@kubernaut.ai",
       "emailVerified": true,
@@ -452,6 +458,9 @@
     },
     {
       "username": "reader-user",
+      "realmRoles": [
+        "offline_access"
+      ],
       "enabled": true,
       "email": "reader-user@kubernaut.ai",
       "emailVerified": true,
