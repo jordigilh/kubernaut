@@ -326,7 +326,8 @@ var _ = Describe("Demo console reader-persona access manifest (UT-INFRA-2934-001
 		Expect(crbs).To(HaveLen(1))
 		Expect(crbs[0].RoleRef.Kind).To(Equal("ClusterRole")) // BR-PLATFORM-014: operator-rendered role
 		Expect(crbs[0].RoleRef.Name).To(Equal("kubernaut-console-access"))
-		Expect(crbs[0].Name).To(Equal("demo-console-access-" + demoNS + "-" + readerGrp + "-binding"))
+		Expect(crbs[0].Name).To(Equal("demo-console-access-persona-" + demoNS + "-" + readerGrp + "-binding"),
+			"the persona binding name must be un-collidable with BuildDemoConsoleRBACManifest's demo-console-access-<ns>-<group>-binding shape (OCR ensemble finding)")
 		Expect(crbs[0].Subjects).To(HaveLen(1))
 		Expect(crbs[0].Subjects[0].Kind).To(Equal("Group")) // BR-PLATFORM-014: external IdP group binding
 		Expect(crbs[0].Subjects[0].Name).To(Equal(readerGrp))

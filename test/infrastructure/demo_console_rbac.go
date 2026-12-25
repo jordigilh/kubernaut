@@ -18,6 +18,7 @@ package infrastructure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -121,12 +122,16 @@ func BindDemoConsoleAccessRBAC(ctx context.Context, kubeconfigPath, namespace, g
 // deliberately NOT the console-reader / console-inventory-reader roles, so
 // the reader persona gains the login gate alone and stays denied every
 // other console capability unless a separate harness grant says otherwise.
+// The binding name carries a "persona" marker so it can never collide with
+// BuildDemoConsoleRBACManifest's demo-console-access-<ns>-<group>-binding
+// shape for any (namespace, group) pair -- auth reconcile on a colliding
+// name would silently flip the demo bundle's binding subjects.
 func BuildDemoConsoleAccessRBACManifest(namespace, group string) string {
 	return fmt.Sprintf(`---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: demo-console-access-%s-%s-binding
+  name: demo-console-access-persona-%s-%s-binding
   labels:
     app.kubernetes.io/part-of: kubernaut-e2e
     kubernaut.ai/demo-rbac: "2934"
@@ -151,7 +156,10 @@ const demoConsoleReaderSARUser = "reader-user"
 // waitForDemoConsoleAccessRBAC polls the coarse-grained console-access SAR
 // as the reader persona's user until it allows, proving the #2934 binding
 // took effect (the gate is deny-by-default without it). Same bounded-poll
-// shape as waitForDemoConsoleRBAC above.
+// shape as waitForConsoleRemediationCaseReaderRBAC: each SAR Create gets a
+// short-lived child context so a stalled API request cannot consume the
+// whole poll budget, and the terminal error distinguishes the 60s poll
+// deadline expiring from the caller's context being cancelled.
 func waitForDemoConsoleAccessRBAC(ctx context.Context, kubeconfigPath, group string, writer io.Writer) error {
 	clientset, err := getKubernetesClient(kubeconfigPath)
 	if err != nil {
@@ -160,7 +168,10 @@ func waitForDemoConsoleAccessRBAC(ctx context.Context, kubeconfigPath, group str
 	pollCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	for {
-		result, sarErr := clientset.AuthorizationV1().SubjectAccessReviews().Create(pollCtx, &authorizationv1.SubjectAccessReview{
+		// Bound each SAR call (5s child) so a stalled API request cannot
+		// outlast the poll deadline; the child inherits caller cancellation.
+		probeCtx, probeCancel := context.WithTimeout(pollCtx, 5*time.Second)
+		result, sarErr := clientset.AuthorizationV1().SubjectAccessReviews().Create(probeCtx, &authorizationv1.SubjectAccessReview{
 			Spec: authorizationv1.SubjectAccessReviewSpec{
 				User:   demoConsoleReaderSARUser,
 				Groups: []string{group},
@@ -171,6 +182,7 @@ func waitForDemoConsoleAccessRBAC(ctx context.Context, kubeconfigPath, group str
 				},
 			},
 		}, metav1.CreateOptions{})
+		probeCancel()
 		if sarErr == nil && result.Status.Allowed {
 			_, _ = fmt.Fprintf(writer, "  ✅ console-access SAR verified for %s (reader persona)\n", group)
 			return nil
@@ -182,7 +194,13 @@ func waitForDemoConsoleAccessRBAC(ctx context.Context, kubeconfigPath, group str
 				demoConsoleReaderSARUser, group, result.Status.Reason)
 		}
 		if sleepErr := sleepOrDone(pollCtx); sleepErr != nil {
-			return fmt.Errorf("demo console access RBAC SAR did not allow console access within 60s: %w", err)
+			// Distinguish the two terminal causes: the poll deadline
+			// expiring (RBAC never converged) vs the caller's context
+			// being cancelled (parent gave up or suite teardown).
+			if errors.Is(sleepErr, context.DeadlineExceeded) {
+				return fmt.Errorf("demo console access RBAC SAR did not allow console access within 60s: %w", err)
+			}
+			return fmt.Errorf("demo console access RBAC SAR wait aborted: %w", sleepErr)
 		}
 	}
 }
