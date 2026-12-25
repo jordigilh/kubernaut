@@ -170,7 +170,7 @@ var _ = Describe("StoreAdapter", func() {
 	Describe("UT-AF-1156-032: event_outcome for success-path events", func() {
 		successEvents := []audit.EventType{
 			audit.EventAuthSuccess, audit.EventSessionCreated, audit.EventSessionCompleted,
-			audit.EventA2ATaskStarted, audit.EventA2ATaskCompleted, audit.EventToolExecuted,
+			audit.EventA2ATaskStarted, audit.EventA2ATaskCompleted,
 			audit.EventConfigReloaded, audit.EventJWTDelegation,
 		}
 		for _, et := range successEvents {

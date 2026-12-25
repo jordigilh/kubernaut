@@ -253,8 +253,18 @@ func eventOutcome(e *Event) ogenclient.AuditEventRequestEventOutcome {
 	// tool_outcome=success (or omits it) — so failures are now recorded as
 	// failures while nothing else changes.
 	if e.Type == EventToolExecuted || e.Type == EventKAResultReceived {
-		switch detailStr(e.Detail, "tool_outcome") {
-		case "denied", "failure", "timeout":
+		toolOutcome := detailStr(e.Detail, "tool_outcome")
+		if e.Type == EventToolExecuted {
+			// #2930 (CodeRabbit PR #2944): classify from the same normalized
+			// value the payload persists, so the envelope cannot claim
+			// success over a payload normalized to failure.
+			toolOutcome = string(detailEnum(e.Detail, "tool_outcome",
+				ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure))
+		}
+		switch toolOutcome {
+		case string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeDenied),
+			string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure),
+			string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeTimeout):
 			return ogenclient.AuditEventRequestEventOutcomeFailure
 		}
 	}

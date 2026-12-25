@@ -31,6 +31,18 @@ var _ = Describe("UT-AF-2930 enum containment", func() {
 		return envelope.EventData[key]
 	}
 
+	// serializedOutcome returns the stored event's envelope event_outcome —
+	// the field failure-filtered audit queries key on.
+	serializedOutcome := func(event json.Marshaler) any {
+		raw, err := event.MarshalJSON()
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		var envelope struct {
+			EventOutcome any `json:"event_outcome"`
+		}
+		ExpectWithOffset(1, json.Unmarshal(raw, &envelope)).To(Succeed())
+		return envelope.EventOutcome
+	}
+
 	emittedField := func(eventType EventType, detail map[string]string, key string) any {
 		store := &validatingStore{validate: sharedaudit.ValidateAuditEventRequest}
 		adapter := NewStoreAdapter(store, logr.Discard())
@@ -44,6 +56,21 @@ var _ = Describe("UT-AF-2930 enum containment", func() {
 		})
 		ExpectWithOffset(1, store.stored).To(HaveLen(1), "the event must persist, not drop at validation")
 		return serializedField(store.stored[0], key)
+	}
+
+	emittedOutcome := func(eventType EventType, detail map[string]string) any {
+		store := &validatingStore{validate: sharedaudit.ValidateAuditEventRequest}
+		adapter := NewStoreAdapter(store, logr.Discard())
+		adapter.Emit(context.Background(), &Event{
+			Type:          eventType,
+			CorrelationID: "sess-2930",
+			RequestID:     "sess-2930",
+			UserID:        "operator@corp",
+			ClusterID:     "cluster-1",
+			Detail:        detail,
+		})
+		ExpectWithOffset(1, store.stored).To(HaveLen(1), "the event must persist, not drop at validation")
+		return serializedOutcome(store.stored[0])
 	}
 
 	type containmentCase struct {
@@ -105,5 +132,46 @@ var _ = Describe("UT-AF-2930 enum containment", func() {
 			Detail:        map[string]string{"tool_name": "kubectl_exec", "user_role": "viewer", "endpoint": "bogus-value"},
 		})
 		Expect(store.stored).To(BeEmpty(), "an unknown protocol must fail persist-path validation, not persist a fabricated endpoint")
+	})
+
+	// UT-AF-2930-011 (CodeRabbit PR #2944 r5055643870): the envelope
+	// event_outcome must classify from the SAME normalized tool_outcome the
+	// payload persists — otherwise a bogus value records payload failure
+	// under envelope success and vanishes from failure-filtered queries.
+	toolBase := map[string]string{"session_id": "sess-1", "tool_name": "kubectl_get", "execution_duration_ms": "100"}
+
+	It("UT-AF-2930-011: a bogus tool_outcome classifies the envelope as failure too", func() {
+		detail := map[string]string{}
+		for k, v := range toolBase {
+			detail[k] = v
+		}
+		detail["tool_outcome"] = "bogus-value"
+		Expect(emittedOutcome(EventToolExecuted, detail)).To(Equal("failure"),
+			"the envelope must not claim success over a payload normalized to failure")
+	})
+
+	It("UT-AF-2930-011: an absent tool_outcome classifies the envelope as failure (normalized like the payload)", func() {
+		Expect(emittedOutcome(EventToolExecuted, toolBase)).To(Equal("failure"),
+			"an absent tool_outcome is a producer bug; payload and envelope must both normalize to failure")
+	})
+
+	It("UT-AF-2930-011: a valid success tool_outcome keeps envelope success", func() {
+		detail := map[string]string{}
+		for k, v := range toolBase {
+			detail[k] = v
+		}
+		detail["tool_outcome"] = "success"
+		Expect(emittedOutcome(EventToolExecuted, detail)).To(Equal("success"))
+	})
+
+	It("UT-AF-2930-011: denied and timeout tool_outcomes classify the envelope as failure", func() {
+		for _, outcome := range []string{"denied", "timeout"} {
+			detail := map[string]string{}
+			for k, v := range toolBase {
+				detail[k] = v
+			}
+			detail["tool_outcome"] = outcome
+			Expect(emittedOutcome(EventToolExecuted, detail)).To(Equal("failure"))
+		}
 	})
 })
