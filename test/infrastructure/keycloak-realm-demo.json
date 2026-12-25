@@ -114,6 +114,9 @@
         "web-origins",
         "groups",
         "kubernaut-apifrontend-audience"
+      ],
+      "optionalClientScopes": [
+        "offline_access"
       ]
     },
     {
@@ -369,6 +372,15 @@
           }
         }
       ]
+    },
+    {
+      "name": "offline_access",
+      "description": "OpenID Connect built-in scope: offline_access. Explicit here since hand-authored realm imports don't auto-seed Keycloak's standard scopes (same reason the profile scope is explicit). Authorizes refresh-token minting so the console oauth2-proxy session refresh (kubernaut-operator#723, this repo #2941) outlives the 60-minute access token. No protocol mappers: Keycloak's built-in offline_access carries none; offline token issuance is core Keycloak behavior keyed on this scope.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      }
     }
   ],
   "groups": [
