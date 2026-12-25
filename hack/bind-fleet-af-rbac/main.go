@@ -1,10 +1,13 @@
 // Command bind-fleet-af-rbac provisions demo RBAC on a fleet-core cluster:
 // the demo example capability-role ClusterRoles and their group ClusterRoleBindings
-// (infrastructure.BindAFPersonaRBAC), and the external bindings for the
+// (infrastructure.BindAFPersonaRBAC), the external bindings for the
 // operator-rendered console roles (infrastructure.BindDemoConsoleRBAC,
 // bound to the Keycloak realm's "sre" group/user,
-// test/infrastructure/keycloak-realm-demo.json). The operator renders roles
-// only, so both halves are applied here after operator reconciliation.
+// test/infrastructure/keycloak-realm-demo.json), and the console-remediation-reader
+// qualification persona's console-access login gate plus remediation-case reader
+// grants (infrastructure.BindDemoConsoleAccessRBAC /
+// BindConsoleRemediationCaseReaderRBAC, Issue #2934). The operator renders roles
+// only, so all of these are applied here after operator reconciliation.
 //
 // Run this once, AFTER the operator bootstrap and Kubernaut CR, against the fleet-core cluster set up
 // by `make setup-e2e-fleet-infra`:
