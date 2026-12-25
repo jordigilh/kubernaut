@@ -180,6 +180,12 @@ func RunMustGatherImage(ctx context.Context, opts RunMustGatherImageOptions, wri
 	cmd.Stderr = tee
 	if err := cmd.Run(); err != nil {
 		if runLog != nil {
+			if tee.broken {
+				// The log write failed mid-run: the log may be a truncated
+				// prefix — say so rather than promising the full output
+				// (#2936 review round-2).
+				return fmt.Errorf("must-gather container run failed: %w (partial container output: %s — a log write failed mid-run)", err, runLogPath)
+			}
 			return fmt.Errorf("must-gather container run failed: %w (full container output: %s)", err, runLogPath)
 		}
 		return fmt.Errorf("must-gather container run failed: %w", err)

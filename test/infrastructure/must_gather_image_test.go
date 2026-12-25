@@ -255,6 +255,22 @@ var _ = Describe("RunMustGatherImage input validation", func() {
 		Expect(err).To(MatchError(ContainSubstring("ClusterName")))
 	})
 
+	It("UT-INFRA-MUSTGATHER-009: rejects a missing Image before shelling out", func() {
+		err := RunMustGatherImage(context.Background(), RunMustGatherImageOptions{
+			ClusterName: "gateway-e2e",
+			OutputDir:   "/tmp/mg-output",
+		}, GinkgoWriter)
+		Expect(err).To(MatchError(ContainSubstring("Image")))
+	})
+
+	It("UT-INFRA-MUSTGATHER-010: rejects a missing OutputDir before shelling out", func() {
+		err := RunMustGatherImage(context.Background(), RunMustGatherImageOptions{
+			ClusterName: "gateway-e2e",
+			Image:       "localhost/must-gather:e2e",
+		}, GinkgoWriter)
+		Expect(err).To(MatchError(ContainSubstring("OutputDir")))
+	})
+
 	// #2935: the container's own output is the only record of WHY the
 	// fail-closed post-sanitize gates (e.g. the #2839/#2891 betterleaks
 	// gate) refused to ship. In the E2E suites' multi-proc mode the
@@ -265,11 +281,11 @@ var _ = Describe("RunMustGatherImage input validation", func() {
 	It("UT-INFRA-MUSTGATHER-013 (#2935): persists container output to a run log even when the container fails", func() {
 		dir := GinkgoT().TempDir()
 		GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		Expect(os.WriteFile(filepath.Join(dir, "kind"), []byte("#!/bin/bash\nprintf 'apiVersion: v1\\nkind: Config\\n'\n"), 0755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, "kind"), []byte("#!/bin/sh\nprintf 'apiVersion: v1\\nkind: Config\\n'\n"), 0755)).To(Succeed())
 		// A failing collector mimicking gather.sh's fail-closed gate: the
 		// refusal reason lands on stderr, then the process exits 1.
 		Expect(os.WriteFile(filepath.Join(dir, "podman"), []byte(
-			"#!/bin/bash\nprintf 'ERROR: secret scanner (betterleaks) verification did not complete. Refusing to ship.\\n' >&2\nexit 1\n"), 0755)).To(Succeed())
+			"#!/bin/sh\nprintf 'ERROR: secret scanner (betterleaks) verification did not complete. Refusing to ship.\\n' >&2\nexit 1\n"), 0755)).To(Succeed())
 		outputDir := filepath.Join(dir, "output")
 		var log bytes.Buffer
 		err := RunMustGatherImage(context.Background(), RunMustGatherImageOptions{
@@ -288,44 +304,68 @@ var _ = Describe("RunMustGatherImage input validation", func() {
 	It("UT-INFRA-MUSTGATHER-014 (#2935): the run log lands outside the archived collection tree on the success path too", func() {
 		dir := GinkgoT().TempDir()
 		GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		Expect(os.WriteFile(filepath.Join(dir, "kind"), []byte("#!/bin/bash\nprintf 'apiVersion: v1\\nkind: Config\\n'\n"), 0755)).To(Succeed())
-		Expect(os.WriteFile(filepath.Join(dir, "podman"), []byte("#!/bin/bash\nprintf '%s\\n' \"$@\"\n"), 0755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, "kind"), []byte("#!/bin/sh\nprintf 'apiVersion: v1\\nkind: Config\\n'\n"), 0755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, "podman"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0755)).To(Succeed())
 		outputDir := filepath.Join(dir, "output")
+		// Seed a collection subdirectory exactly as gather.sh produces it
+		// (OutputDir/<collection-name>/datastorage/...) so the isolation
+		// assertions below are non-vacuous: the glob must resolve this file
+		// and must not resolve the run log.
+		colDir := filepath.Join(outputDir, "kubernaut-must-gather-fake")
+		auditFile := filepath.Join(colDir, "datastorage", "audit-events.json")
+		Expect(os.MkdirAll(filepath.Dir(auditFile), 0755)).To(Succeed())
+		Expect(os.WriteFile(auditFile, []byte("[]"), 0600)).To(Succeed())
 		var log bytes.Buffer
 		Expect(RunMustGatherImage(context.Background(), RunMustGatherImageOptions{
 			ClusterName: "owned-2935", Image: "test-owned-image", OutputDir: outputDir,
 		}, &log)).To(Succeed())
 
-		runLog, readErr := os.ReadFile(filepath.Join(outputDir, "must-gather-run.log"))
+		runLogPath := filepath.Join(outputDir, "must-gather-run.log")
+		runLog, readErr := os.ReadFile(runLogPath)
 		Expect(readErr).NotTo(HaveOccurred())
 		Expect(string(runLog)).To(ContainSubstring("test-owned-image"),
 			"the success-path run log captures the container invocation output")
-		// Structural isolation guarantees (audit_sink_test.go's globs and
-		// gather.sh's tar both key on the collection SUBDIRECTORY): the run
-		// log must sit at the OutputDir root, never inside a collection
-		// directory, and must not collide with the archive glob.
-		Expect(filepath.Dir(filepath.Join(outputDir, "must-gather-run.log"))).To(Equal(outputDir))
-		Expect("must-gather-run.log").NotTo(HaveSuffix(".tar.gz"))
-		// The E2E spec's datastorage glob (OutputDir/*/datastorage/...) is
-		// unaffected: the run log is a file, not a directory match.
+
+		By("the E2E spec's datastorage glob resolves the collection file, never the run log")
 		matches, globErr := filepath.Glob(filepath.Join(outputDir, "*", "datastorage", "audit-events.json"))
 		Expect(globErr).NotTo(HaveOccurred())
-		Expect(matches).To(BeEmpty())
+		Expect(matches).To(ConsistOf(auditFile),
+			"OutputDir/*/datastorage/audit-events.json must resolve the seeded collection file — proving the glob discriminates and the run log does not match it")
+		Expect(runLogPath).NotTo(Equal(auditFile))
+
+		By("the run log is a top-level sibling of the collection directory, never a member of it")
+		info, statErr := os.Stat(runLogPath)
+		Expect(statErr).NotTo(HaveOccurred())
+		Expect(info.Mode().IsRegular()).To(BeTrue())
+		Expect(filepath.Dir(runLogPath)).To(Equal(outputDir),
+			"the run log sits at the OutputDir root; gather.sh's tar step archives only the collection subdirectory, so the log never enters the shipped bundle")
+		archives, archiveErr := filepath.Glob(filepath.Join(outputDir, "*.tar.gz"))
+		Expect(archiveErr).NotTo(HaveOccurred())
+		Expect(archives).To(BeEmpty())
 	})
 
-	It("UT-INFRA-MUSTGATHER-009: rejects a missing Image before shelling out", func() {
-		err := RunMustGatherImage(context.Background(), RunMustGatherImageOptions{
-			ClusterName: "gateway-e2e",
-			OutputDir:   "/tmp/mg-output",
-		}, GinkgoWriter)
-		Expect(err).To(MatchError(ContainSubstring("Image")))
-	})
+	// #2936 review round-1: the log-open-failure branch is distinct behavior
+	// (warn on the writer, proceed without the log, container-failure error
+	// omits the "(full container output: ...)" suffix) and must be
+	// exercised, not just assumed. Forcing the open failure portably: a
+	// directory at the log path makes OpenFile fail with EISDIR on every
+	// platform (chmod-based tricks don't hold under root/admin users).
+	It("UT-INFRA-MUSTGATHER-018: a log-open failure is surfaced and never fails the collection", func() {
+		dir := GinkgoT().TempDir()
+		GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		Expect(os.WriteFile(filepath.Join(dir, "kind"), []byte("#!/bin/sh\nprintf 'apiVersion: v1\\nkind: Config\\n'\n"), 0755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, "podman"), []byte("#!/bin/sh\nprintf 'collection ok\\n'\n"), 0755)).To(Succeed())
+		outputDir := filepath.Join(dir, "output")
+		Expect(os.MkdirAll(filepath.Join(outputDir, "must-gather-run.log"), 0755)).To(Succeed(),
+			"a directory at the log path forces the OpenFile failure")
 
-	It("UT-INFRA-MUSTGATHER-010: rejects a missing OutputDir before shelling out", func() {
-		err := RunMustGatherImage(context.Background(), RunMustGatherImageOptions{
-			ClusterName: "gateway-e2e",
-			Image:       "localhost/must-gather:e2e",
-		}, GinkgoWriter)
-		Expect(err).To(MatchError(ContainSubstring("OutputDir")))
+		var log bytes.Buffer
+		Expect(RunMustGatherImage(context.Background(), RunMustGatherImageOptions{
+			ClusterName: "owned-2936", Image: "test-owned-image", OutputDir: outputDir,
+		}, &log)).To(Succeed(),
+			"a run-log open failure must never fail an otherwise-successful collection")
+		Expect(log.String()).To(ContainSubstring("could not create must-gather run log"),
+			"the open failure is surfaced on the caller's writer, never swallowed")
+		Expect(log.String()).To(ContainSubstring("continuing without it"))
 	})
 })
