@@ -125,13 +125,19 @@ func idOf(full map[string]string, txt string) string {
 }
 
 // walk drives the backward walk to completion: pages must be disjoint,
-// every truncated page must carry a continuation key, and the loop must
-// terminate. perPage (may be nil) observes each served page.
+// no truncated page may be empty (that is the stall state the window
+// guard makes unreachable — fail loudly if it ever reappears; an empty
+// COMPLETE page is the honest terminal state and ends the walk), and the
+// loop must terminate. perPage (may be nil) observes each served page.
 func (h cursorHarness) walk(stSvc *sessiontranscript.Service, sessionID string, tail int, floor time.Time, perPage func(sessiontranscript.Page)) map[string]string {
 	walked := make(map[string]string)
 	cursor := ""
 	for pages := 0; ; {
 		page := h.read(stSvc, sessionID, cursor, tail, floor)
+		if page.Completeness == sessiontranscript.CompletenessTruncated {
+			ExpectWithOffset(1, page.Events).NotTo(BeEmpty(),
+				"a truncated page must carry a continuation key: an empty page is terminal, never truncated")
+		}
 		for id, txt := range ids(page) {
 			ExpectWithOffset(1, walked).NotTo(HaveKey(id), "pages must be disjoint: id %q served twice", id)
 			walked[id] = txt

@@ -45,18 +45,33 @@ var _ = Describe("IT-AF-2950: transcript read cursor parameter (#2950)", func() 
 		}}
 	})
 
-	serve := func(path string) *httptest.ResponseRecorder {
-		read := newSessionTranscriptHandler(source, &stAuthorizerStub{allow: true}, &stAuditRecorder{})
+	serve := func(auditor *stAuditRecorder, path string) *httptest.ResponseRecorder {
+		read := newSessionTranscriptHandler(source, &stAuthorizerStub{allow: true}, auditor)
 		recorder := httptest.NewRecorder()
 		read.ServeHTTP(recorder, stGet(path))
 		return recorder
 	}
 
 	It("IT-AF-2950-001 [BR-INTERACTIVE-013 SC-4a]: an authorized owner cursor read serves the older page with one audit event", func() {
-		recorder := serve("/api/v1/console/sessions/sess-1/events?cursor=" + url.QueryEscape(validCursor))
+		source.events = []adksession.Event{
+			stEvent("inv-1", ts.Add(-time.Minute), "model", "older turn"),
+		}
+		auditor := &stAuditRecorder{}
+		recorder := serve(auditor, "/api/v1/console/sessions/sess-1/events?cursor="+url.QueryEscape(validCursor))
 		Expect(recorder.Code).To(Equal(http.StatusOK))
-		Expect(source.readCalls).To(Equal(1))
 		Expect(source.lastCursor).To(Equal(validCursor), "the cursor reaches the store seam verbatim")
+
+		body := decodeConsoleBody(recorder)
+		events, ok := body["events"].([]any)
+		Expect(ok).To(BeTrue())
+		Expect(events).To(HaveLen(1), "the older page is served")
+		first, ok := events[0].(map[string]any)
+		Expect(ok).To(BeTrue())
+		Expect(first).To(HaveKeyWithValue("text", "older turn"))
+		Expect(body).To(HaveKeyWithValue("completeness", "complete"),
+			"completeness=truncated only while older events remain")
+		Expect(auditor.events).To(HaveLen(1), "one audit event per cursor read")
+		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleSessionTranscriptRead))
 	})
 
 	It("IT-AF-2950-002 [SI-10]: malformed, empty-supplied and duplicated cursor values are 400 problem+json", func() {
@@ -66,7 +81,7 @@ var _ = Describe("IT-AF-2950: transcript read cursor parameter (#2950)", func() 
 			"/api/v1/console/sessions/sess-1/events?cursor=" + validCursor + "&cursor=" + validCursor,
 			"/api/v1/console/sessions/sess-1/events?cursor=%ZZ",
 		} {
-			recorder := serve(path)
+			recorder := serve(&stAuditRecorder{}, path)
 			Expect(recorder.Code).To(Equal(http.StatusBadRequest), "cursor query %q must be rejected", path)
 			Expect(recorder.Header().Get("Content-Type")).To(ContainSubstring("application/problem+json"))
 		}
@@ -75,7 +90,7 @@ var _ = Describe("IT-AF-2950: transcript read cursor parameter (#2950)", func() 
 
 	It("IT-AF-2950-003 [SC-4a]: a cursor the store cannot resolve serves the 404 state envelope", func() {
 		source.readErr = fmt.Errorf("transcript read for session %q: %w", "sess-1", adksession.ErrNotFound)
-		recorder := serve("/api/v1/console/sessions/sess-1/events?cursor=" + url.QueryEscape(validCursor))
+		recorder := serve(&stAuditRecorder{}, "/api/v1/console/sessions/sess-1/events?cursor="+url.QueryEscape(validCursor))
 		Expect(recorder.Code).To(Equal(http.StatusNotFound))
 		body := decodeConsoleBody(recorder)
 		Expect(body).To(HaveKeyWithValue("state", "not_found"),

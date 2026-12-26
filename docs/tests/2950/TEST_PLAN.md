@@ -126,10 +126,19 @@ Gomega BDD, two-tier minimum (UT proves logic, IT proves wiring). Pass/fail:
 | `UT-AF-2950-003c` | Mid-tie-group and multi-part boundary events: the below page serves the group's stored-order prefix with the full read's ids (ensemble HIGH probe) |
 | `UT-AF-2950-004` | A well-formed cursor that resolves to no stored part fails closed `not_found` — never an empty-but-successful page |
 | `UT-AF-2950-004b` | Out-of-order appends (oldest-timestamp event appended last) discriminate stored-order from timestamp-order windowing; the walk partitions exactly |
+| `UT-AF-2950-004c` | A malformed cursor fails closed at the exported GetTranscript seam before the resolution scan, never echoing the raw unvalidated value; the shape mirror accepts/rejects exactly what the validator does |
+| `UT-AF-2950-002c` | A floored walk reproduces the floored full read exactly — the after floor cannot split a tie group |
 | `UT-AF-2950-005` | Cursor + `after` floor compose: floor applies first, then the positional bound, then tail; walk reaching the floor/bottom serves state=empty, completeness=complete; truncated only when older floor-passing events remain |
-| `UT-AF-2950-006` | A cursor read emits exactly one audit event with the served outcome (same shape as a non-cursor read; cursor not a new detail — DS payload parity) |
+| `UT-AF-2950-005b` | A walk across a state-only (nil-Content) event terminates and reaches every projectable event — state-only entries occupy no window slot |
+| `UT-AF-2950-005c` | A walk across an all-nil-parts event terminates with the full read's ids — the cut collapses to the last projectable event, no truncated page is ever empty |
+| `UT-AF-2950-005c-o` | Nil slots below a cut advance the group base (offsets accounting): the served sequence is the full-history sequence |
+| `UT-AF-2950-005d` | A below-cursor set with no projectable events serves an honest empty COMPLETE page, never an empty truncated page |
+| `UT-AF-2950-005e` | A state-only entry occupies no window slot (single-read completeness: [S, A] tail=1 serves [A] complete) |
+| `UT-AF-2950-005f` | A non-projecting event leading a truncated window adds no wire events; the wire's oldest message_id continues the walk without loss |
+| `UT-AF-2950-005g` | A plain (no-cursor) read skips state-only entries in the window — the shared #2903 path |
+| `UT-AF-2950-006` | A cursor read emits exactly one audit event with the served outcome (same shape as a non-cursor read; cursor not a new detail — DS payload parity, pinned by the missing-key assertion) |
 | `UT-AF-2950-006b` | Read passes the validated cursor to the source seam verbatim |
-| `UT-AF-2950-007` | Cross-package guard: the session package's cursor message-id composite equals `sessiontranscript.MessageID` on identical inputs |
+| `UT-AF-2950-007` | Cross-package guard: the session package's cursor message-id composite equals `sessiontranscript.MessageID` on identical inputs, and its shape mirror accepts/rejects exactly what the validator accepts/rejects |
 
 ### Tier 2: Integration
 

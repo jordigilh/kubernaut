@@ -555,9 +555,11 @@ func composeTranscriptWindow(all []adksession.Event, req TranscriptRequest) (Tra
 	if req.Cursor != "" {
 		// Shape guard at the exported seam: production callers validate via
 		// sessiontranscript.ValidateQuery, but GetTranscript is exported
-		// through SessionStore — a malformed cursor fails closed here in
-		// O(1), classified by shape and length, never echoing the raw
-		// unvalidated value.
+		// through SessionStore — a malformed cursor fails closed here
+		// before the O(history parts) resolution scan, classified by shape
+		// and length, never echoing the raw unvalidated value. (The
+		// O(history) store fetch GetTranscript already performs still
+		// runs; this guard skips only the resolution hashing.)
 		if !cursorIDShape.MatchString(req.Cursor) {
 			return TranscriptResult{}, fmt.Errorf("transcript cursor (malformed shape, %d bytes): %w", len(req.Cursor), adksession.ErrNotFound)
 		}

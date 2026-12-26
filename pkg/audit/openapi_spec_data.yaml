@@ -9891,8 +9891,10 @@ components:
         truncated:
           type: boolean
           description: >-
-            True when the tail window cut events satisfying the as-of floor
-            (honest completeness signal; no backward paging exists)
+            True when older events satisfying the as-of floor remain below
+            the served page (honest completeness signal; the client may
+            continue the backward walk with the page's oldest message_id
+            as the cursor)
         request_id:
           type: string
           maxLength: 255
