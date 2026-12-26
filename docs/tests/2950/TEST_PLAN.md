@@ -58,7 +58,7 @@ reachable for the console's resync recovery walk (kubernaut-console#425 R2).
 | Cursor resolution recomputes message_id with numbering that diverges from the live bridge / projection | Duplicate minimal composite in `pkg/apifrontend/session` pinned to `sessiontranscript.MessageID` by a cross-package guard test (TranscriptDefaultTail precedent) |
 | Tie group split at a page edge renumbers parts | Group-base numbering derives from the full-history walk plus dropped-head offsets (existing SeqOffsets mechanism, unchanged) |
 | Unresolvable cursor served as empty success | Resolution failure fails closed `not_found`; pinned by UT/IT |
-| Out-of-order appends make the cursor bound ambiguous | The bound is positional over the stored append order — the same order the existing tail window uses; documented in the spec |
+| Out-of-order appends make the cursor bound ambiguous | The bound is positional over the stored append order — the same order the existing tail window uses; discriminated by UT-AF-2950-004b (oldest-timestamp event appended last) and documented in the spec |
 
 ## 4. Scope
 
@@ -118,11 +118,16 @@ Gomega BDD, two-tier minimum (UT proves logic, IT proves wiring). Pass/fail:
 | ID | Business Outcome Under Test |
 |----|----------------------------|
 | `UT-AF-2950-001` | Cursor format validation: valid `st-`+32 hex accepted; malformed, empty-supplied, wrong-shape values rejected as invalid query before any seam runs |
+| `UT-AF-2950-001b` | Cursor validation composes with `after` and `tail` in one query |
 | `UT-AF-2950-002` | Cursor page is the exact complement below the boundary: the union of the stitched pages' `message_id` sets equals the full read's set (no gaps, no duplicates) |
+| `UT-AF-2950-002b` | End-to-end stitched walk over the real store and real projection: disjoint union equals the full read, identical id→text maps |
 | `UT-AF-2950-003` | A tie group spanning a page edge keeps stable `message_id` values (full-history group numbering + dropped-head offsets; nil-part slot parity) |
+| `UT-AF-2950-003b` | Nil parts and page-edge tie-group splits keep one `message_id` per part through the real projection |
 | `UT-AF-2950-004` | A well-formed cursor that resolves to no stored part fails closed `not_found` — never an empty-but-successful page |
+| `UT-AF-2950-004b` | Out-of-order appends (oldest-timestamp event appended last) discriminate stored-order from timestamp-order windowing; the walk partitions exactly |
 | `UT-AF-2950-005` | Cursor + `after` floor compose: floor applies first, then the positional bound, then tail; walk reaching the floor/bottom serves state=empty, completeness=complete; truncated only when older floor-passing events remain |
 | `UT-AF-2950-006` | A cursor read emits exactly one audit event with the served outcome (same shape as a non-cursor read; cursor not a new detail — DS payload parity) |
+| `UT-AF-2950-006b` | Read passes the validated cursor to the source seam verbatim |
 | `UT-AF-2950-007` | Cross-package guard: the session package's cursor message-id composite equals `sessiontranscript.MessageID` on identical inputs |
 
 ### Tier 2: Integration

@@ -38,7 +38,7 @@ import (
 // InMemoryService delegate; no session-store mocks. The cursor is a
 // previously served message_id (sessiontranscript.MessageID) — the
 // client-visible composite the #2908 stability amendment guarantees.
-var _ = Describe("IT-AF-2950-STORE: GetTranscript backward-paging cursor (#2950)", func() {
+var _ = Describe("UT-AF-2950: GetTranscript backward-paging cursor (#2950)", func() {
 	var (
 		svc *session.CRDSessionService
 		dec *session.ServiceDecorator

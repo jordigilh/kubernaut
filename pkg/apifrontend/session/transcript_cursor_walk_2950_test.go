@@ -163,27 +163,46 @@ var _ = Describe("UT-AF-2950-WALK: backward-paging walk parity (#2950)", func() 
 	It("UT-AF-2950-004b [SC-2/SC-4a]: out-of-order appends partition exactly under the cursor walk", func() {
 		// GetTranscript fetches full history precisely because appends can
 		// arrive out of order (#2908); the cursor bound is positional over
-		// that same stored order. The walk must partition the store exactly
-		// regardless of monotonicity.
+		// that same stored order. The OLDEST-timestamp event is appended
+		// LAST, so stored order and timestamp order disagree on every
+		// window — an implementation that sorts by timestamp fails the
+		// page-membership assertion below.
 		sessionID := createSession("alice@corp")
 		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-		appendEventParts(sessionID, "alice@corp", "inv-1", base, text("e0"))                  // E0(T)
-		appendEventParts(sessionID, "alice@corp", "inv-x", base.Add(-time.Minute), text("x")) // X(T-1), out-of-order
-		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(time.Minute), text("e1"))
-		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(2*time.Minute), text("e2"))
+		appendEventParts(sessionID, "alice@corp", "inv-1", base, text("e0"))                    // stored 0
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(time.Minute), text("e1"))  // stored 1
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(2*time.Minute), text("e2")) // stored 2
+		appendEventParts(sessionID, "alice@corp", "inv-x", base.Add(-time.Minute), text("x"))   // stored 3, oldest ts
 		stSvc := newTranscriptService()
 
 		full := collect(readPage(stSvc, sessionID, "", 10))
 		Expect(full).To(HaveLen(4))
 
+		// Page 1 (tail=2, stored order): [e2, x]. A timestamp-ordered
+		// implementation would serve [e1, e2] instead — x unreachable.
+		page1 := readPage(stSvc, sessionID, "", 2)
+		textsOf := func(page sessiontranscript.Page) []string {
+			texts := make([]string, 0, len(page.Events))
+			for _, evt := range page.Events {
+				texts = append(texts, evt.Text)
+			}
+			return texts
+		}
+		Expect(textsOf(page1)).To(Equal([]string{"e2", "x"}),
+			"the tail window follows STORED order, so the out-of-order x is in the newest window")
+		Expect(page1.Completeness).To(Equal(sessiontranscript.CompletenessTruncated))
+
 		walked := make(map[string]string, 4)
 		cursor := ""
+		pages := 0
 		for {
 			page := readPage(stSvc, sessionID, cursor, 2)
 			for id, txt := range collect(page) {
 				Expect(walked).NotTo(HaveKey(id), "pages must be disjoint: id %q served twice", id)
 				walked[id] = txt
 			}
+			pages++
+			Expect(pages).To(BeNumerically("<", 10), "the walk must terminate")
 			if page.Completeness != sessiontranscript.CompletenessTruncated || len(page.Events) == 0 {
 				break
 			}
