@@ -864,8 +864,9 @@ paths:
         recent N floor-passing events. A floor-qualifying event is never
         silently dropped by the tail window: any cut of floor-passing
         events is reported via `completeness: truncated`. State-only
-        stored entries (no projectable parts) occupy no window slot; the
-        tail window counts projectable events.
+        (nil-Content) entries occupy no window slot; all-nil-parts
+        entries consume slots but project nothing — a cut past them
+        collapses to the last projectable event.
 
         Backward paging (#2950): `cursor` walks OLDER pages below the
         tail window's cut — the resync recovery walk. The cursor is the
