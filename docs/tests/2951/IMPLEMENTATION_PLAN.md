@@ -124,6 +124,24 @@ Wiring Manifest (CHECKPOINT W):
 Note: the production entry point here IS the demo lane binary; the "IT" tier is the
 executed local-lane run in §4 (this repo's convention for demo-infra wiring, cf. #2566).
 
+### 3.1 REFACTOR phase (mandatory, its own commits under green tests)
+
+After GREEN and before the §5 gates: a behavior-identical restructuring pass over what
+the batch grew, never mixed into fix commits. Expected targets (named now, re-checked
+against what GREEN actually leaves behind):
+
+- `ensureApifrontendK8sAPIAudience` — if the kcadm command assembly accumulates inline
+  string building across lookup/link steps, split into named builders
+  (authenticate / lookup-scope / lookup-client / link-if-missing), each re-reviewable.
+- Any duplication between the new wrapper's config construction and the fleet
+  `OIDCPatchConfig` literals (3 sites) — extract a shared builder only if the deltas are
+  genuinely zero; otherwise leave the literals (REUSE does not mean forced unification).
+- Comment style per line-level economy: decision-first lines, no history prose.
+
+REFACTOR is legitimately N/A (stated with reason) only if GREEN leaves nothing to
+improve. Post-refactor validation: `go build ./...`, `go test ./... -run=^$ -timeout=30s`,
+grep for stale names.
+
 ## 4. Verification (probes, run post-GREEN on the local lane)
 
 1. `go run ./hack/setup-demo-infra -mode=local ...` on a fresh cluster → apiserver
@@ -140,8 +158,8 @@ executed local-lane run in §4 (this repo's convention for demo-infra wiring, cf
 ## 5. Gates before PR
 
 `go build ./...`, `golangci-lint run --timeout=5m`, `make test`,
-`make lint-test-patterns`, `make lint-tdd-compliance`, `make lint-business-integration`;
-then methodology loop: post-implementation line-trace + adversarial review loop, OCR pass
+`make lint-test-patterns`, `make lint-tdd-compliance`, `make lint-business-integration`
+(all re-run after the REFACTOR commits); then methodology loop: post-implementation line-trace + adversarial review loop, OCR pass
 to 0 undispositioned, preemption/fixture passes, push gate, PR (owner merges).
 
 ## 6. Residuals / non-goals
