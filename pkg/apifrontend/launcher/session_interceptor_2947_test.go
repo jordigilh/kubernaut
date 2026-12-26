@@ -72,9 +72,9 @@ var _ = Describe("SessionInterceptor fresh-start discriminator (#2947, BR-SESS-0
 	})
 
 	It("UT-AF-2947-002c: the shared original event is never mutated (resubscribe safety)", func() {
-		// CodeRabbit #2949 Major: a2a-go broadcasts one event object to all
-		// subscribers; stamping it would leak the key into resubscribe
-		// responses and race concurrent serialization.
+		// a2a-go broadcasts one event object to all subscribers; stamping it
+		// would leak the key into resubscribe responses and race concurrent
+		// serialization.
 		ctx, decision := session.WithFreshStartDecision(context.Background())
 		decision.MarkStarted()
 
@@ -88,6 +88,29 @@ var _ = Describe("SessionInterceptor fresh-start discriminator (#2947, BR-SESS-0
 		Expect(ok).To(BeTrue())
 		Expect(stamped.Meta()[session.ContextStartedMetadataKey]).To(Equal(session.ContextStartedValue),
 			"only this response's copy carries the stamp")
+	})
+
+	It("UT-AF-2947-002d: pre-existing metadata survives the deep copy", func() {
+		// CodeRabbit #2949 Major prompt field: the copy must include the
+		// event's existing metadata, not just the new key.
+		ctx, decision := session.WithFreshStartDecision(context.Background())
+		decision.MarkStarted()
+
+		task := &a2a.Task{ID: "task-meta", ContextID: "ctx-meta"}
+		task.SetMeta("message_id", "inv-2903-001")
+		task.SetMeta("rr_id", "rr-meta-001")
+		resp := &a2asrv.Response{Payload: task}
+
+		Expect(interceptor.After(ctx, newTestCallContext(), resp)).To(Succeed())
+		stamped, ok := resp.Payload.(a2a.Event)
+		Expect(ok).To(BeTrue())
+		Expect(stamped.Meta()["message_id"]).To(Equal("inv-2903-001"),
+			"pre-existing metadata must survive the copy")
+		Expect(stamped.Meta()["rr_id"]).To(Equal("rr-meta-001"),
+			"all pre-existing keys must survive, not just the stamp")
+		Expect(stamped.Meta()[session.ContextStartedMetadataKey]).To(Equal(session.ContextStartedValue))
+		Expect(stamped.TaskInfo().TaskID).To(Equal(task.TaskInfo().TaskID),
+			"the copy must preserve identity fields")
 	})
 
 	It("UT-AF-2947-003: Before injects a not-started holder for message/send; redirect behavior unchanged (BR-SESS-020 regression pin)", func() {

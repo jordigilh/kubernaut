@@ -86,7 +86,7 @@ func (s *SessionInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCon
 // stamp can underclaim (absent) but never overclaim. The event object is
 // shared across queue subscribers (a2a-go broadcasts one payload; a
 // resubscribing subscriber receives the same object) — stamp a deep copy,
-// never the shared original (CodeRabbit #2949 Major). The final event is
+// never the shared original. The final event is
 // authoritative (events serialized before session creation may lack the key).
 func (s *SessionInterceptor) After(ctx context.Context, _ *a2asrv.CallContext, resp *a2asrv.Response) error {
 	if resp == nil {
@@ -104,8 +104,8 @@ func (s *SessionInterceptor) After(ctx context.Context, _ *a2asrv.CallContext, r
 		stamped.SetMeta(session.ContextStartedMetadataKey, session.ContextStartedValue)
 		resp.Payload = stamped
 	} else {
-		// Fail-open observability: a dropped stamp must never be silent
-		// (OCR round #2947) — the send itself already succeeded.
+		// Fail-open observability: a dropped stamp must never be silent —
+		// the send itself already succeeded.
 		s.logger.Error(err, "fresh-start stamp dropped: event copy failed")
 	}
 	return nil
