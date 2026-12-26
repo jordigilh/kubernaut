@@ -137,11 +137,11 @@ func (h *ConsoleSessionTranscriptHandler) emitOutcome(r *http.Request, user, ses
 }
 
 // parseSessionTranscriptQuery validates the bounded query surface (SI-10,
-// #2825 conventions): exactly after and tail are accepted, each at most
-// once, never silently. A supplied-but-empty value is a malformed request,
-// never an omitted filter; a malformed raw query encoding is a 400. The
-// session ID path segment shares the service validator so every caller
-// holds one contract.
+// #2825 conventions, #2950 cursor): exactly after, tail and cursor are
+// accepted, each at most once, never silently. A supplied-but-empty value
+// is a malformed request, never an omitted filter; a malformed raw query
+// encoding is a 400. The session ID path segment shares the service
+// validator so every caller holds one contract.
 func parseSessionTranscriptQuery(r *http.Request, sessionID string) (sessiontranscript.Query, error) {
 	// URL.Query() silently drops undecodable pairs; parsing the raw query
 	// rejects malformed encodings (e.g. ?after=%ZZ) instead of accepting a
@@ -150,7 +150,7 @@ func parseSessionTranscriptQuery(r *http.Request, sessionID string) (sessiontran
 	if parseErr != nil {
 		parseErr = fmt.Errorf("%w: malformed query encoding", sessiontranscript.ErrInvalidQuery)
 	}
-	allowed := map[string]bool{"after": true, "tail": true}
+	allowed := map[string]bool{"after": true, "tail": true, "cursor": true}
 	query := sessiontranscript.Query{}
 	for key, items := range values {
 		if !allowed[key] || len(items) != 1 {
@@ -160,27 +160,26 @@ func parseSessionTranscriptQuery(r *http.Request, sessionID string) (sessiontran
 	// A SUPPLIED key with an empty value is a malformed request, not an
 	// "omitted" filter (#2825 D2); only genuinely absent keys keep defaults.
 	if raw, present := values["after"]; present {
-		if raw[0] == "" {
-			return query, fmt.Errorf("%w: after must not be empty when supplied", sessiontranscript.ErrInvalidQuery)
-		}
-		parsed, err := time.Parse(time.RFC3339, raw[0])
+		parsed, err := parseSuppliedAfter(raw[0])
 		if err != nil {
-			return query, fmt.Errorf("%w: after must be an RFC3339 timestamp", sessiontranscript.ErrInvalidQuery)
+			return query, err
 		}
 		query.After = parsed
 	}
 	if raw, present := values["tail"]; present {
-		if raw[0] == "" {
-			return query, fmt.Errorf("%w: tail must be an integer", sessiontranscript.ErrInvalidQuery)
-		}
-		tail, err := strconv.Atoi(raw[0])
+		tail, err := parseSuppliedTail(raw[0])
 		if err != nil {
-			return query, fmt.Errorf("%w: tail must be an integer", sessiontranscript.ErrInvalidQuery)
-		}
-		if tail < 1 || tail > sessiontranscript.MaxTailLimit {
-			return query, fmt.Errorf("%w: tail must be between 1 and %d", sessiontranscript.ErrInvalidQuery, sessiontranscript.MaxTailLimit)
+			return query, err
 		}
 		query.Tail = tail
+	}
+	if raw, present := values["cursor"]; present {
+		if raw[0] == "" {
+			return query, fmt.Errorf("%w: cursor must not be empty when supplied", sessiontranscript.ErrInvalidQuery)
+		}
+		// Shape validation lives in the service validator (one contract for
+		// every caller); the value rides the query verbatim.
+		query.Cursor = raw[0]
 	}
 	if parseErr != nil {
 		return query, parseErr
@@ -191,11 +190,42 @@ func parseSessionTranscriptQuery(r *http.Request, sessionID string) (sessiontran
 		SessionID: sessionID,
 		After:     query.After,
 		Tail:      query.Tail,
+		Cursor:    query.Cursor,
 	})
 	if err != nil {
 		return query, err
 	}
 	return validated, nil
+}
+
+// parseSuppliedAfter parses one supplied after value: empty is a
+// malformed request, never an omitted filter (#2825 D2).
+func parseSuppliedAfter(raw string) (time.Time, error) {
+	if raw == "" {
+		return time.Time{}, fmt.Errorf("%w: after must not be empty when supplied", sessiontranscript.ErrInvalidQuery)
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: after must be an RFC3339 timestamp", sessiontranscript.ErrInvalidQuery)
+	}
+	return parsed, nil
+}
+
+// parseSuppliedTail parses one supplied tail value: empty or non-integer
+// is a malformed request; the window bound is enforced against the
+// service's maximum.
+func parseSuppliedTail(raw string) (int, error) {
+	if raw == "" {
+		return 0, fmt.Errorf("%w: tail must be an integer", sessiontranscript.ErrInvalidQuery)
+	}
+	tail, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%w: tail must be an integer", sessiontranscript.ErrInvalidQuery)
+	}
+	if tail < 1 || tail > sessiontranscript.MaxTailLimit {
+		return 0, fmt.Errorf("%w: tail must be between 1 and %d", sessiontranscript.ErrInvalidQuery, sessiontranscript.MaxTailLimit)
+	}
+	return tail, nil
 }
 
 // lenientAfter extracts a valid after marker for attribution-only audit
