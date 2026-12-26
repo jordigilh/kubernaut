@@ -159,6 +159,38 @@ var _ = Describe("UT-AF-2950-WALK: backward-paging walk parity (#2950)", func() 
 			"the tie-group page below the edge must carry the full read's ids (nil slot consumed seq 0, so a=seq1, b=seq2)")
 		Expect(page2.Completeness).To(Equal(sessiontranscript.CompletenessComplete))
 	})
+
+	It("UT-AF-2950-004b [SC-2/SC-4a]: out-of-order appends partition exactly under the cursor walk", func() {
+		// GetTranscript fetches full history precisely because appends can
+		// arrive out of order (#2908); the cursor bound is positional over
+		// that same stored order. The walk must partition the store exactly
+		// regardless of monotonicity.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEventParts(sessionID, "alice@corp", "inv-1", base, text("e0"))                  // E0(T)
+		appendEventParts(sessionID, "alice@corp", "inv-x", base.Add(-time.Minute), text("x")) // X(T-1), out-of-order
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(time.Minute), text("e1"))
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(2*time.Minute), text("e2"))
+		stSvc := newTranscriptService()
+
+		full := collect(readPage(stSvc, sessionID, "", 10))
+		Expect(full).To(HaveLen(4))
+
+		walked := make(map[string]string, 4)
+		cursor := ""
+		for {
+			page := readPage(stSvc, sessionID, cursor, 2)
+			for id, txt := range collect(page) {
+				Expect(walked).NotTo(HaveKey(id), "pages must be disjoint: id %q served twice", id)
+				walked[id] = txt
+			}
+			if page.Completeness != sessiontranscript.CompletenessTruncated || len(page.Events) == 0 {
+				break
+			}
+			cursor = page.Events[0].MessageID
+		}
+		Expect(walked).To(Equal(full), "the out-of-order store must partition exactly: identical ids, identical texts")
+	})
 })
 
 type allowAllAuthorizer2950 struct{}

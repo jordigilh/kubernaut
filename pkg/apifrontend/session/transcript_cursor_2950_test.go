@@ -33,7 +33,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
 )
 
-// IT-AF-2950-STORE: GetTranscript backward-paging cursor resolution and
+// UT-AF-2950: GetTranscript backward-paging cursor resolution and
 // windowing (#2950, BR-INTERACTIVE-013 amendment, SC-4a). Real
 // InMemoryService delegate; no session-store mocks. The cursor is a
 // previously served message_id (sessiontranscript.MessageID) — the
@@ -124,8 +124,8 @@ var _ = Describe("IT-AF-2950-STORE: GetTranscript backward-paging cursor (#2950)
 	It("UT-AF-2950-003 [SC-2]: a tie group spanning a page edge keeps live numbering", func() {
 		sessionID := createSession("alice@corp")
 		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-		appendEvent(sessionID, "alice@corp", "inv-1", base)             // E0: group seq 0
-		appendEvent(sessionID, "alice@corp", "inv-1", base)             // E1: group seq 1
+		appendEvent(sessionID, "alice@corp", "inv-1", base)                  // E0: group seq 0
+		appendEvent(sessionID, "alice@corp", "inv-1", base)                  // E1: group seq 1
 		appendEvent(sessionID, "alice@corp", "inv-1", base.Add(time.Minute)) // E2: own group
 
 		// Page 1 (tail=1): [E2], truncated; the tie group's base advanced

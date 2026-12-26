@@ -977,7 +977,7 @@ paths:
             pattern: '^st-[0-9a-f]{32}$'
       responses:
         "200":
-          description: Transcript window; state=success with events, state=empty for a resolvable session with zero events after the floor (never an empty stand-in for a missing session)
+          description: Transcript window; state=success with events, state=empty for a resolvable session with zero events after the floor and below the cursor bound, when supplied (never an empty stand-in for a missing session)
           content:
             application/json:
               schema:

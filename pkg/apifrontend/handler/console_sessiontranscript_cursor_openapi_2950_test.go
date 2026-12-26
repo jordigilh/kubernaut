@@ -46,6 +46,13 @@ var _ = Describe("IT-AF-2950-OPENAPI: cursor contract conformance", func() {
 				cursorSeen = true
 				Expect(param.Value.In).To(Equal("query"))
 				Expect(param.Value.Required).To(BeFalse())
+				Expect(param.Value.Schema).NotTo(BeNil())
+				Expect(param.Value.Schema.Value).NotTo(BeNil())
+				// The pinned SI-10 shape: dropping or loosening the
+				// pattern must fail here, not surface to the console
+				// adapter as an unbounded string.
+				Expect(param.Value.Schema.Value.Pattern).To(Equal(`^st-[0-9a-f]{32}$`),
+					"the spec must pin the cursor to the wire message_id shape")
 			}
 		}
 		Expect(cursorSeen).To(BeTrue(), "the spec must declare the cursor query parameter")
