@@ -114,6 +114,9 @@
         "web-origins",
         "groups",
         "kubernaut-apifrontend-audience"
+      ],
+      "optionalClientScopes": [
+        "offline_access"
       ]
     },
     {
@@ -369,6 +372,15 @@
           }
         }
       ]
+    },
+    {
+      "name": "offline_access",
+      "description": "OpenID Connect scope: offline_access. Hand-authored realm imports don't auto-seed Keycloak's standard scopes. Grants offline-token minting for console oauth2-proxy session refresh (#2941). No mappers; offline token issuance is core Keycloak behavior.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      }
     }
   ],
   "groups": [
@@ -404,6 +416,9 @@
   "users": [
     {
       "username": "sre-user",
+      "realmRoles": [
+        "offline_access"
+      ],
       "enabled": true,
       "email": "sre-user@kubernaut.ai",
       "emailVerified": true,
@@ -422,6 +437,9 @@
     },
     {
       "username": "approver-user",
+      "realmRoles": [
+        "offline_access"
+      ],
       "enabled": true,
       "email": "approver-user@kubernaut.ai",
       "emailVerified": true,
@@ -440,6 +458,9 @@
     },
     {
       "username": "reader-user",
+      "realmRoles": [
+        "offline_access"
+      ],
       "enabled": true,
       "email": "reader-user@kubernaut.ai",
       "emailVerified": true,
