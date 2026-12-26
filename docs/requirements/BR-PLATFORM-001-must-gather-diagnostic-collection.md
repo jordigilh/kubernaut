@@ -364,7 +364,7 @@ kubectl run kubernaut-must-gather \
 
 **Directory Structure**:
 ```
-must-gather-<timestamp>/
+kubernaut-must-gather-<YYYYMMDD-HHMMSS>-<PID>/
 ├── cluster-scoped/
 │   ├── nodes.yaml
 │   ├── clusterroles.yaml
@@ -395,7 +395,7 @@ must-gather-<timestamp>/
 
 **Archive Format**:
 - **Compression**: gzip compressed tarball (`.tar.gz`)
-- **Naming**: `kubernaut-must-gather-<cluster-name>-<timestamp>.tar.gz`
+- **Naming**: `kubernaut-must-gather-<YYYYMMDD-HHMMSS>-<PID>.tar.gz` (PID suffix separates same-second host runs; containerized runs all run gather as PID 1, so they require distinct output directories — issue #2877)
 - **Max Size**: 500MB uncompressed (configurable with warnings)
 - **Integrity**: Include SHA256 checksum file (`SHA256SUMS`)
 
@@ -578,7 +578,7 @@ cmd/must-gather/
 The `utils/checksum.sh` script generates SHA256 checksums for archive integrity verification:
 ```bash
 # Generate SHA256SUMS file for all collected files
-cd must-gather-<timestamp>/
+cd kubernaut-must-gather-<YYYYMMDD-HHMMSS>-<PID>/
 find . -type f -exec sha256sum {} \; > SHA256SUMS
 ```
 
