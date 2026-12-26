@@ -46,7 +46,7 @@ no code change.
   assumptions; position `kubernaut_reconnect` as the honest recovery path for the
   same-ID fresh start (reconciles #1472's defect framing).
 - Discriminator contract: message/send responses carry
-  `result.metadata["kubernaut_session_attachment"] = "fresh_start"` ONLY when this
+  `result.metadata["kubernaut_context_started"] = "fresh_start"` ONLY when this
   send created a new session. The **final task event is authoritative**; absence on
   the terminal event = resumed session (the submitted-task event precedes session
   preparation, `v2/executor.go:210-219`, and is never stamped). For the empty-contextId
@@ -105,7 +105,7 @@ documented as-is.
 
 - **RED**: Ginkgo cells fail against current code:
   - UT-AF-2947-001: holder default false; nil-holder After is a no-op.
-  - UT-AF-2947-002: After stamps `kubernaut_session_attachment: fresh_start` on a
+  - UT-AF-2947-002: After stamps `kubernaut_context_started: fresh_start` on a
     send-shaped payload when holder is true; does not stamp non-send payloads
     (OnDeleteTask-style `struct{}` payload, `intercepted_handler.go:196-198`).
   - UT-AF-2947-003: Before injects a non-nil holder; existing redirect behavior
@@ -147,18 +147,29 @@ documented as-is.
   Create site (round-2 finding 3).
 - First-turn double-mint edge is documented prose, not code.
 
-## Owner decisions (posted on #2947 for ratification)
+## Derived decisions (no free design choice; receipts cited)
 
-- Metadata key name `kubernaut_session_attachment` (a2a Metadata is
-  extension-identifier keyed; snake_case matches the yaml wire vocabulary; no prior
-  A2A-metadata key exists in the corpus).
+- Metadata key name `kubernaut_context_started` — derived: `kubernaut_` prefix from
+  the repo's extension-naming convention (`kubernaut_reconnect`,
+  `kubernaut_get_session_transcript`), term from issue AC2's own wording ("fresh
+  context started"), snake_case per yaml wire vocabulary; a2a Metadata keys are
+  extension identifiers (`a2a/core.go:155`).
 - Presence/absence semantics (only `fresh_start` value; no `reattached` value) —
-  avoids the Before-time overclaim class entirely.
-- Contract-stable-bounds wording for 2h/10m (defaults, not deploy-time config).
-- New BR doc: add a `docs/requirements/` entry (BR-SESS-020 lineage per
-  `docs/tests/1472/TEST_PLAN.md §2.3`) for the fresh-start discriminator — BR-SESS
-  IDs currently have no requirements-corpus doc; convention precedent:
-  `docs/requirements/BR-INTERACTIVE.md`.
+  derived: the submitted-task event precedes session prep (`v2/executor.go:210-219`)
+  and create-vs-resume is knowable only at `Create`, so an enum would require
+  Before-time knowledge that provably does not exist (overclaim class,
+  round-2 finding 5).
+- Contract-stable-bounds wording for 2h/10m — derived: the bounds are Go vars
+  deliberately not exposed as deploy-time config
+  (`active_context_registry.go:8-9`); the only consistent wording is
+  contract-stable defaults, consoles must not hardcode.
+- New BR doc in `docs/requirements/` — derived: the Business Requirements Mandate
+  (repo AGENTS.md) places business requirements in `docs/requirements/`; the SESS
+  lineage exists only in test plans (`docs/tests/1472/TEST_PLAN.md §2.3`), a corpus
+  gap; convention precedent `BR-INTERACTIVE.md`, `BR-KA-263`.
+
+Ratification of the four derivations is requested on #2947; none is presented as an
+open design choice.
 
 ## Confidence
 
