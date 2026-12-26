@@ -54,8 +54,19 @@ OPERATOR_NAMESPACE="kubernaut-operator-system"
 # subprocess, and bash arrays cannot cross that boundary via export (only
 # scalars can) -- confirmed by direct repro during this change.
 EXTRA_NAMESPACES_CSV=""
+# Issue #2877: the PID suffix makes same-second concurrency safe. The old
+# second-resolution timestamp let two runs started in the same second with
+# the same --dest-dir share COLLECTION_NAME and sweep each other's output
+# (including the archive gate's delete). PID is chosen over a UUID because
+# it adds no external tool dependency (uuidgen is not guaranteed in the
+# image) and keeps names lexicographically sortable by timestamp. Same-host
+# concurrent runs have distinct PIDs. Containerized runs are NOT separated
+# by the suffix: gather is the container entrypoint (PID 1 in every
+# container), so two same-second containers sharing a bind-mounted dest-dir
+# build the same name -- containerized runs avoid collisions by giving each
+# run its own OutputDir (e.g. /tmp/kubernaut-must-gather/{service}/{cluster}).
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-COLLECTION_NAME="kubernaut-must-gather-${TIMESTAMP}"
+COLLECTION_NAME="kubernaut-must-gather-${TIMESTAMP}-$$"
 
 # Parse command-line arguments
 while [[ $# -gt 0 ]]; do
@@ -124,6 +135,10 @@ while [[ $# -gt 0 ]]; do
         *)
             echo "Error: Unknown option: $1"
             echo "Use --help for usage information"
+            # Fixed-string status lines (#2938-on-#2937): the CI publisher
+            # extracts ONLY lines matching ^MUST-GATHER-STATUS: reason=[a-z-]+$
+            # from the run log -- never variable content.
+            echo "MUST-GATHER-STATUS: reason=invalid-arguments"
             exit 1
             ;;
     esac
@@ -261,6 +276,7 @@ if [ "${SANITIZE_ENABLED}" = "true" ]; then
     if ! bash "${SANITIZERS_DIR}/sanitize-all.sh" "${COLLECTION_DIR}"; then
         echo "ERROR: Sanitization failed. Aborting -- refusing to archive unsanitized diagnostic data."
         echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+        echo "MUST-GATHER-STATUS: reason=sanitization-refused"
         exit 1
     fi
 fi
@@ -292,6 +308,7 @@ rm -f "${PRESANITIZE_LIST_FILE}"
 if [ "${PRESANITIZE_SWEEP_STATUS}" -ne 0 ]; then
     echo "ERROR: Failed to sweep ${COLLECTION_DIR} for unsanitized leftovers; refusing to continue."
     echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+    echo "MUST-GATHER-STATUS: reason=leftover-sweep-failed"
     exit 1
 fi
 if [ "${PRESANITIZE_COUNT}" -gt 0 ]; then
@@ -381,8 +398,10 @@ if [ "${SANITIZE_ENABLED}" = "true" ]; then
     if [ "${BETTERLEAKS_STATUS}" -ne 0 ] || [ "${BETTERLEAKS_STATE}" != "complete" ] || [ "${BETTERLEAKS_FINDINGS}" != "0" ]; then
         if [ "${BETTERLEAKS_STATE}" = "complete" ] && [ -n "${BETTERLEAKS_FINDINGS}" ] && [ "${BETTERLEAKS_FINDINGS}" != "0" ]; then
             echo "ERROR: secret scanner (betterleaks) found credentials in the sanitized collection. Refusing to ship. Report: ${BETTERLEAKS_REPORT} (locations only, secrets redacted -- handle securely)."
+            echo "MUST-GATHER-STATUS: reason=secret-scan-refused"
         else
             echo "ERROR: secret scanner (betterleaks) verification did not complete (exit ${BETTERLEAKS_STATUS}; no complete findings report was produced). Refusing to ship without scanner verification."
+            echo "MUST-GATHER-STATUS: reason=secret-scan-incomplete"
         fi
         echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
         exit 1
@@ -407,8 +426,15 @@ ARCHIVE_NAME="${COLLECTION_NAME}.tar.gz"
 # CodeRabbit PR #2876: neutralize inherited TAR_OPTIONS at creation too --
 # an inherited option (e.g. a conflicting quoting-style) can force creation
 # failure into the fail-open fallback below.
+ARCHIVE_CREATE_FAILED=0
 env -u TAR_OPTIONS tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/dev/null || {
+    ARCHIVE_CREATE_FAILED=1
+    # Delete any partial archive: it never passed the gate, and a partial
+    # that lists cleanly must not be shippable by the CI publisher while
+    # this run's status says archive-creation-failed (synthesis #2937).
+    rm -f "${DEST_DIR}/${ARCHIVE_NAME}"
     echo "Warning: Failed to create archive, leaving uncompressed directory"
+    echo "MUST-GATHER-STATUS: reason=archive-creation-failed"
     echo "WARNING: ${COLLECTION_DIR} is the deliverable. Leftover .pre-sanitize/.sanitizing files were swept before this point; with sanitization enabled (the default), its contents were sanitized as well. The archive-level verification below cannot run."
 }
 
@@ -416,7 +442,9 @@ env -u TAR_OPTIONS tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${CO
 # .pre-sanitize/.sanitizing leftovers, and the gate itself must be able to
 # READ the archive -- an unreadable/truncated tar.gz fails closed too (a
 # listing that cannot be produced proves nothing about its contents).
-if [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
+# Skipped when creation failed: a partial archive could otherwise list
+# cleanly and emit reason=ok with no shippable bundle (fresh-eyes #2937).
+if [ "${ARCHIVE_CREATE_FAILED}" -eq 0 ] && [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
     # CodeRabbit PR #2876: neutralize inherited TAR_OPTIONS and pin the
     # listing format -- an inherited --quoting-style=shell-always makes tar
     # emit 'name.sanitizing' (quoted), defeating the suffix grep while
@@ -425,6 +453,7 @@ if [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
     ARCHIVE_LISTING=$(env -u TAR_OPTIONS tar --quoting-style=literal -tzf "${DEST_DIR}/${ARCHIVE_NAME}") || ARCHIVE_LISTING_STATUS=$?
     if [ "${ARCHIVE_LISTING_STATUS}" -ne 0 ]; then
         echo "ERROR: Failed to verify archive contents (archive unreadable -- tar error above). Refusing to ship; deleting archive."
+        echo "MUST-GATHER-STATUS: reason=archive-gate-refused"
         if [ "${SANITIZE_ENABLED}" = "true" ]; then
             echo "NOTE: the collection directory ${COLLECTION_DIR} was sanitized and swept before packaging; it remains usable -- re-archive it, do not recollect."
         else
@@ -438,6 +467,7 @@ if [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
     ARCHIVE_LEFTOVERS=$(printf '%s\n' "${ARCHIVE_LISTING}" | grep -E '\.(pre-sanitize|sanitizing)$' || true)
     if [ -n "${ARCHIVE_LEFTOVERS}" ]; then
         echo "ERROR: Archive contains unsanitized .pre-sanitize/.sanitizing files. Refusing to ship; deleting archive."
+        echo "MUST-GATHER-STATUS: reason=archive-gate-refused"
         rm -f "${DEST_DIR}/${ARCHIVE_NAME}"
         exit 1
     fi
@@ -449,6 +479,11 @@ echo ""
 echo "=========================================="
 echo "Collection Complete!"
 echo "=========================================="
+# ok only when the archive was created AND passed the gate -- the
+# fail-open no-archive path already emitted archive-creation-failed.
+if [ "${ARCHIVE_CREATE_FAILED}" -eq 0 ] && [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
+    echo "MUST-GATHER-STATUS: reason=ok"
+fi
 echo "Archive: ${DEST_DIR}/${ARCHIVE_NAME}"
 echo "Size: ${ARCHIVE_SIZE}"
 echo "Duration: ${DURATION} seconds"

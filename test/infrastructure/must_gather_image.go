@@ -148,8 +148,9 @@ func RunMustGatherImage(ctx context.Context, opts RunMustGatherImageOptions, wri
 	// the E2E suites' GinkgoWriter never reaches the job log in multi-proc
 	// mode, and the container is --rm'd. Persist it beside the collection
 	// directory (gather.sh archives only the COLLECTION_NAME subdirectory,
-	// so it never enters the bundle or faces the AU-9 gate), where the
-	// existing artifact upload picks it up.
+	// so it never enters the bundle or faces the AU-9 gate). The log stays
+	// runner-local: the CI publisher ships only the strict-format
+	// MUST-GATHER-STATUS lines extracted from it, never this raw log.
 	runLogPath := filepath.Join(opts.OutputDir, "must-gather-run.log")
 	runLog, logErr := os.OpenFile(runLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if logErr != nil {

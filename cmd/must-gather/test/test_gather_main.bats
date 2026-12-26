@@ -28,6 +28,10 @@ teardown() {
         --dest-dir="${TEST_TEMP_DIR}" \
         --no-sanitize
 
+    # Success path emits the structured producer status (#2938 finding on
+    # #2937): the publisher ships this line, never raw log content.
+    [[ "${output}" == *"MUST-GATHER-STATUS: reason=ok"* ]]
+
     # Verify timestamped directory allows incident correlation
     local collection_dirs=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -type d -name "kubernaut-must-gather-*" | wc -l)
     [ "$collection_dirs" -ge 1 ]
@@ -72,6 +76,49 @@ teardown() {
     printf '%s' "$output" | jq -e '.exit_code == 7 and .http_status == "000" and (.stderr | contains("[REDACTED]"))'
     jq -e '.sanitization_enabled == true' "${collection_dir}/collection-metadata.json"
     ! grep -rF "$credential" "${collection_dir}"
+}
+
+@test "IT-MG-2877-004 [BR-PLATFORM-001]: concurrent same-second collections get exclusive output locations" {
+    # Issue #2877: COLLECTION_NAME was second-resolution, so two runs started
+    # in the same second with the same --dest-dir shared the collection
+    # directory and archive path and swept each other's output. Freeze the
+    # timestamp and run twice: both collections must survive intact.
+    create_mock_crd_response
+    create_mock_pod_list
+    create_mock_events
+    mock_kubectl
+
+    # Mock date: pin the collection timestamp format, pass everything else
+    # through so rfc-3339 / epoch calls keep working.
+    cat > "${TEST_TEMP_DIR}/bin/date" <<'MOCK'
+#!/bin/bash
+if [ "${1:-}" = "+%Y%m%d-%H%M%S" ]; then
+    echo "20260123-120000"
+    exit 0
+fi
+exec /bin/date "$@"
+MOCK
+    chmod +x "${TEST_TEMP_DIR}/bin/date"
+    export PATH="${TEST_TEMP_DIR}/bin:${PATH}"
+
+    run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}" --no-sanitize
+    assert_success
+    run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}" --no-sanitize
+    assert_success
+
+    # Two same-second runs must produce two distinct collection directories
+    # and two distinct archives -- neither run swept the other.
+    local dirs archives
+    dirs=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -type d -name "kubernaut-must-gather-20260123-120000*" | wc -l)
+    [ "${dirs}" -eq 2 ]
+    archives=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -type f -name "kubernaut-must-gather-20260123-120000*.tar.gz" | wc -l)
+    [ "${archives}" -eq 2 ]
+
+    # Both collections survive intact.
+    local dir
+    for dir in $(find "${TEST_TEMP_DIR}" -maxdepth 1 -type d -name "kubernaut-must-gather-20260123-120000*"); do
+        assert_file_exists "${dir}/collection-metadata.json"
+    done
 }
 
 @test "BR-PLATFORM-001.3: Support engineer can collect extended time windows for intermittent issues" {
@@ -373,6 +420,7 @@ EOF
     # otherwise still pass).
     assert_failure
     [[ "${output}" == *"secret scanner (betterleaks) found credentials"* ]]
+    [[ "${output}" == *"MUST-GATHER-STATUS: reason=secret-scan-refused"* ]]
     local tarball
     tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
     [ -z "${tarball}" ]
@@ -470,6 +518,7 @@ EOF
         run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
         assert_failure
         [[ "${output}" == *"secret scanner (betterleaks) verification did not complete"* ]]
+        [[ "${output}" == *"MUST-GATHER-STATUS: reason=secret-scan-incomplete"* ]]
         local tarball
         tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
         [ -z "${tarball}" ]
