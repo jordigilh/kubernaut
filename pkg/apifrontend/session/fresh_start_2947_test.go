@@ -38,4 +38,16 @@ var _ = Describe("FreshStartDecision (#2947, BR-SESS-026)", func() {
 			"nil-holder branch must not panic or fabricate a decision")
 		Expect(session.FreshStartDecisionFromContext(context.Background())).To(BeNil())
 	})
+
+	It("UT-AF-2947-004c: a rejected Create never marks the decision (no overclaim)", func() {
+		ctx, decision := session.WithFreshStartDecision(context.Background())
+
+		_, err := svc.Create(ctx, &adksession.CreateRequest{
+			AppName: "kubernaut-apifrontend", UserID: "carol", SessionID: "Invalid_Session_ID!",
+		})
+		Expect(err).To(HaveOccurred(),
+			"invalid session ID must be rejected before delegate Create")
+		Expect(decision.Started()).To(BeFalse(),
+			"a Create that never produced a session must not mark fresh start")
+	})
 })

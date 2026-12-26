@@ -222,10 +222,6 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	}
 
 	crdName := req.SessionID
-
-	// #2947, BR-SESS-026: this Create is the fresh-start ground truth — the
-	// same site the session.created audit event fires from.
-	FreshStartDecisionFromContext(ctx).MarkStarted()
 	if crdName == "" {
 		crdName = fmt.Sprintf("isess-%d", time.Now().UnixNano())
 	}
@@ -241,6 +237,11 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	if err != nil {
 		return nil, fmt.Errorf("delegate create: %w", err)
 	}
+
+	// #2947, BR-SESS-026: a session now exists — this is the fresh-start
+	// ground truth, marked after delegate success so a failed Create never
+	// overclaims (late failures past this point underclaim, never overclaim).
+	FreshStartDecisionFromContext(ctx).MarkStarted()
 
 	// Early-CRD linkage + per-CRD phase lock (OCR round-7 pass-4/5): see
 	// linkedTaskCRDMode for the linkage contract. acquireLinkageLock
