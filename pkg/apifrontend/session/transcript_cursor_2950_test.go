@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -169,6 +170,27 @@ var _ = Describe("UT-AF-2950: GetTranscript backward-paging cursor (#2950)", fun
 			"an unresolvable cursor is an honest not_found — never an empty-but-successful page")
 	})
 
+	It("UT-AF-2950-004c [SI-10]: a malformed cursor fails closed at the exported seam without echoing the raw value", func() {
+		// The seam (exported through SessionStore) must reject a malformed
+		// cursor itself, fail closed not_found, and never echo the raw
+		// value — it is unvalidated client input of unbounded length.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEvent(sessionID, "alice@corp", "inv-1", base)
+
+		raw := "not-a-cursor-with-" + strings.Repeat("x", 300) + "-padding"
+		_, err := svc.GetTranscript(ctx, session.TranscriptRequest{
+			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 5, Cursor: raw,
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, adksession.ErrNotFound)).To(BeTrue(),
+			"a malformed cursor is an honest not_found, never an empty-but-successful page")
+		Expect(err.Error()).NotTo(ContainSubstring(raw),
+			"the seam error classifies by shape and length, never echoing raw unvalidated input")
+		Expect(err.Error()).NotTo(ContainSubstring(strings.Repeat("x", 40)),
+			"no run of the raw value rides the error")
+	})
+
 	It("UT-AF-2950-005 [SC-4a]: the cursor composes with the after floor (floor first, then bound, then tail)", func() {
 		sessionID := createSession("alice@corp")
 		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
@@ -214,7 +236,10 @@ var _ = Describe("UT-AF-2950: GetTranscript backward-paging cursor (#2950)", fun
 		// Cross-package guard (TranscriptDefaultTail precedent): the
 		// session package cannot import sessiontranscript (cycle via
 		// crdSessionSource), so its cursor-resolution composite is a
-		// mirror. This test pins the mirror to the production composite.
+		// mirror. This test pins the mirror to the production composite
+		// AND the shape mirrors to each other: the seam's cursorIDShape
+		// must accept exactly the ids sessiontranscript's validator
+		// accepts and reject exactly what it rejects.
 		samples := []struct {
 			inv string
 			ts  time.Time
@@ -225,8 +250,24 @@ var _ = Describe("UT-AF-2950: GetTranscript backward-paging cursor (#2950)", fun
 			{"inv-other", base2950.Add(time.Minute), 42},
 		}
 		for _, s := range samples {
-			Expect(session.CursorMessageID(s.inv, s.ts, s.seq)).To(Equal(sessiontranscript.MessageID(s.inv, s.ts, s.seq)),
+			id := sessiontranscript.MessageID(s.inv, s.ts, s.seq)
+			Expect(session.CursorMessageID(s.inv, s.ts, s.seq)).To(Equal(id),
 				"cursor resolution must recompute the exact composite the projection served")
+			// The seam must resolve what the projection would serve.
+			Expect(session.CursorShapeValid(id)).To(BeTrue(),
+				"the seam's shape mirror must accept every wire message_id")
+		}
+		for _, malformed := range []string{
+			"deadbeefdeadbeefdeadbeefdeadbeef",
+			"st-DEADBEEFDEADBEEFDEADBEEFDEADBEEF",
+			"st-deadbeef",
+			"st-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+			sessiontranscript.MessageID("inv-1", base2950, 0) + "00",
+		} {
+			_, err := sessiontranscript.ValidateQuery(sessiontranscript.Query{SessionID: "sess-1", Cursor: malformed})
+			Expect(err).To(HaveOccurred(), "validator rejects %q", malformed)
+			Expect(session.CursorShapeValid(malformed)).To(BeFalse(),
+				"the seam's shape mirror must reject exactly what the validator rejects")
 		}
 	})
 })

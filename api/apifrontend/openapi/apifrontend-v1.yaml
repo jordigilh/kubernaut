@@ -2634,11 +2634,17 @@ components:
           type: string
           enum: [complete, truncated]
           description: >-
-            truncated when the tail window cut events that satisfy the
-            after floor (those events are unreachable; no backward paging
-            exists); complete otherwise. Never-emitted state subset for this
-            read: loading (client-only), partial and stale (this read has
-            no paging or freshness semantics).
+            truncated while older floor-passing events remain below this
+            page; continue the walk with cursor set to the page's oldest
+            message_id until complete. complete when no older
+            floor-passing events remain (a walk legitimately reaching the
+            after floor or the bottom of the store serves state=empty,
+            complete). Non-projecting stored entries never strand the
+            walk: state-only entries occupy no window slot, and a window
+            that would hold only non-projecting entries collapses to the
+            last projectable one — a page never serves an empty truncated
+            body. Never-emitted state subset for this read: loading
+            (client-only), partial and stale.
         events:
           type: array
           items:

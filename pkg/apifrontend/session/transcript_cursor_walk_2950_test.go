@@ -92,6 +92,16 @@ var _ = Describe("UT-AF-2950-WALK: backward-paging walk parity (#2950)", func() 
 		return ids
 	}
 
+	// idOfText looks up the message_id a full read assigned to one text.
+	idOfText := func(full map[string]string, txt string) string {
+		for id, t := range full {
+			if t == txt {
+				return id
+			}
+		}
+		return ""
+	}
+
 	BeforeEach(func() {
 		scheme := newScheme()
 		k8s := newFakeClient(scheme)
@@ -264,6 +274,197 @@ var _ = Describe("UT-AF-2950-WALK: backward-paging walk parity (#2950)", func() 
 		pageEmpty := readPage(stSvc, sessionID, a1ID, 10)
 		Expect(pageEmpty.Events).To(BeEmpty())
 		Expect(pageEmpty.Completeness).To(Equal(sessiontranscript.CompletenessComplete))
+	})
+
+	// appendStateOnly stores a nil-Content (state-only) event: zero parts,
+	// projects nothing, consumes no sequence.
+	appendStateOnly := func(sessionID, inv string, ts time.Time) {
+		getResp, err := svc.Get(ctx, &adksession.GetRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: sessionID})
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		evt := adksession.NewEvent(ctx, inv)
+		evt.Timestamp = ts
+		ExpectWithOffset(1, svc.AppendEvent(ctx, getResp.Session, evt)).To(Succeed())
+	}
+
+	// appendAllNil stores a non-nil-Content event whose every part is nil:
+	// projects nothing but CONSUMES sequence slots (the #2908 nil-part
+	// numbering contract).
+	appendAllNil := func(sessionID, inv string, ts time.Time, slots int) {
+		getResp, err := svc.Get(ctx, &adksession.GetRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: sessionID})
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		evt := adksession.NewEvent(ctx, inv)
+		parts := make([]*genai.Part, slots)
+		evt.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: parts}}
+		evt.Timestamp = ts
+		ExpectWithOffset(1, svc.AppendEvent(ctx, getResp.Session, evt)).To(Succeed())
+	}
+
+	// walkAll drives the walk to completion; perPage (may be nil) observes
+	// each served page. P5's invariant rides the cells: every non-terminal
+	// page serves at most one event (tail=1), the terminal page may be
+	// empty-complete.
+	walkAll := func(stSvc *sessiontranscript.Service, sessionID string, tail int, perPage func(sessiontranscript.Page)) map[string]string {
+		walked := make(map[string]string)
+		cursor := ""
+		for pages := 0; ; {
+			page := readPage(stSvc, sessionID, cursor, tail)
+			for id, txt := range collect(page) {
+				ExpectWithOffset(1, walked).NotTo(HaveKey(id), "pages must be disjoint: id %q served twice", id)
+				walked[id] = txt
+			}
+			if perPage != nil {
+				perPage(page)
+			}
+			pages++
+			ExpectWithOffset(1, pages).To(BeNumerically("<", 10), "the walk must terminate")
+			if page.Completeness != sessiontranscript.CompletenessTruncated || len(page.Events) == 0 {
+				return walked
+			}
+			cursor = page.Events[0].MessageID
+		}
+	}
+
+	atMostOneEventPerPage := func(page sessiontranscript.Page) {
+		if page.Completeness == sessiontranscript.CompletenessTruncated {
+			ExpectWithOffset(1, page.Events).To(HaveLen(1),
+				"tail=1: every non-terminal walk page serves at most one event")
+		}
+	}
+
+	It("UT-AF-2950-005b [SC-4a]: a walk across a state-only event terminates and reaches every projectable event", func() {
+		// P1 (RED at base): a nil-Content event must not occupy a window
+		// slot — with [A, S(state-only), C] and tail=1, a slot-occupying S
+		// strands page 2 as an empty truncated page with no continuation
+		// key.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEventParts(sessionID, "alice@corp", "inv-1", base, text("a"))
+		appendStateOnly(sessionID, "inv-s", base.Add(time.Second))
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(2*time.Second), text("c"))
+		stSvc := newTranscriptService()
+
+		full := collect(readPage(stSvc, sessionID, "", 10))
+		Expect(full).To(HaveLen(2), "a and c; the state-only event projects nothing")
+		walked := walkAll(stSvc, sessionID, 1, atMostOneEventPerPage)
+		Expect(walked).To(Equal(full), "the walk must reach every projectable event across the state-only event")
+	})
+
+	It("UT-AF-2950-005c [SC-4a]: a walk across an all-nil-parts event terminates with the full read's ids", func() {
+		// P2 (RED at base): an all-nil event consumes sequence slots, so it
+		// cannot be excluded from the window; the cut must collapse to the
+		// last projectable event so no truncated page is ever empty.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEventParts(sessionID, "alice@corp", "inv-1", base, text("a"))
+		appendAllNil(sessionID, "inv-n", base.Add(time.Second), 2) // own tie group
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(2*time.Second), text("c"))
+		stSvc := newTranscriptService()
+
+		full := collect(readPage(stSvc, sessionID, "", 10))
+		Expect(full).To(HaveLen(2), "a and c; the all-nil event projects nothing")
+		walked := walkAll(stSvc, sessionID, 1, atMostOneEventPerPage)
+		Expect(walked).To(Equal(full), "the walk must reach a and c with the full read's ids")
+	})
+
+	It("UT-AF-2950-005c-o [SC-2]: nil slots below a cut advance the group base (offsets accounting)", func() {
+		// P2o (PIN, green at base): N shares A's tie group and lands BELOW
+		// the page-2 cut, so A's sequence must be 2 (N's slots counted in
+		// the offsets) — a regression in eventPartCount/offsets yields 0.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendAllNil(sessionID, "inv-1", base, 2) // same tie group as A
+		appendEventParts(sessionID, "alice@corp", "inv-1", base, text("a"))
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(time.Minute), text("c"))
+		stSvc := newTranscriptService()
+
+		full := collect(readPage(stSvc, sessionID, "", 10))
+		Expect(full).To(HaveLen(2))
+		Expect(full).To(HaveKey(sessiontranscript.MessageID("inv-1", base, 2)),
+			"A's sequence must be 2: the all-nil sibling's slots below the cut advance the group base")
+		walked := walkAll(stSvc, sessionID, 1, atMostOneEventPerPage)
+		Expect(walked).To(Equal(full))
+	})
+
+	It("UT-AF-2950-005d [SC-4a]: a below-cursor set with no projectable events serves an honest empty complete page", func() {
+		// P3 (RED at base): when NOTHING below the cursor projects, the
+		// honest page is empty and complete — an empty truncated page has
+		// no continuation key and strands the walk.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendAllNil(sessionID, "inv-n", base, 2)
+		appendAllNil(sessionID, "inv-n", base.Add(time.Second), 2)
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(2*time.Second), text("c"))
+		stSvc := newTranscriptService()
+
+		page1 := readPage(stSvc, sessionID, "", 1)
+		Expect(page1.Events).To(HaveLen(1))
+		Expect(page1.Completeness).To(Equal(sessiontranscript.CompletenessTruncated))
+
+		page2 := readPage(stSvc, sessionID, page1.Events[0].MessageID, 1)
+		Expect(page2.Events).To(BeEmpty(), "nothing projectable exists below the cursor")
+		Expect(page2.Completeness).To(Equal(sessiontranscript.CompletenessComplete),
+			"an empty truncated page strands the walk; empty complete is the honest terminal page")
+	})
+
+	It("UT-AF-2950-005e [SC-4a]: a state-only entry occupies no window slot (single-read completeness)", func() {
+		// P6 (RED at base via the completeness flag): [S, A] tail=1 must
+		// serve [A] COMPLETE — S is not a window occupant. At base the page
+		// serves [A] TRUNCATED because S consumes the slot.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendStateOnly(sessionID, "inv-s", base)
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(time.Second), text("a"))
+		stSvc := newTranscriptService()
+
+		page := readPage(stSvc, sessionID, "", 1)
+		Expect(collect(page)).To(HaveLen(1), "the state-only entry projects nothing")
+		Expect(page.Completeness).To(Equal(sessiontranscript.CompletenessComplete),
+			"a state-only entry occupies no window slot: A is the only servable event and the page is terminal")
+	})
+
+	It("UT-AF-2950-005f [SC-4a]: a non-projecting event leading a truncated window does not break the walk", func() {
+		// P4 (PIN, green at base): window [N, P2] tail=2 → wire [P2]; the
+		// continuation key is the wire's oldest message_id; next page [P0]
+		// complete. Nothing is skipped: N has no wire shape to lose.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEventParts(sessionID, "alice@corp", "inv-1", base, text("p0"))
+		appendAllNil(sessionID, "inv-n", base.Add(time.Second), 2)
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(2*time.Second), text("p2"))
+		stSvc := newTranscriptService()
+
+		full := collect(readPage(stSvc, sessionID, "", 10))
+		Expect(full).To(HaveLen(2), "p0 and p2; the all-nil event projects nothing")
+
+		page1 := readPage(stSvc, sessionID, "", 2)
+		Expect(collect(page1)).To(HaveLen(1), "the non-projecting leader adds no wire events")
+		Expect(page1.Completeness).To(Equal(sessiontranscript.CompletenessTruncated))
+
+		page2 := readPage(stSvc, sessionID, page1.Events[0].MessageID, 2)
+		Expect(collect(page2)).To(Equal(map[string]string{
+			idOfText(full, "p0"): "p0",
+		}), "the walk continues past the non-projecting leader without loss")
+		Expect(page2.Completeness).To(Equal(sessiontranscript.CompletenessComplete))
+	})
+
+	It("UT-AF-2950-005g [SC-4a]: a plain read skips state-only entries in the window (shared #2903 path)", func() {
+		// R1 (RED at base): the non-cursor read shares the window
+		// composition; [A, S, C] tail=2 must serve [A, C] complete — at
+		// base S consumes a slot and the page serves [C] truncated.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEventParts(sessionID, "alice@corp", "inv-1", base, text("a"))
+		appendStateOnly(sessionID, "inv-s", base.Add(time.Second))
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(2*time.Second), text("c"))
+		stSvc := newTranscriptService()
+		full := collect(readPage(stSvc, sessionID, "", 10))
+
+		page := readPage(stSvc, sessionID, "", 2)
+		Expect(collect(page)).To(Equal(map[string]string{
+			idOfText(full, "a"): "a",
+			idOfText(full, "c"): "c",
+		}), "the state-only entry consumes no window slot on the plain read")
+		Expect(page.Completeness).To(Equal(sessiontranscript.CompletenessComplete))
 	})
 })
 

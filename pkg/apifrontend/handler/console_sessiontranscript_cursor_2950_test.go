@@ -92,5 +92,9 @@ var _ = Describe("IT-AF-2950: transcript read cursor parameter (#2950)", func() 
 		Expect(auditor.events).To(HaveLen(1), "handler-owned audit boundary: exactly one event per cursor read")
 		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleSessionTranscriptRead))
 		Expect(auditor.events[0].Detail["result_state"]).To(Equal("success"))
+		Expect(auditor.events[0].Detail["event_count"]).To(Equal("1"),
+			"the handler must pass the served event count through the audit boundary")
+		Expect(auditor.events[0].Detail["truncated"]).To(Equal("false"),
+			"the handler must pass the served truncation flag through the audit boundary")
 	})
 })

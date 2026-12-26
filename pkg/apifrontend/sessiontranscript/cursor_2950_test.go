@@ -82,6 +82,12 @@ var _ = Describe("UT-AF-2950: transcript read backward-paging cursor (#2950)", f
 		Expect(page.Events).To(HaveLen(1))
 		Expect(auditor.events).To(HaveLen(1), "one audit event per cursor read, same shape as a non-cursor read")
 		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleSessionTranscriptRead))
+		// The served outcome details: the audit must report the
+		// actually-served result, not just any event.
+		Expect(auditor.events[0].Detail["result_state"]).To(Equal("success"))
+		Expect(auditor.events[0].Detail["event_count"]).To(Equal("1"))
+		Expect(auditor.events[0].Detail["session_fingerprint"]).To(HavePrefix("sha256:"))
+		Expect(auditor.events[0].Detail["truncated"]).To(Equal("false"))
 	})
 
 	It("UT-AF-2950-006b [SI-10]: Read passes the validated cursor to the source seam", func() {

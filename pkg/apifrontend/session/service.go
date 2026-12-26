@@ -541,9 +541,26 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 // silent. Dropped head events advance the sequence base of their tie group
 // so replayed message_id values match the live bridge's group-base
 // numbering at every tail size.
+//
+// Non-projecting entries never strand the walk: state-only (nil-Content)
+// events occupy no window slot (zero parts, zero numbering contribution —
+// every servable event stays reachable); events whose parts are all nil
+// consume sequence slots and stay in the window, so the cut instead
+// collapses to the last projectable event — the stored window may then
+// exceed tail entries while the wire serves only projectable events, and a
+// passed set with nothing projectable collapses to an honest empty
+// complete page.
 func composeTranscriptWindow(all []adksession.Event, req TranscriptRequest) (TranscriptResult, error) {
 	bound := len(all)
 	if req.Cursor != "" {
+		// Shape guard at the exported seam: production callers validate via
+		// sessiontranscript.ValidateQuery, but GetTranscript is exported
+		// through SessionStore — a malformed cursor fails closed here in
+		// O(1), classified by shape and length, never echoing the raw
+		// unvalidated value.
+		if !cursorIDShape.MatchString(req.Cursor) {
+			return TranscriptResult{}, fmt.Errorf("transcript cursor (malformed shape, %d bytes): %w", len(req.Cursor), adksession.ErrNotFound)
+		}
 		var err error
 		bound, err = resolveTranscriptCursor(all, req.Cursor)
 		if err != nil {
@@ -554,6 +571,9 @@ func composeTranscriptWindow(all []adksession.Event, req TranscriptRequest) (Tra
 	for i, evt := range all {
 		if i >= bound {
 			break
+		}
+		if evt.Content == nil {
+			continue
 		}
 		if req.After.IsZero() || !evt.Timestamp.Before(req.After) {
 			passed = append(passed, evt)
@@ -571,11 +591,17 @@ func composeTranscriptWindow(all []adksession.Event, req TranscriptRequest) (Tra
 		tail = TranscriptDefaultTail
 	}
 
-	truncated := len(passed) > tail
+	cut := len(passed) - tail
+	if cut < 0 {
+		cut = 0
+	}
+	if last := lastProjectableIndex(passed); last < cut {
+		cut = max(last, 0)
+	}
+	truncated := cut > 0
 	window := passed
 	var offsets map[string]int
 	if truncated {
-		cut := len(passed) - tail
 		window = passed[cut:]
 		offsets = make(map[string]int)
 		for _, evt := range passed[:cut] {
@@ -583,6 +609,27 @@ func composeTranscriptWindow(all []adksession.Event, req TranscriptRequest) (Tra
 		}
 	}
 	return TranscriptResult{Events: window, SeqOffsets: offsets, Truncated: truncated}, nil
+}
+
+// lastProjectableIndex returns the position of the last event in the
+// window set that projects at least one wire event (a non-nil part), or
+// -1 when none does. The window cut never sits above this position: a
+// page ending on non-projecting entries alone has no continuation key and
+// stalls the backward walk (#2950).
+func lastProjectableIndex(events []adksession.Event) int {
+	last := -1
+	for i, evt := range events {
+		if evt.Content == nil {
+			continue
+		}
+		for _, part := range evt.Content.Parts {
+			if part != nil {
+				last = i
+				break
+			}
+		}
+	}
+	return last
 }
 
 // tieGroupKey is the (invocation_id, nanosecond timestamp) tie-group key
@@ -612,6 +659,20 @@ func CursorMessageID(invocationID string, ts time.Time, sequence int) string {
 		"\x1f" + strconv.FormatInt(ts.UTC().UnixNano(), 10) +
 		"\x1f" + strconv.Itoa(sequence)))
 	return cursorMessageIDPrefix + hex.EncodeToString(sum[:16])
+}
+
+// cursorIDShape mirrors sessiontranscript's cursorIDPattern (the import
+// cycle guard documented above): the wire message_id shape, "st-" + 32
+// lowercase hex. Behaviorally pinned by the cursor seam cells
+// (transcript_cursor_2950_test.go): a well-formed id resolves, anything
+// else fails closed not_found in O(1).
+var cursorIDShape = regexp.MustCompile(`^st-[0-9a-f]{32}$`)
+
+// CursorShapeValid reports whether a cursor carries the wire message_id
+// shape. Exported for the cross-package equality pin (the mirror must
+// accept and reject exactly what sessiontranscript's validator does).
+func CursorShapeValid(cursor string) bool {
+	return cursorIDShape.MatchString(cursor)
 }
 
 // resolveTranscriptCursor locates the boundary event for a backward-paging
