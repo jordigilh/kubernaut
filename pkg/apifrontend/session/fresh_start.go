@@ -1,6 +1,9 @@
 package session
 
-import "context"
+import (
+	"context"
+	"sync/atomic"
+)
 
 // ContextStartedMetadataKey is the A2A result-metadata key carrying the
 // fresh-start discriminator (#2947, BR-SESS-026). Presence with value
@@ -21,8 +24,10 @@ type freshStartKey struct{}
 // marks it, SessionInterceptor.After reads it. Holder pattern per
 // pkg/shared/auth/middleware.go WithFailureReasonCapture — a WithValue at
 // Create could never reach After because context.Context is immutable.
+// The flag is atomic: Create runs on the detached producer goroutine while
+// After reads on the consumer goroutine for events enqueued pre-Create.
 type FreshStartDecision struct {
-	started bool
+	started atomic.Bool
 }
 
 // MarkStarted records that this send created a session. Nil-safe: a Create
@@ -31,12 +36,12 @@ func (d *FreshStartDecision) MarkStarted() {
 	if d == nil {
 		return
 	}
-	d.started = true
+	d.started.Store(true)
 }
 
 // Started reports whether a session was created during this send.
 func (d *FreshStartDecision) Started() bool {
-	return d != nil && d.started
+	return d != nil && d.started.Load()
 }
 
 // WithFreshStartDecision injects a fresh-start decision holder into ctx.

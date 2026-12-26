@@ -152,7 +152,11 @@ paths:
         Stream events serialized before session creation MAY lack the key;
         clients must read the final event. The key is scoped to this
         response only; it is not persisted into the session-transcript read
-        projection.
+        projection. The stamp is scoped to the send's own response:
+        `tasks/resubscribe` streams never carry it (clients must not apply
+        the final-event rule there), and the key may persist on the stored
+        task object visible to `tasks/get` — the send response is the
+        authoritative read.
 
         Audit (AU-2/AU-3): every fresh start emits a `session.created` audit
         event for the resulting session_id (= contextId); the transition

@@ -46,7 +46,9 @@ and the contract pins the full behavior for both empty and explicit contextId.
 3. The final task event is authoritative; events serialized before session
    creation may lack the key.
 4. The discriminator is scoped to the send response; it does not persist into
-   the session-transcript read projection.
+   the session-transcript read projection. `tasks/resubscribe` streams never
+   carry it; the send response is the authoritative read.
+   (Contract prose documents both edges.)
 5. Contract prose (`api/apifrontend/openapi/apifrontend-v1.yaml`, `/a2a/invoke`)
    documents the two-window semantics, the contract-stable bounds, the
    discriminator, and the read-missing/send-fresh pairing as intended.
