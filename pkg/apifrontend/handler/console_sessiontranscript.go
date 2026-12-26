@@ -160,25 +160,16 @@ func parseSessionTranscriptQuery(r *http.Request, sessionID string) (sessiontran
 	// A SUPPLIED key with an empty value is a malformed request, not an
 	// "omitted" filter (#2825 D2); only genuinely absent keys keep defaults.
 	if raw, present := values["after"]; present {
-		if raw[0] == "" {
-			return query, fmt.Errorf("%w: after must not be empty when supplied", sessiontranscript.ErrInvalidQuery)
-		}
-		parsed, err := time.Parse(time.RFC3339, raw[0])
+		parsed, err := parseSuppliedAfter(raw[0])
 		if err != nil {
-			return query, fmt.Errorf("%w: after must be an RFC3339 timestamp", sessiontranscript.ErrInvalidQuery)
+			return query, err
 		}
 		query.After = parsed
 	}
 	if raw, present := values["tail"]; present {
-		if raw[0] == "" {
-			return query, fmt.Errorf("%w: tail must be an integer", sessiontranscript.ErrInvalidQuery)
-		}
-		tail, err := strconv.Atoi(raw[0])
+		tail, err := parseSuppliedTail(raw[0])
 		if err != nil {
-			return query, fmt.Errorf("%w: tail must be an integer", sessiontranscript.ErrInvalidQuery)
-		}
-		if tail < 1 || tail > sessiontranscript.MaxTailLimit {
-			return query, fmt.Errorf("%w: tail must be between 1 and %d", sessiontranscript.ErrInvalidQuery, sessiontranscript.MaxTailLimit)
+			return query, err
 		}
 		query.Tail = tail
 	}
@@ -205,6 +196,36 @@ func parseSessionTranscriptQuery(r *http.Request, sessionID string) (sessiontran
 		return query, err
 	}
 	return validated, nil
+}
+
+// parseSuppliedAfter parses one supplied after value: empty is a
+// malformed request, never an omitted filter (#2825 D2).
+func parseSuppliedAfter(raw string) (time.Time, error) {
+	if raw == "" {
+		return time.Time{}, fmt.Errorf("%w: after must not be empty when supplied", sessiontranscript.ErrInvalidQuery)
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: after must be an RFC3339 timestamp", sessiontranscript.ErrInvalidQuery)
+	}
+	return parsed, nil
+}
+
+// parseSuppliedTail parses one supplied tail value: empty or non-integer
+// is a malformed request; the window bound is enforced against the
+// service's maximum.
+func parseSuppliedTail(raw string) (int, error) {
+	if raw == "" {
+		return 0, fmt.Errorf("%w: tail must be an integer", sessiontranscript.ErrInvalidQuery)
+	}
+	tail, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%w: tail must be an integer", sessiontranscript.ErrInvalidQuery)
+	}
+	if tail < 1 || tail > sessiontranscript.MaxTailLimit {
+		return 0, fmt.Errorf("%w: tail must be between 1 and %d", sessiontranscript.ErrInvalidQuery, sessiontranscript.MaxTailLimit)
+	}
+	return tail, nil
 }
 
 // lenientAfter extracts a valid after marker for attribution-only audit

@@ -529,12 +529,22 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 		}
 	}
 
-	// Inclusive floor first (events with Timestamp >= after), matching the
-	// ADK store's !Before boundary; the backward-paging cursor bound
-	// (#2950) applies positionally before the floor: only events strictly
-	// below the cursor's boundary event reach the window.
+	return composeTranscriptWindow(all, req)
+}
+
+// composeTranscriptWindow applies the filter chain over the append-ordered
+// events: the inclusive after floor first (Timestamp >= after, matching the
+// ADK store's !Before boundary); the backward-paging cursor bound (#2950)
+// positionally before the floor — only events strictly below the cursor's
+// boundary event reach the window; then the tail window (most recent N).
+// A cut of floor-passing events is always visible (truncated), never
+// silent. Dropped head events advance the sequence base of their tie group
+// so replayed message_id values match the live bridge's group-base
+// numbering at every tail size.
+func composeTranscriptWindow(all []adksession.Event, req TranscriptRequest) (TranscriptResult, error) {
 	bound := len(all)
 	if req.Cursor != "" {
+		var err error
 		bound, err = resolveTranscriptCursor(all, req.Cursor)
 		if err != nil {
 			return TranscriptResult{}, err
@@ -561,10 +571,6 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 		tail = TranscriptDefaultTail
 	}
 
-	// Tail window over the floor-passing events. A cut is always visible
-	// (truncated), never silent. Dropped head events advance the sequence
-	// base of their tie group so replayed message_id values match the live
-	// bridge's group-base numbering at every tail size.
 	truncated := len(passed) > tail
 	window := passed
 	var offsets map[string]int
