@@ -92,10 +92,12 @@ console login on the stale realm fails with `invalid_scope`.
 
 **Supported remediation today (state loss)**: delete the `keycloak-data` PVC
 and the Keycloak deployment, then re-run setup so the current fixture is
-imported fresh. The realm is re-created with NEW signing keys and client
-secrets — dependent services' cached JWKS go stale until they re-fetch
-(restart them or wait for their JWKS refresh window), and any external
-references to the old realm state must be re-provisioned.
+imported fresh. Fixture-defined state — clients and their secrets (including
+the console client secret) — is restored verbatim by the import; what is lost
+is custom realm state and Keycloak's **regenerated signing keys** — dependent
+services' cached JWKS go stale until they re-fetch (restart them or allow
+their JWKS refresh window), and any external references to the old realm
+state must be re-provisioned.
 
 Automated in-place reconciliation without state loss is tracked in #2948.
 Fresh installations are unaffected.
