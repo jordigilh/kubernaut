@@ -170,7 +170,7 @@ var _ = Describe("UT-AF-2950-WALK: backward-paging walk parity (#2950)", func() 
 		sessionID := createSession("alice@corp")
 		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 		appendEventParts(sessionID, "alice@corp", "inv-1", base, text("e0"))                    // stored 0
-		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(time.Minute), text("e1"))  // stored 1
+		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(time.Minute), text("e1"))   // stored 1
 		appendEventParts(sessionID, "alice@corp", "inv-1", base.Add(2*time.Minute), text("e2")) // stored 2
 		appendEventParts(sessionID, "alice@corp", "inv-x", base.Add(-time.Minute), text("x"))   // stored 3, oldest ts
 		stSvc := newTranscriptService()
@@ -209,6 +209,61 @@ var _ = Describe("UT-AF-2950-WALK: backward-paging walk parity (#2950)", func() 
 			cursor = page.Events[0].MessageID
 		}
 		Expect(walked).To(Equal(full), "the out-of-order store must partition exactly: identical ids, identical texts")
+	})
+
+	It("UT-AF-2950-003c [SC-2]: a mid-tie-group cursor boundary keeps the below page's numbering equal to the full read", func() {
+		// Ensemble HIGH probe (ocr run2): the claimed divergence needs the
+		// below page to serve tie-group parts whose stored-order position
+		// is NOT the group's prefix. The cursor bound is event-level, so
+		// the below page can only ever contain the group's stored-order
+		// PREFIX events — prefix numbering equals absolute numbering. This
+		// cell pins that with a boundary event mid-group and a multi-part
+		// boundary event.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		// Tie group G: E0 (2 parts: a0, a1), E1 (2 parts: b0, b1) — same
+		// invocation and nanosecond timestamp; then a newer standalone event.
+		appendEventParts(sessionID, "alice@corp", "inv-g", base, text("a0"), text("a1"))
+		appendEventParts(sessionID, "alice@corp", "inv-g", base, text("b0"), text("b1"))
+		appendEventParts(sessionID, "alice@corp", "inv-n", base.Add(time.Minute), text("n"))
+		stSvc := newTranscriptService()
+
+		full := collect(readPage(stSvc, sessionID, "", 10))
+		Expect(full).To(HaveLen(5), "a0, a1, b0, b1, n")
+
+		// Cursor = b0's id (E1 is the group's SECOND event — a mid-group
+		// boundary). Below page: [E0, n-less...] — events strictly below E1
+		// = E0 only; a0/a1 keep the full read's ids (group prefix, seq 0/1).
+		b0ID := ""
+		for id, txt := range full {
+			if txt == "b0" {
+				b0ID = id
+			}
+		}
+		Expect(b0ID).NotTo(BeEmpty())
+		pageBelow := readPage(stSvc, sessionID, b0ID, 10)
+		expected := make(map[string]string, 2)
+		for id, txt := range full {
+			if txt == "a0" || txt == "a1" {
+				expected[id] = txt
+			}
+		}
+		Expect(collect(pageBelow)).To(Equal(expected),
+			"the mid-group boundary serves the group's stored-order prefix with the full read's ids")
+		Expect(pageBelow.Completeness).To(Equal(sessiontranscript.CompletenessComplete))
+
+		// Cursor = a1's id (the boundary event's SECOND part): the bound is
+		// event-level, so a0 (same event, earlier part) is excluded too —
+		// nothing remains below, an honest empty complete page.
+		a1ID := ""
+		for id, txt := range full {
+			if txt == "a1" {
+				a1ID = id
+			}
+		}
+		pageEmpty := readPage(stSvc, sessionID, a1ID, 10)
+		Expect(pageEmpty.Events).To(BeEmpty())
+		Expect(pageEmpty.Completeness).To(Equal(sessiontranscript.CompletenessComplete))
 	})
 })
 

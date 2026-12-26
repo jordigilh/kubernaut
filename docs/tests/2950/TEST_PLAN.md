@@ -123,6 +123,7 @@ Gomega BDD, two-tier minimum (UT proves logic, IT proves wiring). Pass/fail:
 | `UT-AF-2950-002b` | End-to-end stitched walk over the real store and real projection: disjoint union equals the full read, identical id→text maps |
 | `UT-AF-2950-003` | A tie group spanning a page edge keeps stable `message_id` values (full-history group numbering + dropped-head offsets; nil-part slot parity) |
 | `UT-AF-2950-003b` | Nil parts and page-edge tie-group splits keep one `message_id` per part through the real projection |
+| `UT-AF-2950-003c` | Mid-tie-group and multi-part boundary events: the below page serves the group's stored-order prefix with the full read's ids (ensemble HIGH probe) |
 | `UT-AF-2950-004` | A well-formed cursor that resolves to no stored part fails closed `not_found` — never an empty-but-successful page |
 | `UT-AF-2950-004b` | Out-of-order appends (oldest-timestamp event appended last) discriminate stored-order from timestamp-order windowing; the walk partitions exactly |
 | `UT-AF-2950-005` | Cursor + `after` floor compose: floor applies first, then the positional bound, then tail; walk reaching the floor/bottom serves state=empty, completeness=complete; truncated only when older floor-passing events remain |

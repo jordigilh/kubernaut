@@ -623,7 +623,9 @@ func CursorMessageID(invocationID string, ts time.Time, sequence int) string {
 // index in the append-ordered slice. A cursor matching no stored part
 // fails closed not_found (honest unavailable, never an empty-but-
 // successful page); restart and retention loss already fail not_found via
-// the appNames and retention guards above.
+// the appNames and retention guards above. Cost: O(history parts) hashes
+// per cursor read — the same order as the full-history fetch GetTranscript
+// already performs twice, bounded by the 60m default session.
 func resolveTranscriptCursor(all []adksession.Event, cursor string) (int, error) {
 	sequences := make(map[string]int)
 	for i, evt := range all {
