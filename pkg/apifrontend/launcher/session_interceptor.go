@@ -86,12 +86,13 @@ func (s *SessionInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCon
 // payload; the final event is authoritative (events serialized before session
 // creation may lack the key).
 func (s *SessionInterceptor) After(ctx context.Context, _ *a2asrv.CallContext, resp *a2asrv.Response) error {
-	if resp == nil || resp.Err != nil {
+	if resp == nil {
 		return nil
 	}
 	if !session.FreshStartDecisionFromContext(ctx).Started() {
 		return nil
 	}
+	// Error-paired events still stamp honestly: the session WAS created.
 	if ev, ok := resp.Payload.(a2a.Event); ok {
 		ev.SetMeta(session.ContextStartedMetadataKey, session.ContextStartedValue)
 	}

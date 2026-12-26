@@ -88,7 +88,7 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 	}
 
 	// sendSync posts message/send and returns the JSON-RPC result object.
-	sendSync := func(h http.Handler, username, contextID, text string) map[string]any {
+	sendSync := func(h http.Handler, contextID, text string) map[string]any {
 		body := fmt.Sprintf(
 			`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"messageId":"msg-%s","role":"user","contextId":"%s","parts":[{"kind":"text","text":"%s"}]}}}`,
 			contextID, contextID, text,
@@ -96,7 +96,7 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 		req := httptest.NewRequest("POST", "/a2a/invoke", bytes.NewReader([]byte(body)))
 		req.Header.Set("Content-Type", "application/json")
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{
-			Username: username, Groups: []string{"sre"},
+			Username: "alice", Groups: []string{"sre"},
 		}))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -134,7 +134,7 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 	It("IT-AF-2947-010: empty contextId + registry miss → minted contextId, stamp, session.created (BR-SESS-026, AU-2)", func() {
 		h := buildHandler(launcher.NewActiveContextRegistry(2*time.Hour, 10*time.Minute))
 
-		result := sendSync(h, "alice", "", "explore remediation options")
+		result := sendSync(h, "", "explore remediation options")
 
 		minted, _ := result["contextId"].(string)
 		Expect(minted).NotTo(BeEmpty(), "registry miss must mint a new contextId")
@@ -153,7 +153,7 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 		registry.Set("alice", "ctx-live-011")
 		h := buildHandler(registry)
 
-		result := sendSync(h, "alice", "", "continue the investigation")
+		result := sendSync(h, "", "continue the investigation")
 
 		Expect(result["contextId"]).To(Equal("ctx-live-011"),
 			"empty contextId must redirect to the live registry context")
@@ -167,7 +167,7 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 		registry.Set("alice", "ctx-target-012") // no seeded store session
 		h := buildHandler(registry)
 
-		result := sendSync(h, "alice", "", "continue please")
+		result := sendSync(h, "", "continue please")
 
 		Expect(result["contextId"]).To(Equal("ctx-target-012"),
 			"redirect target keeps the registry contextId")
@@ -185,7 +185,7 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 		clock.Advance(5 * time.Millisecond) // registry entry idle-expired
 		h := buildHandler(registry)
 
-		result := sendSync(h, "alice", "ctx-old-013", "resume with history")
+		result := sendSync(h, "ctx-old-013", "resume with history")
 
 		Expect(result["contextId"]).To(Equal("ctx-old-013"))
 		_, ok := stampOf(result)
@@ -196,7 +196,7 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 	It("IT-AF-2947-014: explicit contextId + lost store → same-ID fresh session, stamp, session.created (SC-7)", func() {
 		h := buildHandler(launcher.NewActiveContextRegistry(2*time.Hour, 10*time.Minute))
 
-		result := sendSync(h, "alice", "ctx-lost-014", "hello after restart")
+		result := sendSync(h, "ctx-lost-014", "hello after restart")
 
 		Expect(result["contextId"]).To(Equal("ctx-lost-014"),
 			"store loss must reuse the SAME contextId (AutoCreateSession)")
