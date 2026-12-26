@@ -41,7 +41,7 @@ var _ = Describe("SessionInterceptor fresh-start discriminator (#2947, BR-SESS-0
 		Expect(decision.Started()).To(BeFalse(), "zero-value decision must default to not started")
 	})
 
-	It("UT-AF-2947-002: After stamps Event payloads when started, never non-Event payloads", func() {
+	It("UT-AF-2947-002: After stamps a copy of Event payloads when started, never non-Event payloads", func() {
 		ctx, decision := session.WithFreshStartDecision(context.Background())
 		decision.MarkStarted()
 
@@ -49,19 +49,45 @@ var _ = Describe("SessionInterceptor fresh-start discriminator (#2947, BR-SESS-0
 		statusEvent := &a2a.TaskStatusUpdateEvent{TaskID: "task-1", ContextID: "ctx-1"}
 		params := &a2a.MessageSendParams{Message: &a2a.Message{ContextID: "ctx-1"}}
 
-		Expect(interceptor.After(ctx, newTestCallContext(), &a2asrv.Response{Payload: task})).To(Succeed())
-		Expect(task.Meta()[session.ContextStartedMetadataKey]).To(Equal(session.ContextStartedValue),
-			"fresh start must be stamped on Task results")
+		taskResp := &a2asrv.Response{Payload: task}
+		Expect(interceptor.After(ctx, newTestCallContext(), taskResp)).To(Succeed())
+		stampedTask, ok := taskResp.Payload.(a2a.Event)
+		Expect(ok).To(BeTrue())
+		Expect(stampedTask.Meta()[session.ContextStartedMetadataKey]).To(Equal(session.ContextStartedValue),
+			"fresh start must be stamped on the Task result copy")
 
-		Expect(interceptor.After(ctx, newTestCallContext(), &a2asrv.Response{Payload: statusEvent})).To(Succeed())
-		Expect(statusEvent.Meta()[session.ContextStartedMetadataKey]).To(Equal(session.ContextStartedValue),
-			"fresh start must be stamped on streaming status events after Create")
+		statusResp := &a2asrv.Response{Payload: statusEvent}
+		Expect(interceptor.After(ctx, newTestCallContext(), statusResp)).To(Succeed())
+		stampedStatus, ok := statusResp.Payload.(a2a.Event)
+		Expect(ok).To(BeTrue())
+		Expect(stampedStatus.Meta()[session.ContextStartedMetadataKey]).To(Equal(session.ContextStartedValue),
+			"fresh start must be stamped on streaming status-event copies")
 
-		Expect(interceptor.After(ctx, newTestCallContext(), &a2asrv.Response{Payload: params})).To(Succeed())
-		Expect(params.Metadata).To(BeEmpty(),
+		paramsResp := &a2asrv.Response{Payload: params}
+		Expect(interceptor.After(ctx, newTestCallContext(), paramsResp)).To(Succeed())
+		Expect(paramsResp.Payload).To(Equal(params),
 			"non-Event payloads (request params, OnDeleteTask-style) must never be stamped")
 
 		Expect(interceptor.After(ctx, newTestCallContext(), &a2asrv.Response{Payload: struct{}{}})).To(Succeed())
+	})
+
+	It("UT-AF-2947-002c: the shared original event is never mutated (resubscribe safety)", func() {
+		// CodeRabbit #2949 Major: a2a-go broadcasts one event object to all
+		// subscribers; stamping it would leak the key into resubscribe
+		// responses and race concurrent serialization.
+		ctx, decision := session.WithFreshStartDecision(context.Background())
+		decision.MarkStarted()
+
+		shared := &a2a.Task{ID: "task-shared", ContextID: "ctx-shared"}
+		resp := &a2asrv.Response{Payload: shared}
+
+		Expect(interceptor.After(ctx, newTestCallContext(), resp)).To(Succeed())
+		Expect(shared.Meta()).NotTo(HaveKey(session.ContextStartedMetadataKey),
+			"the shared event must stay unstamped for other subscribers")
+		stamped, ok := resp.Payload.(a2a.Event)
+		Expect(ok).To(BeTrue())
+		Expect(stamped.Meta()[session.ContextStartedMetadataKey]).To(Equal(session.ContextStartedValue),
+			"only this response's copy carries the stamp")
 	})
 
 	It("UT-AF-2947-003: Before injects a not-started holder for message/send; redirect behavior unchanged (BR-SESS-020 regression pin)", func() {

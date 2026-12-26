@@ -8,7 +8,9 @@ import (
 // ContextStartedMetadataKey is the A2A result-metadata key carrying the
 // fresh-start discriminator (#2947, BR-SESS-026). Presence with value
 // ContextStartedValue on the final task event means the send created a new
-// session; absence means it resumed one.
+// session; absence means it resumed one — only for sends that resolved a
+// session. A send that failed before session resolution carries no
+// create-versus-resume receipt (absence means neither).
 const ContextStartedMetadataKey = "kubernaut_context_started"
 
 // ContextStartedValue is the only value the discriminator carries; there is

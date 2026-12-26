@@ -54,11 +54,15 @@ no code change.
   empty-contextId case the minted contextId is how the console learns its new
   conversation handle — the stamp, not a contextId diff, is the discriminator
   across both cases.
-- Transcript read endpoint honest-limits: add the pairing sentence — after expiry or
-  store loss a transcript read is `not_found` while a send starts fresh (intended;
-  read is bounded by session existence, send by store residency). Keep the read
-  endpoint's `additionalProperties: false` allowlist untouched; the discriminator is
-  scoped to the invoke response only.
+- Transcript read endpoint honest-limits: add the pairing sentence — the read
+  is bounded by read-eligibility (CRD existence), the send by session-store
+  residency, and the two windows are independent. After store loss the read is
+  `not_found` AND the send starts fresh; after retention deletion the read is
+  `not_found` while the send may still resume the retained in-memory session
+  (no fresh start, no stamp) until that store loses it (CodeRabbit #2949:
+  retention deletes wrapper state, not the delegate session). Keep the read
+  endpoint's `additionalProperties: false` allowlist untouched; the
+  discriminator is scoped to the invoke response only.
 
 ### D2 — Fresh-start discriminator (reuse/extend; owner-ruling order)
 

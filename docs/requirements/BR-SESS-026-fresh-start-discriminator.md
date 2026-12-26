@@ -39,7 +39,8 @@ and the contract pins the full behavior for both empty and explicit contextId.
 1. A message/send response carries
    `result.metadata["kubernaut_context_started"] = "fresh_start"` exactly when
    that send created a new session; absence on the final task event means the
-   session was resumed.
+   session was resumed — only for sends that resolved a session (a send that
+   failed before session resolution carries no create-versus-resume receipt).
 2. The key is stamped only at the session-creation site (`CRDSessionService.Create`),
    which is also the `session.created` audit emission point — the stamp can
    underclaim (absent) but never overclaim.

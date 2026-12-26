@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/a2aproject/a2a-go/a2a"
 	"github.com/a2aproject/a2a-go/a2asrv"
@@ -82,9 +83,11 @@ func (s *SessionInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCon
 
 // After stamps the fresh-start discriminator on message/send results (#2947,
 // BR-SESS-026). The holder is marked only by CRDSessionService.Create, so the
-// stamp can underclaim (absent) but never overclaim. Stamps every Event
-// payload; the final event is authoritative (events serialized before session
-// creation may lack the key).
+// stamp can underclaim (absent) but never overclaim. The event object is
+// shared across queue subscribers (a2a-go broadcasts one payload; a
+// resubscribing subscriber receives the same object) — stamp a deep copy,
+// never the shared original (CodeRabbit #2949 Major). The final event is
+// authoritative (events serialized before session creation may lack the key).
 func (s *SessionInterceptor) After(ctx context.Context, _ *a2asrv.CallContext, resp *a2asrv.Response) error {
 	if resp == nil {
 		return nil
@@ -92,9 +95,26 @@ func (s *SessionInterceptor) After(ctx context.Context, _ *a2asrv.CallContext, r
 	if !session.FreshStartDecisionFromContext(ctx).Started() {
 		return nil
 	}
-	// Error-paired events still stamp honestly: the session WAS created.
-	if ev, ok := resp.Payload.(a2a.Event); ok {
-		ev.SetMeta(session.ContextStartedMetadataKey, session.ContextStartedValue)
+	ev, ok := resp.Payload.(a2a.Event)
+	if !ok {
+		return nil
 	}
+	stamped, err := copyEvent(ev)
+	if err == nil {
+		stamped.SetMeta(session.ContextStartedMetadataKey, session.ContextStartedValue)
+		resp.Payload = stamped
+	}
+	// Copy failure underclaims (no stamp) rather than failing the response
+	// over stamping; the send itself already succeeded.
 	return nil
+}
+
+// copyEvent deep-copies an a2a.Event via its wire JSON so response-scoped
+// metadata never mutates an object another subscription may serialize.
+func copyEvent(ev a2a.Event) (a2a.Event, error) {
+	data, err := json.Marshal(ev)
+	if err != nil {
+		return nil, err
+	}
+	return a2a.UnmarshalEventJSON(data)
 }

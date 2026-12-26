@@ -148,9 +148,12 @@ paths:
         Fresh-start discriminator (BR-SESS-026): message/send responses carry
         `result.metadata["kubernaut_context_started"] = "fresh_start"` exactly
         when the send created a new session. The FINAL task event is
-        authoritative: its absence of the key means the session was resumed.
-        Stream events serialized before session creation MAY lack the key;
-        clients must read the final event. The key is scoped to this
+        authoritative: its absence of the key means the session was resumed —
+        but ONLY for sends that resolved a session. A send that failed before
+        session resolution (prepareSession or session-creation failure)
+        carries no create-versus-resume receipt; absence there means
+        neither. Stream events serialized before session creation MAY lack
+        the key; clients must read the final event. The key is scoped to this
         response only; it is not persisted into the session-transcript read
         projection. The stamp is scoped to the send's own response:
         `tasks/resubscribe` streams never carry it (clients must not apply
@@ -881,10 +884,13 @@ paths:
         — a restart loses every session, and a resync of a lost session is
         `not_found`, never an empty page; terminal retention deletion is
         likewise `not_found`. Read/send window pairing (issue #2947) is
-        intended: after store loss or retention deletion a transcript read
-        is `not_found` while a send with the same contextId starts a fresh
-        session — the read is bounded by session existence, the send by
-        store residency. Ephemeral progress (live status metadata such
+        intended, bounded by DIFFERENT stores: the read is bounded by
+        read-eligibility (CRD existence), the send by session-store residency.
+        After a store loss a transcript read is `not_found` AND a send with
+        the same contextId starts a fresh session. After retention deletion
+        the read is `not_found` while the send may still resume the retained
+        in-memory session (no fresh start, no stamp) until that store itself
+        loses it — the two windows are independent, never contradictory. Ephemeral progress (live status metadata such
         as investigation or verification-step indicators) is stream-only and
         never reconstructable from this read. Oversized tool results are
         trimmed at storage before this read; model text and user messages
