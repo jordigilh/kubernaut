@@ -19,7 +19,10 @@ import (
 
 	"google.golang.org/adk/v2/agent"
 	adksession "google.golang.org/adk/v2/session"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	v1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	agentpkg "github.com/jordigilh/kubernaut/pkg/apifrontend/agent"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
@@ -71,10 +74,7 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 
 	BeforeEach(func() {
 		var err error
-		// Mock LLM so sends complete normally with a final Task — no
-		// dependence on a2a-go panic-recovery ordering (CI receipt: run
-		// 160434584816, IT-AF-2947-010 returned an internal-error envelope
-		// under the LLM-less harness).
+		// Mock LLM so sends complete normally with a final Task.
 		llmServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{
@@ -95,10 +95,20 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 			LLMModel:    llmModel,
 		})
 		Expect(err).NotTo(HaveOccurred())
+
+		// Fake k8s client models production: AppendEvent's best-effort CRD
+		// status update dereferences the reader, and a nil client panics
+		// (CI receipt: run 160442521831 — the recovered panic raced the
+		// final-task write). Pattern: session/service_test.go newFakeClient.
+		scheme := runtime.NewScheme()
+		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+			WithStatusSubresource(&v1alpha1.InvestigationSession{}).Build()
 		auditor = &capturingAuditor{}
 		sessionSvc = session.NewCRDSessionService(
-			adksession.InMemoryService(), nil, nil, "test-ns",
+			adksession.InMemoryService(), fakeClient, scheme, "test-ns",
 			session.WithAuditor(auditor),
+			session.WithAPIReader(fakeClient),
 		)
 		logger = funcr.New(func(prefix, args string) {}, funcr.Options{})
 	})
