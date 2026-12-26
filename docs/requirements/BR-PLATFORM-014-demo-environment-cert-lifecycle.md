@@ -80,6 +80,28 @@ ephemeral.
 
 ---
 
+## Upgrade path for retained demo realms (#2945)
+
+Retained demos keep realm state on the `keycloak-data` PVC (FR-1), and Keycloak
+starts with `--import-realm` strategy `IGNORE_EXISTING`: an existing realm is
+never re-imported. Realm-fixture changes therefore do NOT reach a demo
+initialized from an older fixture — e.g. #2941's `offline_access` client scope,
+console grant, and user realm roles are absent from a pre-#2945 realm, and with
+the operator's oauth2-proxy requesting that scope (kubernaut-operator#725),
+console login on the stale realm fails with `invalid_scope`.
+
+**Supported remediation today (state loss)**: delete the `keycloak-data` PVC
+and the Keycloak deployment, then re-run setup so the current fixture is
+imported fresh. The realm is re-created with NEW signing keys and client
+secrets — dependent services' cached JWKS go stale until they re-fetch
+(restart them or wait for their JWKS refresh window), and any external
+references to the old realm state must be re-provisioned.
+
+Automated in-place reconciliation without state loss is tracked in #2948.
+Fresh installations are unaffected.
+
+---
+
 ## Functional Requirements
 
 - **FR-1 (Persistence)**: `DeployKeycloakInfra`/`deployKeycloakInNamespace` gain a `persistent
