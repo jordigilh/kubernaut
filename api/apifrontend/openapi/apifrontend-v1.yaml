@@ -865,12 +865,24 @@ paths:
         silently dropped by the tail window: any cut of floor-passing
         events is reported via `completeness: truncated`.
 
-        No backward paging is deliberate: remediation turns are bounded by
-        the 60m default session timeout and RCA is bounded (5-10 minutes,
-        finds-it-or-doesn't, no conversation carried), so a resync delta
-        exceeding the tail bound is unlikely; only user-initiated
-        post-remediation discussion grows it. Backward paging is deferred to
-        a future from-scratch history view, revisited on customer feedback.
+        Backward paging (#2950): `cursor` walks OLDER pages below the
+        tail window's cut — the resync recovery walk. The cursor is the
+        opaque `message_id` of the oldest event of the page above
+        (stable across reads, per the message_id stability amendment);
+        the server resolves it to its stored event and serves the window
+        strictly below it. Composes `after` floor first, then the cursor
+        bound (stored append order), then `tail` (most recent N of the
+        bound-passing events). Each page is the exact complement of the
+        one above; `completeness: truncated` while older floor-passing
+        events remain, so the client keeps walking with the page's new
+        oldest `message_id` until `completeness: complete`. A
+        well-formed cursor resolving to no stored part is `not_found`
+        (honest unavailable — restart and retention loss already fail
+        closed `not_found`), never an empty-but-successful page; a walk
+        legitimately reaching the floor or the bottom of the store
+        serves state=empty, completeness=complete. Full history scroll
+        UI remains out of scope; the cursor only serves the resync
+        recovery walk.
 
         `message_id` is a server-assigned deterministic composite of
         invocation_id, event timestamp and per-invocation sequence. It is
@@ -937,19 +949,32 @@ paths:
           in: query
           required: false
           description: >-
-            Most-recent-N window applied AFTER the `after` floor; defaults
-            to 200 and cannot exceed 500. The bound is deliberate and
-            justified by the bounded remediation session (60m default
-            timeout, bounded 5-10m RCA): a resync delta exceeding it is
-            unlikely outside user-initiated post-remediation discussion.
-            Events outside the window are unreachable (no backward paging
-            exists); a cut of floor-passing events is reported via
-            completeness: truncated.
+            Most-recent-N window applied AFTER the `after` floor (and the
+            `cursor` bound, when supplied); defaults to 200 and cannot
+            exceed 500. The bound is deliberate and justified by the
+            bounded remediation session (60m default timeout, bounded
+            5-10m RCA). Events outside the window are reachable via the
+            `cursor` backward walk; a cut of floor-passing events is
+            reported via completeness: truncated.
           schema:
             type: integer
             minimum: 1
             maximum: 500
             default: 200
+        - name: cursor
+          in: query
+          required: false
+          description: >-
+            Opaque backward-paging cursor: the `message_id` of the oldest
+            event of a previously served page for this same session.
+            Selects events strictly below that event's stored position
+            (after floor, then cursor bound, then tail). Malformed values
+            are a 400; a well-formed value resolving to no stored part is
+            a 404 — honest unavailable, never an empty-but-successful
+            page. Omitted means no bound (the newest window).
+          schema:
+            type: string
+            pattern: '^st-[0-9a-f]{32}$'
       responses:
         "200":
           description: Transcript window; state=success with events, state=empty for a resolvable session with zero events after the floor (never an empty stand-in for a missing session)
@@ -958,7 +983,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SessionTranscriptPage"
         "400":
-          description: Invalid, duplicated or unsupported query parameter, a supplied-but-empty value, a malformed query encoding, or a malformed session reference
+          description: Invalid, duplicated or unsupported query parameter, a supplied-but-empty value, a malformed query encoding, a malformed cursor, or a malformed session reference
           content:
             application/problem+json:
               schema:
@@ -976,7 +1001,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
         "404":
-          description: Session is absent (unknown, never created, lost to a restart of the process-bound store, or deleted by terminal retention) — fail closed, never another session's events
+          description: Session is absent (unknown, never created, lost to a restart of the process-bound store, or deleted by terminal retention), or a well-formed cursor resolves to no stored part — fail closed, never another session's events and never an empty-but-successful page
           content:
             application/json:
               schema:

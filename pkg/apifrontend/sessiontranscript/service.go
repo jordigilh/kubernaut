@@ -109,7 +109,7 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		return Page{}, stateError(inventory.StateForbidden, fmt.Errorf("caller is not the session owner"))
 	}
 
-	events, seqOffsets, truncated, err := s.deps.Source.ReadEvents(ctx, query.SessionID, owner, validated.After, validated.Tail)
+	events, seqOffsets, truncated, err := s.deps.Source.ReadEvents(ctx, query.SessionID, owner, validated.After, validated.Tail, validated.Cursor)
 	if err != nil {
 		state := inventory.StateUnavailable
 		if errors.Is(err, adksession.ErrNotFound) {

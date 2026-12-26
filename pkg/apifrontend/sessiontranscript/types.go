@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -76,14 +77,17 @@ type Source interface {
 	// session must return an error wrapping adksession.ErrNotFound.
 	ResolveOwner(ctx context.Context, sessionID string) (string, error)
 	// ReadEvents returns the stored events for the owner's session within
-	// the inclusive after floor and the most-recent-N tail window — floor
-	// first, then tail, composed client-side by the store so a cut
+	// the inclusive after floor, strictly below the backward-paging
+	// cursor's boundary event when a cursor is supplied (#2950), and the
+	// most-recent-N tail window — floor first, then the cursor bound,
+	// then tail, composed client-side by the store so a cut
 	// floor-qualifying event is always visible — plus per-tie-group
 	// sequence offsets for the events the tail window dropped (key:
 	// invocation_id + "\x1f" + UTC-nanoseconds, the live bridge's
 	// group-base key; value: the parts its dropped events consumed) and
-	// whether the window cut floor-passing events.
-	ReadEvents(ctx context.Context, sessionID, owner string, after time.Time, tail int) ([]adksession.Event, map[string]int, bool, error)
+	// whether the window cut floor-passing events. A cursor that resolves
+	// to no stored part fails closed not_found.
+	ReadEvents(ctx context.Context, sessionID, owner string, after time.Time, tail int, cursor string) ([]adksession.Event, map[string]int, bool, error)
 }
 
 // Authorizer performs the named-capability SAR check.
@@ -108,7 +112,18 @@ type Query struct {
 	// Tail is the most-recent-N window applied AFTER the inclusive floor;
 	// 0 means the default (DefaultTailLimit).
 	Tail int
+	// Cursor is the backward-paging bound (#2950): an opaque message_id
+	// previously served for the same session (the oldest event of the
+	// page above). The window is composed over events strictly below the
+	// cursor's stored event: floor first, then the cursor bound, then the
+	// tail window. Empty means no bound (the #2903 read).
+	Cursor string
 }
+
+// cursorIDPattern bounds the accepted cursor shape (SI-10): the wire
+// message_id composite — "st-" followed by 16 bytes of lowercase hex.
+// Clients must treat the value as opaque; validation is shape-only.
+var cursorIDPattern = regexp.MustCompile(`^st-[0-9a-f]{32}$`)
 
 // ValidateQuery checks the client query (SI-10): session ID required,
 // bounded, allowed charset; tail within 1-MaxTailLimit (default applied).
@@ -121,6 +136,9 @@ func ValidateQuery(query Query) (Query, error) {
 	}
 	if query.Tail < 1 || query.Tail > MaxTailLimit {
 		return query, fmt.Errorf("%w: tail must be between 1 and %d", ErrInvalidQuery, MaxTailLimit)
+	}
+	if query.Cursor != "" && !cursorIDPattern.MatchString(query.Cursor) {
+		return query, fmt.Errorf("%w: invalid cursor", ErrInvalidQuery)
 	}
 	return query, nil
 }

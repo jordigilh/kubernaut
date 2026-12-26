@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -332,11 +334,16 @@ func (s *CRDSessionService) Get(ctx context.Context, req *adksession.GetRequest)
 // inclusive timestamp floor; NumRecentEvents is the most-recent-N window
 // applied AFTER the floor (floor-then-tail, composed client-side in
 // GetTranscript so a cut floor-qualifying event is always visible).
+// Cursor is the backward-paging bound (#2950): an opaque message_id
+// previously served for this session; the window is composed over events
+// strictly below the cursor's boundary event (floor, then cursor bound,
+// then tail). Empty means no bound.
 type TranscriptRequest struct {
 	SessionID       string
 	UserID          string
 	After           time.Time
 	NumRecentEvents int
+	Cursor          string
 }
 
 // TranscriptResult is the outcome of a filtered transcript read: the stored
@@ -523,9 +530,21 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 	}
 
 	// Inclusive floor first (events with Timestamp >= after), matching the
-	// ADK store's !Before boundary.
+	// ADK store's !Before boundary; the backward-paging cursor bound
+	// (#2950) applies positionally before the floor: only events strictly
+	// below the cursor's boundary event reach the window.
+	bound := len(all)
+	if req.Cursor != "" {
+		bound, err = resolveTranscriptCursor(all, req.Cursor)
+		if err != nil {
+			return TranscriptResult{}, err
+		}
+	}
 	passed := make([]adksession.Event, 0, len(all))
-	for _, evt := range all {
+	for i, evt := range all {
+		if i >= bound {
+			break
+		}
 		if req.After.IsZero() || !evt.Timestamp.Before(req.After) {
 			passed = append(passed, evt)
 		}
@@ -565,6 +584,59 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 // transcript projection (sessiontranscript projectPage).
 func tieGroupKey(evt adksession.Event) string {
 	return evt.InvocationID + "\x1f" + strconv.FormatInt(evt.Timestamp.UTC().UnixNano(), 10)
+}
+
+// cursorFingerprintDomain and cursorMessageIDPrefix mirror the
+// sessiontranscript composite's domain separator and wire prefix. The
+// session package cannot import sessiontranscript (cycle via
+// crdSessionSource), so the mirror is pinned to the production composite
+// by a cross-package guard test (transcript_cursor_2950_test.go; same
+// pattern as TranscriptDefaultTail).
+const (
+	cursorFingerprintDomain = "session-transcript:"
+	cursorMessageIDPrefix   = "st-"
+)
+
+// CursorMessageID recomputes the wire message_id composite for one stored
+// part: the exact value sessiontranscript.MessageID derives for the same
+// (invocation_id, timestamp, sequence). Cursor resolution (#2950) uses it
+// to locate the boundary event a previously served cursor names.
+func CursorMessageID(invocationID string, ts time.Time, sequence int) string {
+	sum := sha256.Sum256([]byte(cursorFingerprintDomain + "\x1f" + invocationID +
+		"\x1f" + strconv.FormatInt(ts.UTC().UnixNano(), 10) +
+		"\x1f" + strconv.Itoa(sequence)))
+	return cursorMessageIDPrefix + hex.EncodeToString(sum[:16])
+}
+
+// resolveTranscriptCursor locates the boundary event for a backward-paging
+// cursor (#2950): the stored event containing the part whose message_id
+// equals the cursor. Numbering mirrors the projection exactly — the
+// running sequence within each (invocation_id, nanosecond timestamp)
+// tie-group in append order, nil part slots consuming a sequence — so the
+// composite matches what the served page carried. Returns the event's
+// index in the append-ordered slice. A cursor matching no stored part
+// fails closed not_found (honest unavailable, never an empty-but-
+// successful page); restart and retention loss already fail not_found via
+// the appNames and retention guards above.
+func resolveTranscriptCursor(all []adksession.Event, cursor string) (int, error) {
+	sequences := make(map[string]int)
+	for i, evt := range all {
+		if evt.Content == nil {
+			continue
+		}
+		key := tieGroupKey(evt)
+		for _, part := range evt.Content.Parts {
+			seq := sequences[key]
+			sequences[key]++
+			if part == nil {
+				continue
+			}
+			if CursorMessageID(evt.InvocationID, evt.Timestamp, seq) == cursor {
+				return i, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("transcript cursor %q: %w", cursor, adksession.ErrNotFound)
 }
 
 // eventPartCount returns the number of parts the live bridge's groupBase
