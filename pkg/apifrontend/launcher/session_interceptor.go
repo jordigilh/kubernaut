@@ -103,9 +103,11 @@ func (s *SessionInterceptor) After(ctx context.Context, _ *a2asrv.CallContext, r
 	if err == nil {
 		stamped.SetMeta(session.ContextStartedMetadataKey, session.ContextStartedValue)
 		resp.Payload = stamped
+	} else {
+		// Fail-open observability: a dropped stamp must never be silent
+		// (OCR round #2947) — the send itself already succeeded.
+		s.logger.Error(err, "fresh-start stamp dropped: event copy failed")
 	}
-	// Copy failure underclaims (no stamp) rather than failing the response
-	// over stamping; the send itself already succeeded.
 	return nil
 }
 
