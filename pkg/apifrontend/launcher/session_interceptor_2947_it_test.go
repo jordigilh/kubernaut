@@ -25,6 +25,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
+	"github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
 // capturingAuditor records audit events for stamp/audit-pairing assertions.
@@ -65,12 +66,33 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 		sessionSvc *session.CRDSessionService
 		auditor    *capturingAuditor
 		logger     logr.Logger
+		llmServer  *httptest.Server
 	)
 
 	BeforeEach(func() {
 		var err error
+		// Mock LLM so sends complete normally with a final Task — no
+		// dependence on a2a-go panic-recovery ordering (CI receipt: run
+		// 160434584816, IT-AF-2947-010 returned an internal-error envelope
+		// under the LLM-less harness).
+		llmServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],
+				"modelVersion":"mock-model"
+			}`))
+		}))
+		llmModel, err := launcher.NewModelFromConfig(context.Background(), types.LLMConfig{
+			Provider: types.LLMProviderGemini,
+			Model:    "mock-model",
+			Endpoint: llmServer.URL,
+			APIKey:   "test-key",
+		})
+		Expect(err).NotTo(HaveOccurred())
+
 		rootAgent, _, err = agentpkg.NewRootAgent(agentpkg.AgentConfig{
 			Instruction: "Test agent for #2947 fresh-start discriminator IT.",
+			LLMModel:    llmModel,
 		})
 		Expect(err).NotTo(HaveOccurred())
 		auditor = &capturingAuditor{}
@@ -79,6 +101,10 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 			session.WithAuditor(auditor),
 		)
 		logger = funcr.New(func(prefix, args string) {}, funcr.Options{})
+	})
+
+	AfterEach(func() {
+		llmServer.Close()
 	})
 
 	buildHandler := func(registry *launcher.ActiveContextRegistry) http.Handler {
@@ -221,11 +247,8 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 		Expect(auditor.sessionCreatedIDs()).To(ContainElement("ctx-lost-014"))
 	})
 
-	// Harness ordering assumption (#2947): the rootAgent has no LLM model, so
-	// every send ends in a recovered AppendEvent panic and a failed task. The
-	// stamp assertions hold because session Create precedes the panic and the
-	// post-recovery terminal event still flows through After — an a2a-go
-	// upgrade that changes either breaks these cells loudly, not silently.
+	// Harness: mock LLM completes sends normally, so stamp assertions never
+	// depend on a2a-go panic-recovery ordering.
 	It("IT-AF-2947-015: streaming — post-Create events stamped; final event authoritative (BR-SESS-026)", func() {
 		h := buildHandler(launcher.NewActiveContextRegistry(2*time.Hour, 10*time.Minute))
 
