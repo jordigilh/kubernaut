@@ -47,11 +47,13 @@ no code change.
   same-ID fresh start (reconciles #1472's defect framing).
 - Discriminator contract: message/send responses carry
   `result.metadata["kubernaut_context_started"] = "fresh_start"` ONLY when this
-  send created a new session. The **final task event is authoritative**; absence on
-  the terminal event = resumed session (the submitted-task event precedes session
-  preparation, `v2/executor.go:210-219`, and is never stamped). For the empty-contextId
-  case the minted contextId is how the console learns its new conversation handle —
-  the stamp, not a contextId diff, is the discriminator across both cases.
+  send created a new session. The **final task event is authoritative**; events
+  serialized before session creation may lack the key (empirical receipt:
+  IT-AF-2947-015 — the buffered-serialization path stamps even the leading
+  submitted event; final-event authority is the stable contract). For the
+  empty-contextId case the minted contextId is how the console learns its new
+  conversation handle — the stamp, not a contextId diff, is the discriminator
+  across both cases.
 - Transcript read endpoint honest-limits: add the pairing sentence — after expiry or
   store loss a transcript read is `not_found` while a send starts fresh (intended;
   read is bounded by session existence, send by store residency). Keep the read
@@ -122,8 +124,9 @@ documented as-is.
     with history, NO stamp (the two-window pin).
   - IT-AF-2947-014: explicit contextId + lost store (fresh service) → same-ID
     fresh empty session, stamp present, `session.created` emitted.
-  - IT-AF-2947-015: streaming — leading submitted-task event unstamped; final
-    event authoritative (MockClock registry; no wall-clock waits,
+  - IT-AF-2947-015: streaming — every serialized event of the send carries
+    the stamp once Create has run; the final event is authoritative
+    (MockClock registry; no wall-clock waits,
     `active_context_registry.go:23-27` discipline).
 - **GREEN**: minimal W1/W2/W3; CHECKPOINT W (interceptor already wired at
   `main.go:308`; no new production entry points).
@@ -155,10 +158,8 @@ documented as-is.
   context started"), snake_case per yaml wire vocabulary; a2a Metadata keys are
   extension identifiers (`a2a/core.go:155`).
 - Presence/absence semantics (only `fresh_start` value; no `reattached` value) —
-  derived: the submitted-task event precedes session prep (`v2/executor.go:210-219`)
-  and create-vs-resume is knowable only at `Create`, so an enum would require
-  Before-time knowledge that provably does not exist (overclaim class,
-  round-2 finding 5).
+  derived: create-vs-resume is knowable only at `Create`, so an enum would
+  require Before-time knowledge that provably does not exist (overclaim class).
 - Contract-stable-bounds wording for 2h/10m — derived: the bounds are Go vars
   deliberately not exposed as deploy-time config
   (`active_context_registry.go:8-9`); the only consistent wording is

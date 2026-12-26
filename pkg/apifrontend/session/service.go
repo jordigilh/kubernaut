@@ -222,6 +222,10 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	}
 
 	crdName := req.SessionID
+
+	// #2947, BR-SESS-026: this Create is the fresh-start ground truth — the
+	// same site the session.created audit event fires from.
+	FreshStartDecisionFromContext(ctx).MarkStarted()
 	if crdName == "" {
 		crdName = fmt.Sprintf("isess-%d", time.Now().UnixNano())
 	}

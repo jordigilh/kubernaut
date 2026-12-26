@@ -8,6 +8,7 @@ import (
 	"github.com/go-logr/logr"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 )
 
 // SessionInterceptor implements a2asrv.CallInterceptor to provide multi-turn
@@ -33,7 +34,13 @@ func NewSessionInterceptor(registry *ActiveContextRegistry, logger logr.Logger) 
 
 // Before sets callCtx.User from the auth context and conditionally overrides
 // the message ContextID when an active investigation exists for the user.
+// For message/send it also injects the fresh-start decision holder (#2947,
+// BR-SESS-026) that CRDSessionService.Create marks and After reads.
 func (s *SessionInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallContext, req *a2asrv.Request) (context.Context, error) {
+	if params, ok := req.Payload.(*a2a.MessageSendParams); ok && params != nil {
+		ctx, _ = session.WithFreshStartDecision(ctx)
+	}
+
 	identity := auth.UserIdentityFromContext(ctx)
 	if identity == nil || identity.Username == "" {
 		return ctx, nil
@@ -71,4 +78,22 @@ func (s *SessionInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCon
 	msg.ContextID = activeCtx
 
 	return ctx, nil
+}
+
+// After stamps the fresh-start discriminator on message/send results (#2947,
+// BR-SESS-026). The holder is marked only by CRDSessionService.Create, so the
+// stamp can underclaim (absent) but never overclaim. Stamps every Event
+// payload; the final event is authoritative (events serialized before session
+// creation may lack the key).
+func (s *SessionInterceptor) After(ctx context.Context, _ *a2asrv.CallContext, resp *a2asrv.Response) error {
+	if resp == nil || resp.Err != nil {
+		return nil
+	}
+	if !session.FreshStartDecisionFromContext(ctx).Started() {
+		return nil
+	}
+	if ev, ok := resp.Payload.(a2a.Event); ok {
+		ev.SetMeta(session.ContextStartedMetadataKey, session.ContextStartedValue)
+	}
+	return nil
 }

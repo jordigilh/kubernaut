@@ -1,0 +1,104 @@
+package launcher_test
+
+import (
+	"context"
+	"time"
+
+	"github.com/go-logr/logr/funcr"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/a2aproject/a2a-go/a2a"
+	"github.com/a2aproject/a2a-go/a2asrv"
+
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
+)
+
+var _ = Describe("SessionInterceptor fresh-start discriminator (#2947, BR-SESS-026)", func() {
+	var (
+		registry    *launcher.ActiveContextRegistry
+		interceptor *launcher.SessionInterceptor
+	)
+
+	BeforeEach(func() {
+		registry = launcher.NewActiveContextRegistry(2*time.Hour, 10*time.Minute)
+		logger := funcr.New(func(prefix, args string) {}, funcr.Options{})
+		interceptor = launcher.NewSessionInterceptor(registry, logger)
+	})
+
+	It("UT-AF-2947-001: nil-holder After is a no-op; zero-value decision is not started", func() {
+		task := &a2a.Task{ID: "task-1", ContextID: "ctx-1"}
+		resp := &a2asrv.Response{Payload: task}
+
+		err := interceptor.After(context.Background(), newTestCallContext(), resp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(task.Meta()).NotTo(HaveKey(session.ContextStartedMetadataKey),
+			"no holder in ctx: After must not stamp")
+
+		_, decision := session.WithFreshStartDecision(context.Background())
+		Expect(decision.Started()).To(BeFalse(), "zero-value decision must default to not started")
+	})
+
+	It("UT-AF-2947-002: After stamps Event payloads when started, never non-Event payloads", func() {
+		ctx, decision := session.WithFreshStartDecision(context.Background())
+		decision.MarkStarted()
+
+		task := &a2a.Task{ID: "task-1", ContextID: "ctx-1"}
+		statusEvent := &a2a.TaskStatusUpdateEvent{TaskID: "task-1", ContextID: "ctx-1"}
+		params := &a2a.MessageSendParams{Message: &a2a.Message{ContextID: "ctx-1"}}
+
+		Expect(interceptor.After(ctx, newTestCallContext(), &a2asrv.Response{Payload: task})).To(Succeed())
+		Expect(task.Meta()[session.ContextStartedMetadataKey]).To(Equal(session.ContextStartedValue),
+			"fresh start must be stamped on Task results")
+
+		Expect(interceptor.After(ctx, newTestCallContext(), &a2asrv.Response{Payload: statusEvent})).To(Succeed())
+		Expect(statusEvent.Meta()[session.ContextStartedMetadataKey]).To(Equal(session.ContextStartedValue),
+			"fresh start must be stamped on streaming status events after Create")
+
+		Expect(interceptor.After(ctx, newTestCallContext(), &a2asrv.Response{Payload: params})).To(Succeed())
+		Expect(params.Metadata).To(BeEmpty(),
+			"non-Event payloads (request params, OnDeleteTask-style) must never be stamped")
+
+		Expect(interceptor.After(ctx, newTestCallContext(), &a2asrv.Response{Payload: struct{}{}})).To(Succeed())
+	})
+
+	It("UT-AF-2947-003: Before injects a not-started holder for message/send; redirect behavior unchanged (BR-SESS-020 regression pin)", func() {
+		registry.Set("bob", "ctx-active-session")
+
+		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{
+			Username: "bob", Groups: []string{"sre"},
+		})
+		callCtx := newTestCallContext()
+		msg := &a2a.Message{ContextID: ""}
+		req := &a2asrv.Request{Payload: &a2a.MessageSendParams{Message: msg}}
+
+		returnedCtx, err := interceptor.Before(ctx, callCtx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		decision := session.FreshStartDecisionFromContext(returnedCtx)
+		Expect(decision).NotTo(BeNil(), "Before must inject the fresh-start decision holder")
+		Expect(decision.Started()).To(BeFalse(), "injection time is pre-Create: decision must be false")
+
+		Expect(msg.ContextID).To(Equal("ctx-active-session"),
+			"BR-SESS-020: empty-contextId redirect must be unchanged")
+
+		nonSendCtx, err := interceptor.Before(ctx, newTestCallContext(), &a2asrv.Request{Payload: struct{}{}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(session.FreshStartDecisionFromContext(nonSendCtx)).To(BeNil(),
+			"non-message/send payloads must not receive a holder")
+	})
+
+	It("UT-AF-2947-002b: After does not stamp an unstamped (resumed) send even when a holder exists", func() {
+		_, decision := session.WithFreshStartDecision(context.Background())
+		Expect(decision.Started()).To(BeFalse())
+
+		task := &a2a.Task{ID: "task-1", ContextID: "ctx-1"}
+		ctx, _ := session.WithFreshStartDecision(context.Background())
+		err := interceptor.After(ctx, newTestCallContext(), &a2asrv.Response{Payload: task})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(task.Meta()).NotTo(HaveKey(session.ContextStartedMetadataKey),
+			"holder never marked (resumed send): no stamp")
+	})
+})

@@ -147,10 +147,10 @@ paths:
 
         Fresh-start discriminator (BR-SESS-026): message/send responses carry
         `result.metadata["kubernaut_context_started"] = "fresh_start"` exactly
-        when the send created a new session. Absence of the key on the final
-        task event means the session was resumed. The final task event is
-        authoritative: the leading submitted-task event precedes session
-        preparation and never carries the key. The key is scoped to this
+        when the send created a new session. The FINAL task event is
+        authoritative: its absence of the key means the session was resumed.
+        Stream events serialized before session creation MAY lack the key;
+        clients must read the final event. The key is scoped to this
         response only; it is not persisted into the session-transcript read
         projection.
 

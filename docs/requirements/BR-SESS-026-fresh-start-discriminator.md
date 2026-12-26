@@ -43,8 +43,8 @@ and the contract pins the full behavior for both empty and explicit contextId.
 2. The key is stamped only at the session-creation site (`CRDSessionService.Create`),
    which is also the `session.created` audit emission point — the stamp can
    underclaim (absent) but never overclaim.
-3. The final task event is authoritative; the leading submitted-task event
-   precedes session preparation and never carries the key.
+3. The final task event is authoritative; events serialized before session
+   creation may lack the key.
 4. The discriminator is scoped to the send response; it does not persist into
    the session-transcript read projection.
 5. Contract prose (`api/apifrontend/openapi/apifrontend-v1.yaml`, `/a2a/invoke`)
