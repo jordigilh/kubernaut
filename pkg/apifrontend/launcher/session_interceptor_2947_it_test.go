@@ -51,6 +51,14 @@ func (a *capturingAuditor) sessionCreatedIDs() []string {
 	return ids
 }
 
+// reset drops captured events so seeded Creates do not pollute send-time
+// audit assertions.
+func (a *capturingAuditor) reset() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.events = nil
+}
+
 var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SESS-026)", func() {
 	var (
 		rootAgent  agent.Agent
@@ -129,6 +137,7 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 			AppName: "kubernaut-apifrontend-2947", UserID: "alice", SessionID: sessionID,
 		})
 		Expect(err).NotTo(HaveOccurred())
+		auditor.reset() // seeded Create's audit must not pollute send-time assertions
 	}
 
 	It("IT-AF-2947-010: empty contextId + registry miss → minted contextId, stamp, session.created (BR-SESS-026, AU-2)", func() {
@@ -160,9 +169,11 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 
 		_, ok := stampOf(result)
 		Expect(ok).To(BeFalse(), "resumed session must NOT carry the fresh-start stamp")
+		Expect(auditor.sessionCreatedIDs()).NotTo(ContainElement("ctx-live-011"),
+			"resume must not Create: absence of the stamp must mean resume, not a send that never reached session resolution")
 	})
 
-	It("IT-AF-2947-012: empty contextId + registry hit whose store session was deleted → stamp, same contextId", func() {
+	It("IT-AF-2947-012: empty contextId + registry hit whose store session was deleted → stamp, same contextId (BR-SESS-026)", func() {
 		registry := launcher.NewActiveContextRegistry(2*time.Hour, 10*time.Minute)
 		registry.Set("alice", "ctx-target-012") // no seeded store session
 		h := buildHandler(registry)
@@ -191,6 +202,8 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 		_, ok := stampOf(result)
 		Expect(ok).To(BeFalse(),
 			"explicit contextId is bounded by store residency, not the registry window: resume must not stamp")
+		Expect(auditor.sessionCreatedIDs()).NotTo(ContainElement("ctx-old-013"),
+			"resume must not Create: stamp absence must prove resume, not a send that never resolved a session")
 	})
 
 	It("IT-AF-2947-014: explicit contextId + lost store → same-ID fresh session, stamp, session.created (SC-7)", func() {
@@ -208,7 +221,12 @@ var _ = Describe("SessionInterceptor fresh-start discriminator IT (#2947, BR-SES
 		Expect(auditor.sessionCreatedIDs()).To(ContainElement("ctx-lost-014"))
 	})
 
-	It("IT-AF-2947-015: streaming — leading submitted event unstamped; final event carries the stamp", func() {
+	// Harness ordering assumption (#2947): the rootAgent has no LLM model, so
+	// every send ends in a recovered AppendEvent panic and a failed task. The
+	// stamp assertions hold because session Create precedes the panic and the
+	// post-recovery terminal event still flows through After — an a2a-go
+	// upgrade that changes either breaks these cells loudly, not silently.
+	It("IT-AF-2947-015: streaming — post-Create events stamped; final event authoritative (BR-SESS-026)", func() {
 		h := buildHandler(launcher.NewActiveContextRegistry(2*time.Hour, 10*time.Minute))
 
 		body := `{"jsonrpc":"2.0","id":"1","method":"message/stream","params":{"message":{"messageId":"msg-stream","role":"user","contextId":"ctx-stream-015","parts":[{"kind":"text","text":"stream this"}]}}}`
