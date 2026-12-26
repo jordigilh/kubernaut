@@ -87,7 +87,7 @@ var _ = Describe("StoreAdapter", func() {
 		{"UT-AF-1156-020", audit.EventSeverityTriageCompleted, map[string]string{"severity": "critical", "source_tier": "prometheus_rules"}, "apifrontend.severity_triage.completed"},
 		{"UT-AF-1156-021", audit.EventSeverityTriageFailed, map[string]string{"error": "llm timeout"}, "apifrontend.severity_triage.failed"},
 		{"UT-AF-1156-022", audit.EventTriageStarted, map[string]string{"session_id": "sess-1"}, "apifrontend.triage.started"},
-		{"UT-AF-1156-023", audit.EventTriageCompleted, map[string]string{"session_id": "sess-1", "triage_outcome": "delegated", "triage_duration_ms": "500"}, "apifrontend.triage.completed"},
+		{"UT-AF-1156-023", audit.EventTriageCompleted, map[string]string{"session_id": "sess-1", "triage_outcome": "escalated", "triage_duration_ms": "500"}, "apifrontend.triage.completed"},
 		{"UT-AF-1156-024", audit.EventRRCreated, map[string]string{"session_id": "sess-1", "rr_name": "rr-1", "rr_namespace": "default", "target_kind": "Deployment", "target_name": "web", "fingerprint": "fp1", "signal_name": "HighCPU"}, "apifrontend.rr.created"},
 		{"UT-AF-1156-025", audit.EventRRDeduplicated, map[string]string{"session_id": "sess-1", "fingerprint": "abc123", "existing_rr_name": "rr-1"}, "apifrontend.rr.deduplicated"},
 		{"UT-AF-1156-026", audit.EventKADelegated, map[string]string{"session_id": "sess-1", "ka_correlation_id": "ka-1", "delegation_type": "autonomous"}, "apifrontend.ka.delegated"},
@@ -170,7 +170,7 @@ var _ = Describe("StoreAdapter", func() {
 	Describe("UT-AF-1156-032: event_outcome for success-path events", func() {
 		successEvents := []audit.EventType{
 			audit.EventAuthSuccess, audit.EventSessionCreated, audit.EventSessionCompleted,
-			audit.EventA2ATaskStarted, audit.EventA2ATaskCompleted, audit.EventToolExecuted,
+			audit.EventA2ATaskStarted, audit.EventA2ATaskCompleted,
 			audit.EventConfigReloaded, audit.EventJWTDelegation,
 		}
 		for _, et := range successEvents {

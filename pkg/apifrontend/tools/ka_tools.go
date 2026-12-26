@@ -371,7 +371,7 @@ func HandleSelectWorkflow(ctx context.Context, mcpClient ka.MCPClient, args Sele
 		detail := map[string]string{
 			"rr_id":       args.RRID,
 			"workflow_id": args.WorkflowID,
-			"decision":    "accept",
+			"decision":    string(ogenclient.ApifrontendUserDecisionPayloadDecisionAccept),
 			"status":      result.Status,
 		}
 		if clusterID != "" {
@@ -593,8 +593,8 @@ func HandleCompleteNoAction(ctx context.Context, mcpClient ka.MCPClient, args Co
 			"rr_id":           args.RRID,
 			"status":          kaResult.Status,
 			"result_type":     resultType,
-			"delegation_type": "interactive",
-			"tool_outcome":    "success",
+			"delegation_type": string(ogenclient.ApifrontendKADelegatedPayloadDelegationTypeInteractive),
+			"tool_outcome":    string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeSuccess),
 		}
 		if args.Reason != "" {
 			detail["reason"] = args.Reason

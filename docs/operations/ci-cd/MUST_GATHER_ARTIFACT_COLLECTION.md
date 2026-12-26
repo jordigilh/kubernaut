@@ -24,10 +24,60 @@ When integration or E2E tests fail in CI, developers need access to diagnostic l
 
 Enhanced GitHub CI workflows to automatically:
 1. Detect test failures
-2. Collect must-gather logs from temporary directories
-3. Archive logs with timestamps
-4. Upload as GitHub Actions artifacts
-5. Retain for 14 days for triage
+2. Publish only **gate-validated** must-gather bundles as GitHub Actions artifacts (Issue #2877)
+3. Retain for 14 days for triage
+
+**Issue #2877 publisher contract (2026-12)**: a failed or cancelled job used to tar and
+upload the entire `/tmp/kubernaut-must-gather` tree — including the partially-sanitized
+collection directory and rejected leftovers the producer (`gather.sh`, fail-closed since
+#2839/#2876) refused to ship. The publisher now:
+
+1. Searches the run's output roots (`/tmp/kubernaut-must-gather*`) for
+   `kubernaut-must-gather-*.tar.gz` bundles — a producer failure exits 1 **and deletes its
+   archive**, so an existing readable bundle is the producer's success receipt for that run.
+2. Re-runs the archive-gate check on every candidate (readable `tar -tzf` listing, zero
+   `.pre-sanitize`/`.sanitizing` entries) — defense in depth against a bundle altered
+   after the producer finished.
+3. Copies only verified bundles into the workspace; the raw expanded collection tree is
+   **never** archived or uploaded.
+4. When no bundle validates, writes a short `must-gather-unavailable-{lane}.txt` note
+   instead, so artifact readers see an honest "no validated bundle" rather than a
+   silently missing artifact.
+5. Publishes a **bounded producer status** (`must-gather-producer-status-{lane}.txt`)
+   whenever a `must-gather-run.log` exists under the roots: only strict-format
+   `MUST-GATHER-STATUS: reason=<enum>` lines (fixed strings emitted by `gather.sh`
+   at every exit site; kills and unguarded failures emit none) are extracted — raw
+   run-log content is never uploaded. A
+   run log with no status line is recorded as an interrupted run, distinguishable
+   from "must-gather never ran". The status is embedded in the unavailable note too,
+   so a fail-closed refusal reason survives runner teardown (#2938 direction).
+
+Invariant: an existing readable bundle under the run's output roots is the producer's
+success receipt for that run — so nothing else may write `kubernaut-must-gather-*.tar.gz`
+bundles under those roots. The apifrontend audit-proof spec therefore collects to
+`kubernaut-audit-proof/<eventID>` under the temp root, outside the searched prefix.
+
+The shared publisher script is `scripts/ci/publish_must_gather_bundles.sh`
+(`bash scripts/ci/publish_must_gather_bundles.sh LANE DEST_DIR [SEARCH_ROOT...]`); it
+always exits 0 — it runs after the job already failed and must not mask that failure —
+and contains no retries (the repo's stance: retries mask flakes and destroy diagnostics).
+
+**Owner-accepted trade-off**: the E2E lane's former ungated fallbacks (suite-exported
+`/tmp/*-e2e-logs-*` directories and the live `kind export logs` BeforeSuite fallback)
+shipped raw, unsanitized cluster logs and are deliberately dropped — when no validated
+bundle exists, only the note ships. Likewise, the integration and CEL-regression lanes'
+harness diagnostic trees (DD-TESTING-002 podman-compose container logs, never produced or
+gated by `gather.sh`) no longer upload. Those lanes currently have **no** `gather.sh`
+producer, so in practice they can only ever ship the unavailable note; if a lane ever
+gains a producer, its validated bundles ship automatically.
+
+**Related**: `gather.sh` collection names now carry a PID suffix
+(`kubernaut-must-gather-<YYYYMMDD-HHMMSS>-<PID>`) so two same-second **host** runs into
+the same `--dest-dir` can no longer share (and sweep) a collection directory — issue
+#2877, half 2. Containerized runs are not separated by the suffix: gather is the
+container entrypoint (PID 1 in every container), so containerized runs need distinct
+output directories — the E2E lanes give each run its own OutputDir
+(e.g. `/tmp/kubernaut-must-gather/{service}/{cluster}`).
 
 ---
 
@@ -35,47 +85,42 @@ Enhanced GitHub CI workflows to automatically:
 
 ### Integration Tests (`.github/workflows/ci-pipeline.yml`)
 
-**Added Steps** (lines 289-306):
+**Steps** (integration job, on `failure() || cancelled()`):
 
 ```yaml
-- name: Collect must-gather logs on failure
-  if: failure()
+- name: Publish validated must-gather bundles on failure
+  if: failure() || cancelled()
   run: |
-    echo "📋 Collecting must-gather logs for triage..."
-    if [ -d "/tmp/kubernaut-must-gather" ]; then
-      echo "✅ Found must-gather directory"
-      ls -la /tmp/kubernaut-must-gather/
-      # Create timestamped archive for this service
-      TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-      tar -czf must-gather-${{ matrix.service }}-${TIMESTAMP}.tar.gz -C /tmp kubernaut-must-gather/
-      echo "✅ Created must-gather archive: must-gather-${{ matrix.service }}-${TIMESTAMP}.tar.gz"
-    else
-      echo "⚠️  No must-gather directory found at /tmp/kubernaut-must-gather"
-      echo "    This may be expected if tests failed before must-gather was triggered"
-    fi
+    bash scripts/ci/publish_must_gather_bundles.sh \
+      "integration-${{ matrix.service }}" \
+      . \
+      /tmp/kubernaut-must-gather*
 
-- name: Upload must-gather logs as artifacts
-  if: failure()
-  uses: actions/upload-artifact@v4
+- name: Upload must-gather artifacts
+  if: failure() || cancelled()
+  uses: actions/upload-artifact@... # v7
   with:
-    name: must-gather-logs-${{ matrix.service }}-${{ github.run_id }}
-    path: must-gather-*.tar.gz
+    name: must-gather-logs-integration-${{ matrix.service }}-${{ github.run_id }}
+    path: |
+      must-gather-*.tar.gz
+      must-gather-unavailable-*.txt
+      must-gather-producer-status-*.txt
     retention-days: 14
     if-no-files-found: warn
 ```
 
-**Services Covered**:
-- signalprocessing
-- aianalysis
-- authwebhook
-- workflowexecution
-- remediationorchestrator
-- notification
-- gateway
-- datastorage
-- kubernaut-agent
+**Services Covered**: all services in the `integration-tests` job's matrix in
+`ci-pipeline.yml` (e.g. signalprocessing, aianalysis, authwebhook, workflowexecution,
+remediationorchestrator, notification, gateway, datastorage, kubernautagent,
+apifrontend, ...) — the publisher is lane-agnostic, so matrix additions need no
+publisher change.
 
 **Artifact Pattern**: `must-gather-logs-{service}-{run_id}`
+
+> Note: the integration harness's DD-TESTING-002 diagnostic tree
+> (`/tmp/kubernaut-must-gather/{service}-integration-{ts}/`) is not `gather.sh` output
+> and has no gate; under the #2877 contract it is not uploaded. Integration failures
+> that produced no validated bundle upload the unavailable note instead.
 
 ### E2E Tests (`.github/workflows/ci-pipeline.yml`)
 
@@ -91,44 +136,46 @@ test process itself, not by a separate post-hoc CI step, so they survive even a 
 that kills the Ginkgo process (the exact failure mode that motivated this migration — see
 DD-TESTING-003).
 
-**Collection step** (`ci-pipeline.yml`, E2E job, `Collect must-gather logs on failure`):
+**Collection step** (`ci-pipeline.yml`, E2E job):
 
 ```yaml
-- name: Collect must-gather logs on failure
+- name: Publish validated must-gather bundles on failure
   if: failure() || cancelled()
   run: |
-    if [ -d "/tmp/kubernaut-must-gather" ]; then
-      tar -czf must-gather-e2e-${{ matrix.service }}-${TIMESTAMP}.tar.gz -C /tmp kubernaut-must-gather/
-    elif compgen -G "/tmp/*-e2e-logs-*" > /dev/null; then
-      # Local-mode (non-CI-registry) DeleteCluster fallback: kind export logs,
-      # already written before this step runs.
-      tar -czf must-gather-e2e-${{ matrix.service }}-${TIMESTAMP}.tar.gz -C /tmp $(cd /tmp && compgen -G "*-e2e-logs-*")
-    else
-      # BeforeSuite failure (cluster never came up far enough for an AfterSuite
-      # to run) -- best-effort live `kind export logs` fallback.
-      ...
-    fi
+    bash scripts/ci/publish_must_gather_bundles.sh \
+      "e2e-${{ matrix.service }}" \
+      . \
+      /tmp/kubernaut-must-gather*
 
-- name: Upload must-gather logs as artifacts
+- name: Upload must-gather artifacts
   if: failure() || cancelled()
-  uses: actions/upload-artifact@v4
+  uses: actions/upload-artifact@... # v7
   with:
     name: must-gather-logs-e2e-${{ matrix.service }}-${{ github.run_id }}
-    path: must-gather-e2e-*.tar.gz
+    path: |
+      must-gather-*.tar.gz
+      must-gather-unavailable-*.txt
+      must-gather-producer-status-*.txt
     retention-days: 14
     if-no-files-found: warn
 
-- name: Cleanup Kind cluster # runs AFTER collection + upload
+- name: Cleanup Kind cluster # runs AFTER publish + upload
   if: always()
   run: ...
 ```
 
 **Services Covered**: All E2E test services (single-cluster and multi-cluster suites like
 `fleet`/`fleetmetadatacache` produce one `{clusterName}` subdirectory per cluster under the
-same `/tmp/kubernaut-must-gather/{service}/` tree, so both primary and remote cluster
-diagnostics are archived together)
+same `/tmp/kubernaut-must-gather/{service}/` tree, so every cluster's gated bundle is
+published — each gate-verified `kubernaut-must-gather-*.tar.gz` found under the roots
+ships as `must-gather-e2e-{service}-{bundle-name}`)
 
 **Artifact Pattern**: `must-gather-logs-e2e-{service}-{run_id}`
+
+**Note (BeforeSuite failures)**: the former best-effort live `kind export logs` fallback
+shipped raw, unsanitized node/kubelet logs and is deliberately dropped (Issue #2877,
+owner-accepted trade-off — see above). A job that fails before any `AfterSuite` ran
+publishes the `must-gather-unavailable-e2e-{service}.txt` note instead.
 
 **Note**: `.github/workflows/e2e-test-template.yml` is an older, currently-unreferenced reusable
 workflow that still uploads via the pre-must-gather `/tmp/kind-logs-*` / `/tmp/{service}-e2e-logs-*`
@@ -140,54 +187,39 @@ paths; it is not wired into any calling workflow today and is not the mechanism 
 
 ### Integration Test Artifacts
 
-**Location**: `/tmp/kubernaut-must-gather/`
-
-**Structure**:
-```
-must-gather-{service}-{timestamp}.tar.gz
-└── kubernaut-must-gather/
-    └── {service}-integration-{timestamp}/
-        ├── {service}_postgres_1.log
-        ├── {service}_redis_1.log
-        ├── {service}_datastorage_1.log
-        ├── {service}_mock-llm-*.log (if applicable)
-        └── test-output.log
-```
-
-**Contents**:
-- PostgreSQL container logs
-- Redis container logs
-- DataStorage API logs
-- Mock LLM logs (Kubernaut Agent (KA) only)
-- Test execution output
+Gate-verified `kubernaut-must-gather-*.tar.gz` bundles the producer (must-gather image)
+created under `/tmp/kubernaut-must-gather*` during the run, republished unchanged as
+`must-gather-integration-{service}-{bundle-name}.tar.gz` — or the unavailable note when
+none validated.
 
 ### E2E Test Artifacts
 
-**Location**: `/tmp/kubernaut-must-gather/{service}/{clusterName}/`
+Gate-verified `kubernaut-must-gather-{ts}-{pid}.tar.gz` bundles the E2E suite's
+`AfterSuite` must-gather run produced under `/tmp/kubernaut-must-gather/{service}/{clusterName}/`
+(one bundle per cluster for multi-cluster suites), republished unchanged as
+`must-gather-e2e-{service}-{bundle-name}.tar.gz` — or the unavailable note when none
+validated.
 
 **Structure** (real production `cmd/must-gather` bundle — see
 [`cmd/must-gather/README.md`](../../../cmd/must-gather/README.md) for the full tree):
 ```
-must-gather-e2e-{service}-{timestamp}.tar.gz
-└── kubernaut-must-gather/
-    └── {service}/
-        └── {clusterName}/                      # one subdir per cluster (multi-cluster suites: primary + remote)
-            └── kubernaut-must-gather-{ts}/
-                ├── cluster-scoped/              # nodes, RBAC, storage, network, config
-                ├── crds/                        # RemediationRequest, SignalProcessing, AIAnalysis, WorkflowExecution, etc.
-                ├── logs/{namespace}/{pod}/       # current.log, previous.log, describe.txt (incl. --extra-namespace additions)
-                ├── jobs/                         # batchv1.Job status + describe (Issue #2194)
-                ├── events/, metrics/, db-infra/
-                └── must-gather-checksums.txt
+must-gather-e2e-{service}-kubernaut-must-gather-{ts}-{pid}.tar.gz   # the gate-verified bundle, republished as-is
+└── kubernaut-must-gather-{ts}-{pid}/
+    ├── cluster-scoped/              # nodes, RBAC, storage, network, config
+    ├── crds/                        # RemediationRequest, SignalProcessing, AIAnalysis, WorkflowExecution, etc.
+    ├── logs/{namespace}/{pod}/       # current.log, previous.log, describe.txt (incl. --extra-namespace additions)
+    ├── jobs/                         # batchv1.Job status + describe (Issue #2194)
+    ├── events/, metrics/, db-infra/
+    └── must-gather-checksums.txt
 ```
 
 **Contents**: Everything the production must-gather image collects (CRDs, cluster-scoped
 resources, pod logs + describe, Jobs, events, metrics, DB infra state), sanitized and
 checksummed identically to a real customer-run must-gather (dogfooding — see DD-TESTING-003).
 
-Fallback (`BeforeSuite` failure, no `AfterSuite` ever ran): a best-effort live `kind export
-logs` archived to `/tmp/{service}-e2e-logs-{timestamp}/` (Kind node/kubelet/journal logs only,
-no application-level detail).
+When no validated bundle exists (producer failed closed, or a `BeforeSuite` failure meant
+no `AfterSuite` ever ran): a short `must-gather-unavailable-e2e-{service}.txt` note
+explaining why, instead of a silently missing artifact.
 
 ---
 
@@ -268,8 +300,8 @@ cd test/e2e/datastorage
 # Modify a test to fail
 make test-e2e-datastorage
 
-# Verify logs created
-ls -la /tmp/datastorage-e2e-logs-*
+# Verify the gated bundle was created
+ls -la /tmp/kubernaut-must-gather/datastorage/*/*.tar.gz
 ```
 
 ### Verify CI Artifact Upload
@@ -303,9 +335,9 @@ git push origin feature-branch
 - ❌ Intermittent failures often went uninvestigated
 
 **After Enhancement**:
-- ✅ 100% of failures have must-gather logs available
+- ✅ 100% of failures have a gate-verified must-gather bundle or an honest unavailable-note
 - ✅ Triage time reduced to <30 minutes (direct log access)
-- ✅ All failures can be triaged from CI artifacts
+- ✅ No unsanitized must-gather material ever reaches artifact storage
 
 ---
 
@@ -337,13 +369,16 @@ git push origin feature-branch
 
 ## ✅ **Verification Checklist**
 
-- [x] Integration tests collect `/tmp/kubernaut-must-gather/`
-- [x] E2E tests collect `/tmp/*-e2e-logs-*/`
-- [x] Artifacts only uploaded on failure (`if: failure()`)
-- [x] Archives include timestamps for uniqueness
+- [x] All three collect steps publish gate-verified bundles only (integration, CEL regression, E2E)
+- [x] Raw expanded `/tmp/kubernaut-must-gather*` trees are never tarred or uploaded (Issue #2877)
+- [x] Publisher re-runs the archive-gate check (readable listing, zero `.pre-sanitize`/`.sanitizing` entries) on every bundle
+- [x] Unavailable-note (`must-gather-unavailable-*.txt`) ships when no bundle validates
+- [x] Bounded producer status (`must-gather-producer-status-*.txt`) ships whenever a run log exists; raw run logs never upload
+- [x] Artifacts only uploaded on failure (`if: failure() || cancelled()`)
 - [x] Retention policy set to 14 days
 - [x] `if-no-files-found: warn` prevents hard failures
 - [x] Unique artifact names with `${{ github.run_id }}`
+- [x] Bundle names are unique per host run (timestamp + PID suffix); containerized runs require distinct output directories (gather is PID 1 in every container)
 - [x] Documentation updated with access instructions
 
 ---
@@ -353,9 +388,10 @@ git push origin feature-branch
 ### When to Update
 
 - **New Services**: Add to matrix in ci-pipeline.yml
-- **New Log Locations**: Update `path:` patterns
+- **New Log Locations**: Update the publisher's SEARCH_ROOT arguments
 - **Retention Changes**: Modify `retention-days` values
-- **Compression Format**: Update archive commands
+- **Publisher Contract Changes**: Update `scripts/ci/publish_must_gather_bundles.sh` and the
+  matching specs in `test/infrastructure/must_gather_publisher_test.go`
 
 ### Troubleshooting
 
@@ -377,5 +413,5 @@ git push origin feature-branch
 ---
 
 **Status**: ✅ Ready for production use
-**Last Updated**: August 18, 2026 (E2E section rewritten for DD-TESTING-003 / Issue #2036 migration to the production must-gather image)
+**Last Updated**: December 25, 2026 (Issue #2877: gated-bundle publisher contract; collection-name PID suffix; audit-proof output moved outside publisher search roots; bounded producer-status publication)
 **Maintainer**: Kubernaut Team
