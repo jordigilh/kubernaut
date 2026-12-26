@@ -123,6 +123,47 @@ paths:
       description: |
         Accepts A2A protocol messages (JSON-RPC 2.0). Supported methods include
         message/send. Requires Bearer JWT authentication.
+
+        Session attachment (issue #2947, BR-SESS-020/BR-SESS-026): a send either
+        resumes an existing session or starts a fresh one, governed by TWO
+        independent windows:
+
+        - Empty contextId: the server MAY redirect to the caller's active
+          contextId (multi-turn continuity, BR-SESS-020). That redirect is
+          bounded by the ActiveContextRegistry window — a 2h max TTL and a
+          10m idle timeout. These bounds are contract-stable defaults, not
+          deploy-time configuration; clients must not hardcode assumptions
+          about them. On redirect the target session is itself subject to
+          session-store residency (below). Past the window (no entry,
+          idle-expired, or cleared on session completion) a NEW contextId is
+          minted and a fresh session starts.
+        - Explicit contextId: bounded by session-store residency only
+          (process-bound in-memory store; a restart loses every session).
+          The ActiveContextRegistry window does NOT apply. While the store
+          holds the session, a send resumes it with full history. After store
+          loss the send silently starts a fresh EMPTY session reusing the
+          SAME contextId; kubernaut_reconnect is the honest recovery path
+          for that state.
+
+        Fresh-start discriminator (BR-SESS-026): message/send responses carry
+        `result.metadata["kubernaut_context_started"] = "fresh_start"` exactly
+        when the send created a new session. The FINAL task event is
+        authoritative: its absence of the key means the session was resumed —
+        but ONLY for sends that resolved a session. A send that failed before
+        session resolution (prepareSession or session-creation failure)
+        carries no create-versus-resume receipt; absence there means
+        neither. Stream events serialized before session creation MAY lack
+        the key; clients must read the final event. The key is scoped to this
+        response only; it is not persisted into the session-transcript read
+        projection. The stamp is scoped to the send's own response:
+        `tasks/resubscribe` streams never carry it (clients must not apply
+        the final-event rule there), and the key may persist on the stored
+        task object visible to `tasks/get` — the send response is the
+        authoritative read.
+
+        Audit (AU-2/AU-3): every fresh start emits a `session.created` audit
+        event for the resulting session_id (= contextId); the transition
+        receipt is the request-carried contextId combined with that event.
       tags: [a2a]
       security:
         - bearerAuth: []
@@ -842,7 +883,14 @@ paths:
         Honest limits (documented, never silent): the store is process-bound
         — a restart loses every session, and a resync of a lost session is
         `not_found`, never an empty page; terminal retention deletion is
-        likewise `not_found`. Ephemeral progress (live status metadata such
+        likewise `not_found`. Read/send window pairing (issue #2947) is
+        intended, bounded by DIFFERENT stores: the read is bounded by
+        read-eligibility (CRD existence), the send by session-store residency.
+        After a store loss a transcript read is `not_found` AND a send with
+        the same contextId starts a fresh session. After retention deletion
+        the read is `not_found` while the send may still resume the retained
+        in-memory session (no fresh start, no stamp) until that store itself
+        loses it — the two windows are independent, never contradictory. Ephemeral progress (live status metadata such
         as investigation or verification-step indicators) is stream-only and
         never reconstructable from this read. Oversized tool results are
         trimmed at storage before this read; model text and user messages
