@@ -475,8 +475,10 @@ func executorConfig(serverURL string, fixture realmReconcileFixture) realmReconc
 	return realmReconcileConfig{
 		TokenEndpoint: serverURL + "/realms/master/protocol/openid-connect/token",
 		AdminAPIBase:  serverURL + "/admin/realms/kubernaut-demo",
-		AdminUsername: "admin",
-		AdminPassword: "admin",
+		// Same constants the production wiring uses, so the executor cells
+		// mirror the wire shape the demo lane actually sends.
+		AdminUsername: keycloakBootstrapAdminUsername,
+		AdminPassword: keycloakBootstrapAdminPassword,
 		HTTPClient:    &http.Client{},
 		Fixture:       fixture,
 		Writer:        os.Stderr,
