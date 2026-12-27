@@ -90,7 +90,7 @@ Create an implementation plan with:
 3. **Success criteria**: Measurable outcomes
 4. **Risk mitigation**: Contingency and rollback plans
 
-**Gate**: User approval required before proceeding to implementation.
+**Gate**: approval granted by default — proceed autonomously to implementation; only PR merge is manual (owner directive, 2026-12-26).
 
 ### Step 5: Readiness Audit (Pre-Implementation)
 
