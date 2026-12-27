@@ -358,6 +358,25 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(result).NotTo(ContainSubstring("Hunter2"))
 		Expect(result).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
 	})
+
+	// #2953: a JSON field value with bare colons (a timestamp) before an
+	// email-shaped value bound as user:pass@host across the JSON string
+	// boundaries and swallowed the intervening fields — approval resolution
+	// events lost their decision on the wire.
+	It("UT-AF-2953-006: the userinfo shape cannot cross JSON string boundaries", func() {
+		payload := `{"name":"rar-rr-approval-e2e","rarUid":"c016492b-5e55-49c6-ab4c-ee49666adee2","armedAt":"2026-12-27T21:51:04Z","decision":"Approved","decidedBy":"e2e-operator@acme.com","decidedAt":"2026-12-27T21:51:06Z"}`
+		out := security.RedactText(payload)
+		Expect(out).To(Equal(payload),
+			"structured approval payloads must survive redaction field-intact")
+	})
+
+	// The quote exclusion must not weaken genuine in-value credentials.
+	It("UT-AF-2953-007: a quoted user:pass@host value still redacts in full", func() {
+		payload := `{"url":"http://admin:hunter2@db.example.com backup","note":"connect admin:hunter2@db.example.com first"}`
+		out := security.RedactText(payload)
+		Expect(out).NotTo(ContainSubstring("hunter2"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
 })
 
 var _ = Describe("RedactError", func() {
