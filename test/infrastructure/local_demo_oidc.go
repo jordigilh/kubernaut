@@ -74,8 +74,10 @@ func keycloakPodScriptOutput(ctx context.Context, kubeconfigPath, script string,
 // to capture the bootstrap credentials.
 // keytool stderr flows to writer (not /dev/null): a wrong or missing cert
 // mount must be distinguishable from a rejected kcadm login in setup output.
+// The rm -f makes re-runs self-healing: keytool fails on an existing alias
+// (live-probed), so a stale truststore must never block auth.
 func kcadmAuthScript() string {
-	return `keytool -importcert -alias kcadm-keycloak -file /etc/keycloak-tls/tls.crt -keystore /tmp/kcadm-trust.p12 -storetype PKCS12 -storepass changeit -noprompt && ` +
+	return `rm -f /tmp/kcadm-trust.p12; keytool -importcert -alias kcadm-keycloak -file /etc/keycloak-tls/tls.crt -keystore /tmp/kcadm-trust.p12 -storetype PKCS12 -storepass changeit -noprompt && ` +
 		`/opt/keycloak/bin/kcadm.sh config credentials --server https://keycloak:8443 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" --truststore /tmp/kcadm-trust.p12 --trustpass changeit`
 }
 
