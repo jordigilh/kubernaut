@@ -80,17 +80,22 @@ var (
 	// scheme://…, so scheme-less user:pass@host shapes reached error
 	// surfaces unredacted (issue #2801). Plain user@host addresses have no
 	// colon and do not match. The password class is greedy and excludes
-	// '/', '?', '#', and '"' — the quote exclusion keeps the credential
-	// shape from crossing JSON string boundaries (a timestamp value like
+	// '/', '?', '#', '"' and "'" — the quote exclusions keep the credential
+	// shape from crossing string boundaries (a timestamp value like
 	// 12:34:56Z before an email-shaped value would otherwise bind
 	// 12:34:56Z","key":"val","k2":"user as user:pass and swallow the
-	// intervening fields, #2953) — so a user:pass@host echoed INSIDE one
-	// value still redacts while structured JSON fields survive. The host
-	// accepts FQDN, bare IPv4, localhost, bracketed IPv6, and single-label
-	// names (user:pass@prometheus) — ipv4Pattern used to run first and
-	// rewrite the host out from under this pattern, leaking the password
-	// (review finding), so redactCredentialShapes now runs before it.
-	basicCredentialPattern = regexp.MustCompile(`\b[a-zA-Z0-9._%+-]+:[^\s/?#"]+@(?:[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9-]+)`)
+	// intervening fields, #2953), so a user:pass@host echoed INSIDE one
+	// value still redacts while structured payloads survive. Accepted
+	// risk (ensemble 2/4 finding, mirroring credentialAssignPattern's
+	// ']' exclusion): a password containing a literal quote is not
+	// matched — real credentials rarely contain quotes, and the redactor
+	// is defense-in-depth behind credential handling, not the sole
+	// control. The host accepts FQDN, bare IPv4, localhost, bracketed
+	// IPv6, and single-label names (user:pass@prometheus) — ipv4Pattern
+	// used to run first and rewrite the host out from under this pattern,
+	// leaking the password (review finding), so redactCredentialShapes
+	// now runs before it.
+	basicCredentialPattern = regexp.MustCompile(`\b[a-zA-Z0-9._%+-]+:[^\s/?#"'']+@(?:[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9-]+)`)
 )
 
 const redactedValue = "[REDACTED]"
