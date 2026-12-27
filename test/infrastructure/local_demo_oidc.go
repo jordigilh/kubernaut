@@ -1,0 +1,146 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package infrastructure
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os/exec"
+	"strings"
+)
+
+// demoRealmName is the Keycloak realm imported from
+// keycloak-realm-demo.json by the demo lanes.
+const demoRealmName = "kubernaut-demo"
+
+// localDemoOIDCPatchConfig returns the apiserver OIDC contract for the local
+// demo hub — byte-identical to the fleet lanes' OIDCPatchConfig so tokens
+// validate the same way on both (BR-PLATFORM-014; issue #2951).
+func localDemoOIDCPatchConfig() OIDCPatchConfig {
+	return OIDCPatchConfig{
+		IssuerURL:      "https://keycloak:8443/realms/kubernaut-demo",
+		ClientID:       "k8s-api",
+		UsernameClaim:  "preferred_username",
+		UsernamePrefix: "keycloak:",
+	}
+}
+
+// PatchLocalDemoAPIServerForOIDC patches the local demo hub's apiserver to
+// authenticate Keycloak-issued JWTs (issue #2951). The issuer Service lives in
+// idpNamespace; the kubernaut-system alias is ExternalName (no ClusterIP) and
+// must not be used as the issuer namespace.
+func PatchLocalDemoAPIServerForOIDC(ctx context.Context, clusterName, kubeconfigPath string, writer io.Writer) error {
+	return patchAPIServerForOIDCConfig(ctx, clusterName, kubeconfigPath, localDemoOIDCPatchConfig(), idpNamespace, writer)
+}
+
+// keycloakExecFunc runs one bash script inside the demo Keycloak pod and
+// returns its stdout.
+type keycloakExecFunc func(ctx context.Context, kubeconfigPath, script string, writer io.Writer) (string, error)
+
+// keycloakPodScriptOutput execs a bash script in the demo Keycloak pod.
+func keycloakPodScriptOutput(ctx context.Context, kubeconfigPath, script string, writer io.Writer) (string, error) {
+	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", kubeconfigPath,
+		"exec", "-n", idpNamespace, "deployment/keycloak", "--", "bash", "-c", script)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = writer
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("keycloak pod exec failed: %w", err)
+	}
+	return stdout.String(), nil
+}
+
+// kcadmAuthScript authenticates kcadm against the local Keycloak using the
+// deployment's bootstrap admin env — credentials never appear as literals.
+func kcadmAuthScript() string {
+	return `/opt/keycloak/bin/kcadm.sh config credentials --server https://keycloak:8443 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" --insecure`
+}
+
+// kcadmLookupClientScript resolves a client's UUID by clientId.
+func kcadmLookupClientScript(clientID string) string {
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients -r %s -q clientId=%s --fields id --format csv --noquotes`, demoRealmName, clientID)
+}
+
+// kcadmLookupScopeScript resolves a client-scope's UUID by name.
+func kcadmLookupScopeScript(scopeName string) string {
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get client-scopes -r %s -q name=%s --fields id --format csv --noquotes`, demoRealmName, scopeName)
+}
+
+// kcadmListClientScopesScript lists a client's default client scopes.
+func kcadmListClientScopesScript(clientUUID string) string {
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients/%s/default-client-scopes -r %s`, clientUUID, demoRealmName)
+}
+
+// kcadmLinkScopeScript attaches a client scope to a client's default scopes.
+func kcadmLinkScopeScript(clientUUID, scopeUUID string) string {
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh update clients/%s/default-client-scopes/%s -r %s -s '{}'`, clientUUID, scopeUUID, demoRealmName)
+}
+
+// k8sAPIAudienceScope is the realm client scope whose mapper adds the k8s-api
+// aud claim (plus preferred_username) that the apiserver OIDC authenticator
+// requires (keycloak-realm-demo.json).
+const k8sAPIAudienceScope = "k8s-api-audience"
+
+// apifrontendDemoClientID is the direct-grant client whose password-grant
+// tokens back the console deny-persona preflight (kubernaut-console#459).
+const apifrontendDemoClientID = "kubernaut-apifrontend"
+
+// ensureApifrontendK8sAPIAudience links the k8s-api-audience scope to the
+// apifrontend client on retained demo realms, which never re-import the
+// realm fixture (BR-PLATFORM-014 drift hazard). Fresh realms get the link
+// from the fixture itself; this makes the state converge on both.
+func ensureApifrontendK8sAPIAudience(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
+	return ensureApifrontendK8sAPIAudienceWith(ctx, kubeconfigPath, keycloakPodScriptOutput)
+}
+
+// ensureApifrontendK8sAPIAudienceWith is the testable core of
+// ensureApifrontendK8sAPIAudience: check the client's existing default
+// scopes, add the link only when missing, and fail closed on empty lookups.
+func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath string, execFn keycloakExecFunc) error {
+	if _, err := execFn(ctx, kubeconfigPath, kcadmAuthScript(), io.Discard); err != nil {
+		return fmt.Errorf("keycloak admin authentication failed: %w", err)
+	}
+	clientOut, err := execFn(ctx, kubeconfigPath, kcadmLookupClientScript(apifrontendDemoClientID), io.Discard)
+	if err != nil {
+		return fmt.Errorf("lookup of client %s failed: %w", apifrontendDemoClientID, err)
+	}
+	clientUUID := strings.TrimSpace(clientOut)
+	if clientUUID == "" {
+		return fmt.Errorf("keycloak realm has no %s client; the realm fixture is stale", apifrontendDemoClientID)
+	}
+	scopesOut, err := execFn(ctx, kubeconfigPath, kcadmListClientScopesScript(clientUUID), io.Discard)
+	if err != nil {
+		return fmt.Errorf("listing default client scopes of %s failed: %w", apifrontendDemoClientID, err)
+	}
+	if strings.Contains(scopesOut, k8sAPIAudienceScope) {
+		return nil
+	}
+	scopeOut, err := execFn(ctx, kubeconfigPath, kcadmLookupScopeScript(k8sAPIAudienceScope), io.Discard)
+	if err != nil {
+		return fmt.Errorf("lookup of client scope %s failed: %w", k8sAPIAudienceScope, err)
+	}
+	scopeUUID := strings.TrimSpace(scopeOut)
+	if scopeUUID == "" {
+		return fmt.Errorf("keycloak realm has no %s client scope; the realm fixture is stale", k8sAPIAudienceScope)
+	}
+	if _, err := execFn(ctx, kubeconfigPath, kcadmLinkScopeScript(clientUUID, scopeUUID), io.Discard); err != nil {
+		return fmt.Errorf("linking %s to %s failed: %w", k8sAPIAudienceScope, apifrontendDemoClientID, err)
+	}
+	return nil
+}
