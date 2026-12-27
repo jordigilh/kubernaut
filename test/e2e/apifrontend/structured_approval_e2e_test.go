@@ -210,6 +210,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 					continue
 				}
 				if payload.RARUid != wantRARUID[0] {
+					GinkgoWriter.Printf("scanApprovalEvent skipped frame rarUid=%q (want %q)\n", payload.RARUid, wantRARUID[0])
 					continue
 				}
 			}
@@ -292,6 +293,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
 
 		text, meta := scanApprovalEvent(resp, "approval_request_resolved", rarUID)
+		GinkgoWriter.Printf("E2E-AF-1398-002 matched frame (filter rarUID=%q): %s\n", rarUID, text)
 		Expect(text).NotTo(BeEmpty(), "should receive approval_request_resolved event")
 		Expect(meta["type"]).To(Equal("approval_request_resolved"))
 
