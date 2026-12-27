@@ -29,9 +29,9 @@ import (
 )
 
 // UT-AF-2950: the backward-paging cursor on the Console
-// session-transcript read (#2950, BR-INTERACTIVE-013 amendment): query
-// validation, seam plumbing and audit shape for the cursor parameter.
-var _ = Describe("UT-AF-2950: transcript read backward-paging cursor (#2950)", func() {
+// session-transcript read: query validation, seam plumbing and audit
+// shape for the cursor parameter.
+var _ = Describe("UT-AF-2950: transcript read backward-paging cursor", func() {
 	validCursor := sessiontranscript.MessageID("inv-1", turnTime, 0)
 
 	It("UT-AF-2950-001 [SI-10]: ValidateQuery accepts a well-formed cursor and rejects malformed values", func() {

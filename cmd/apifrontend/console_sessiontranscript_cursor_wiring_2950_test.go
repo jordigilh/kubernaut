@@ -36,11 +36,11 @@ import (
 )
 
 // IT-AF-2950-WIRING: the backward-paging cursor dispatches through the
-// production router from the real session-infra seams (#2950,
-// BR-INTERACTIVE-013 amendment). Proves the full chain — auth middleware,
-// route registration, handler construction, GetTranscript cursor
-// resolution — with a real session in the process-bound store.
-var _ = Describe("#2950 Console session-transcript cursor wiring", func() {
+// production router from the real session-infra seams. Proves the full
+// chain — auth middleware, route registration, handler construction,
+// GetTranscript cursor resolution — with a real session in the
+// process-bound store.
+var _ = Describe("Console session-transcript cursor wiring", func() {
 	It("IT-AF-2950-WIRING-001 [BR-INTERACTIVE-013 SC-4a]: a cursor read through the production router serves the exact older page and fails closed not_found for unresolvable cursors", func() {
 		scheme := rrWiringScheme()
 		sessionSvc := session.NewCRDSessionService(

@@ -26,11 +26,10 @@ import (
 )
 
 // UT-AF-2950-WALK: end-to-end backward-paging walk over the real store
-// through the real projection (#2950, BR-INTERACTIVE-013 amendment). The
-// stitched pages' message_id sets must equal the full read's set exactly —
-// the parity the #2908 stability amendment guarantees within a page,
-// extended across page boundaries.
-var _ = Describe("UT-AF-2950-WALK: backward-paging walk parity (#2950)", func() {
+// through the real projection. The stitched pages' message_id sets must
+// equal the full read's set exactly — the parity the stability amendment
+// guarantees within a page, extended across page boundaries.
+var _ = Describe("UT-AF-2950-WALK: backward-paging walk parity", func() {
 	var h cursorHarness
 
 	BeforeEach(func() {

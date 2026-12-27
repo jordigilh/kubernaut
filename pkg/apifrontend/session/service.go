@@ -334,7 +334,7 @@ func (s *CRDSessionService) Get(ctx context.Context, req *adksession.GetRequest)
 // inclusive timestamp floor; NumRecentEvents is the most-recent-N window
 // applied AFTER the floor (floor-then-tail, composed client-side in
 // GetTranscript so a cut floor-qualifying event is always visible).
-// Cursor is the backward-paging bound (#2950): an opaque message_id
+// Cursor is the backward-paging bound: an opaque message_id
 // previously served for this session; the window is composed over events
 // strictly below the cursor's boundary event (floor, then cursor bound,
 // then tail). Empty means no bound.
@@ -534,7 +534,7 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 
 // composeTranscriptWindow applies the filter chain over the append-ordered
 // events: the inclusive after floor first (Timestamp >= after, matching the
-// ADK store's !Before boundary); the backward-paging cursor bound (#2950)
+// ADK store's !Before boundary); the backward-paging cursor bound
 // positionally before the floor — only events strictly below the cursor's
 // boundary event reach the window; then the tail window (most recent N).
 // A cut of floor-passing events is always visible (truncated), never
@@ -617,7 +617,7 @@ func composeTranscriptWindow(all []adksession.Event, req TranscriptRequest) (Tra
 // window set that projects at least one wire event (a non-nil part), or
 // -1 when none does. The window cut never sits above this position: a
 // page ending on non-projecting entries alone has no continuation key and
-// stalls the backward walk (#2950).
+// stalls the backward walk.
 func lastProjectableIndex(events []adksession.Event) int {
 	last := -1
 	for i, evt := range events {
@@ -654,8 +654,8 @@ const (
 
 // CursorMessageID recomputes the wire message_id composite for one stored
 // part: the exact value sessiontranscript.MessageID derives for the same
-// (invocation_id, timestamp, sequence). Cursor resolution (#2950) uses it
-// to locate the boundary event a previously served cursor names.
+// (invocation_id, timestamp, sequence). Cursor resolution uses it to
+// locate the boundary event a previously served cursor names.
 func CursorMessageID(invocationID string, ts time.Time, sequence int) string {
 	sum := sha256.Sum256([]byte(cursorFingerprintDomain + "\x1f" + invocationID +
 		"\x1f" + strconv.FormatInt(ts.UTC().UnixNano(), 10) +
@@ -678,7 +678,7 @@ func CursorShapeValid(cursor string) bool {
 }
 
 // resolveTranscriptCursor locates the boundary event for a backward-paging
-// cursor (#2950): the stored event containing the part whose message_id
+// cursor: the stored event containing the part whose message_id
 // equals the cursor. Numbering mirrors the projection exactly — the
 // running sequence within each (invocation_id, nanosecond timestamp)
 // tie-group in append order, nil part slots consuming a sequence — so the

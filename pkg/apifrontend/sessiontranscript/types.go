@@ -78,7 +78,7 @@ type Source interface {
 	ResolveOwner(ctx context.Context, sessionID string) (string, error)
 	// ReadEvents returns the stored events for the owner's session within
 	// the inclusive after floor, strictly below the backward-paging
-	// cursor's boundary event when a cursor is supplied (#2950), and the
+	// cursor's boundary event when a cursor is supplied, and the
 	// most-recent-N tail window — floor first, then the cursor bound,
 	// then tail, composed client-side by the store so a cut
 	// floor-qualifying event is always visible — plus per-tie-group
@@ -112,11 +112,11 @@ type Query struct {
 	// Tail is the most-recent-N window applied AFTER the inclusive floor;
 	// 0 means the default (DefaultTailLimit).
 	Tail int
-	// Cursor is the backward-paging bound (#2950): an opaque message_id
+	// Cursor is the backward-paging bound: an opaque message_id
 	// previously served for the same session (the oldest event of the
 	// page above). The window is composed over events strictly below the
 	// cursor's stored event: floor first, then the cursor bound, then the
-	// tail window. Empty means no bound (the #2903 read).
+	// tail window. Empty means no bound (the newest window).
 	Cursor string
 }
 

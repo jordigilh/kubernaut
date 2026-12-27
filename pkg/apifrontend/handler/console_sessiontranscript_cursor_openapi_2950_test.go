@@ -30,9 +30,8 @@ import (
 )
 
 // IT-AF-2950-OPENAPI: the cursor page and the cursor parameter satisfy
-// the amended pinned spec (#2950, BR-INTERACTIVE-013 amendment, FedRAMP
-// SI-10). The spec is the declared single source of truth for the
-// kubernaut-console adapter.
+// the amended pinned spec (FedRAMP SI-10). The spec is the declared
+// single source of truth for the kubernaut-console adapter.
 var _ = Describe("IT-AF-2950-OPENAPI: cursor contract conformance", func() {
 	const path = "/api/v1/console/sessions/{sessionID}/events"
 

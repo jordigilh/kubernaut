@@ -32,8 +32,8 @@ import (
 )
 
 // IT-AF-2950: the cursor query parameter on the Console
-// session-transcript read route (#2950, BR-INTERACTIVE-013 amendment).
-var _ = Describe("IT-AF-2950: transcript read cursor parameter (#2950)", func() {
+// session-transcript read route.
+var _ = Describe("IT-AF-2950: transcript read cursor parameter", func() {
 	ts := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	validCursor := sessiontranscript.MessageID("inv-1", ts, 0)
 

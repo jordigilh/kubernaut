@@ -136,9 +136,9 @@ func (h *ConsoleSessionTranscriptHandler) emitOutcome(r *http.Request, user, ses
 	h.service.EmitReadOutcome(r.Context(), user, sessionID, after, state, count, truncated)
 }
 
-// parseSessionTranscriptQuery validates the bounded query surface (SI-10,
-// #2825 conventions, #2950 cursor): exactly after, tail and cursor are
-// accepted, each at most once, never silently. A supplied-but-empty value
+// parseSessionTranscriptQuery validates the bounded query surface (SI-10):
+// exactly after, tail and cursor are accepted, each at most once, never
+// silently. A supplied-but-empty value
 // is a malformed request, never an omitted filter; a malformed raw query
 // encoding is a 400. The session ID path segment shares the service
 // validator so every caller holds one contract.
@@ -199,7 +199,7 @@ func parseSessionTranscriptQuery(r *http.Request, sessionID string) (sessiontran
 }
 
 // parseSuppliedAfter parses one supplied after value: empty is a
-// malformed request, never an omitted filter (#2825 D2).
+// malformed request, never an omitted filter.
 func parseSuppliedAfter(raw string) (time.Time, error) {
 	if raw == "" {
 		return time.Time{}, fmt.Errorf("%w: after must not be empty when supplied", sessiontranscript.ErrInvalidQuery)

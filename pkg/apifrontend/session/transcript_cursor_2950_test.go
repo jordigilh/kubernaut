@@ -31,10 +31,10 @@ import (
 )
 
 // UT-AF-2950: GetTranscript backward-paging cursor resolution and
-// windowing (#2950, BR-INTERACTIVE-013 amendment, SC-4a). The cursor is a
-// previously served message_id (sessiontranscript.MessageID) — the
-// client-visible composite the #2908 stability amendment guarantees.
-var _ = Describe("UT-AF-2950: GetTranscript backward-paging cursor (#2950)", func() {
+// windowing. The cursor is a previously served message_id
+// (sessiontranscript.MessageID) — the client-visible composite the
+// stability amendment guarantees.
+var _ = Describe("UT-AF-2950: GetTranscript backward-paging cursor", func() {
 	var h cursorHarness
 
 	// texts extracts the first part's text per event, for exact

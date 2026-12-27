@@ -31,7 +31,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
 )
 
-// Shared harness for the #2950 cursor cells: one real-store service, the
+// Shared harness for the cursor cells: one real-store service, the
 // projection service over it, and the append/read/walk helpers every cell
 // uses. Real InMemoryService delegate; no session-store mocks.
 type cursorHarness struct {
@@ -53,7 +53,7 @@ func newCursorHarness() cursorHarness {
 
 // ownerUser is the single owning identity every cell uses (the read is
 // ownership-checked; a second identity is a forbidden-caller case covered
-// by the #2903 suite).
+// by the as-of-read suite).
 const ownerUser = "alice@corp"
 
 // createSession creates a session owned by ownerUser.
@@ -79,7 +79,7 @@ func (h cursorHarness) append(sessionID, inv string, ts time.Time, parts ...*gen
 }
 
 // nilParts2 is the all-nil-parts shape: projects nothing, consumes two
-// sequence slots (the #2908 nil-part numbering contract).
+// sequence slots (the nil-part numbering contract).
 func nilParts2() []*genai.Part { return []*genai.Part{nil, nil} }
 
 func text(s string) *genai.Part { return &genai.Part{Text: s} }
