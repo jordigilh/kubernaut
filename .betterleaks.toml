@@ -1196,9 +1196,13 @@ filter = '''
 // "admin" addition: the demo lane's Keycloak bootstrap admin credential, single-sourced in
 // keycloakBootstrapAdminUsername/Password (BR-PLATFORM-014); Kind-cluster demo/E2E Keycloak
 // only, no production consumer; scoped rule+path+value, any other value still caught.
+// Path list extended to the credential's two historical homes (keycloak_realm_reconcile.go
+// and its test): the repo-history scan sees the literals in commits before they were
+// consolidated into the keycloak_e2e.go constants, so the same value-scoped allowance must
+// cover those paths' historical findings too.
 (
   matchesAny(finding["rule_id"], ["generic-password"]) &&
-  matchesAny(attributes["path"], [`^test/infrastructure/keycloak_e2e\.go$`]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/keycloak_e2e\.go$`, `^test/infrastructure/keycloak_realm_reconcile\.go$`, `^test/infrastructure/keycloak_realm_reconcile_test\.go$`]) &&
   matchesAny(finding["secret"], [`^password$`, `^admin$`])
 )
  ||
