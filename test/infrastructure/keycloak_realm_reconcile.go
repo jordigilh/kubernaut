@@ -562,18 +562,27 @@ func roleKind(add bool) string {
 // state, plan the diff, apply it, then re-fetch and verify — any residual
 // drift is an error (fail-closed, never weaken strictness).
 func reconcileLiveKeycloakRealm(ctx context.Context, cfg realmReconcileConfig) error {
-	token, err := GetKeycloakPasswordToken(ctx, KeycloakUserTokenConfig{
-		HTTPClient:    cfg.HTTPClient,
-		TokenEndpoint: cfg.TokenEndpoint,
-		ClientID:      "admin-cli",
-		Username:      cfg.AdminUsername,
-		Password:      cfg.AdminPassword,
-	})
-	if err != nil {
-		return fmt.Errorf("obtaining Keycloak admin token for realm reconciliation: %w", err)
+	// A fresh token per phase (fetch, apply, verify): the master realm's
+	// access-token lifespan is short (60s default) and a large plan's
+	// mutation round-trips can outlive a single token.
+	obtainToken := func() error {
+		token, err := GetKeycloakPasswordToken(ctx, KeycloakUserTokenConfig{
+			HTTPClient:    cfg.HTTPClient,
+			TokenEndpoint: cfg.TokenEndpoint,
+			ClientID:      "admin-cli",
+			Username:      cfg.AdminUsername,
+			Password:      cfg.AdminPassword,
+		})
+		if err != nil {
+			return fmt.Errorf("obtaining Keycloak admin token for realm reconciliation: %w", err)
+		}
+		cfg.token = token
+		return nil
 	}
-	cfg.token = token
 
+	if err := obtainToken(); err != nil {
+		return err
+	}
 	live, err := cfg.fetchLiveRealmState(ctx)
 	if err != nil {
 		return fmt.Errorf("reading live realm state: %w", err)
@@ -588,12 +597,18 @@ func reconcileLiveKeycloakRealm(ctx context.Context, cfg realmReconcileConfig) e
 	}
 	cfg.logf("  ⏳ reconciling persistent demo realm: %s", describePlan(plan))
 
+	if err := obtainToken(); err != nil {
+		return err
+	}
 	if err := cfg.apply(ctx, plan, live); err != nil {
 		return fmt.Errorf("applying realm reconciliation: %w", err)
 	}
 
 	// Verify convergence by re-reading the live realm: a partially applied
 	// plan must fail loudly, not report success on a still-stale realm.
+	if err := obtainToken(); err != nil {
+		return err
+	}
 	after, err := cfg.fetchLiveRealmState(ctx)
 	if err != nil {
 		return fmt.Errorf("re-reading live realm state after reconciliation: %w", err)

@@ -337,10 +337,13 @@ func ExchangeKeycloakToken(kubeconfigPath, tokenEndpoint, requesterClientID, req
 	return tokenResp.AccessToken, nil
 }
 
-// keycloakBootstrapAdminUsername/Password are the single source of the
-// Keycloak pod's KC_BOOTSTRAP_ADMIN_* env values AND the master-realm
-// credentials the persistent-path reconciler authenticates with — one
-// constant pair, so the two can never diverge.
+// keycloakBootstrapAdminUsername/Password feed both the Keycloak pod's
+// KC_BOOTSTRAP_ADMIN_* env values and the persistent-path reconciler's
+// master-realm password grant. Keycloak honors these env values only when
+// bootstrapping a fresh database; on a retained PVC the effective password
+// is whatever the FIRST bootstrap wrote, so if these constants ever change,
+// re-bootstrap the realm (delete the keycloak-data PVC) or the reconciler
+// must keep using the original password.
 const (
 	keycloakBootstrapAdminUsername = "admin"
 	keycloakBootstrapAdminPassword = "admin"

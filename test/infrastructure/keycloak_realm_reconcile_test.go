@@ -499,11 +499,14 @@ var _ = Describe("Realm reconciliation executor (IT-INFRA-2948-005)", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		fake.withLock(func() {
-			Expect(fake.tokenRequests).To(HaveLen(1))
-			Expect(fake.tokenRequests[0]).To(ContainSubstring("grant_type=password"))
-			Expect(fake.tokenRequests[0]).To(ContainSubstring("client_id=admin-cli"))
-			Expect(fake.tokenRequests[0]).To(ContainSubstring("username=admin"))
-			Expect(fake.tokenRequests[0]).To(ContainSubstring("password=admin"))
+			// One token per phase: fetch, apply, verify.
+			Expect(fake.tokenRequests).To(HaveLen(3))
+			for _, tokenReq := range fake.tokenRequests {
+				Expect(tokenReq).To(ContainSubstring("grant_type=password"))
+				Expect(tokenReq).To(ContainSubstring("client_id=admin-cli"))
+				Expect(tokenReq).To(ContainSubstring("username=admin"))
+				Expect(tokenReq).To(ContainSubstring("password=admin"))
+			}
 
 			Expect(fake.state.linkMethod).To(Equal(http.MethodPut),
 				"scope links must be PUTs on the client-scopes subresource, matching Keycloak Admin REST")
