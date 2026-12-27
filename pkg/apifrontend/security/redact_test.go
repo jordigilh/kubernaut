@@ -359,10 +359,8 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(result).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
 	})
 
-	// #2953: a JSON field value with bare colons (a timestamp) before an
-	// email-shaped value bound as user:pass@host across the JSON string
-	// boundaries and swallowed the intervening fields — approval resolution
-	// events lost their decision on the wire.
+	// The userinfo shape must stay inside one string value: structured
+	// payloads with bare-colon values before email-shaped values survive.
 	It("UT-AF-2953-006: the userinfo shape cannot cross JSON string boundaries", func() {
 		payload := `{"name":"rar-rr-approval-e2e","rarUid":"c016492b-5e55-49c6-ab4c-ee49666adee2","armedAt":"2026-12-27T21:51:04Z","decision":"Approved","decidedBy":"e2e-operator@acme.com","decidedAt":"2026-12-27T21:51:06Z"}`
 		out := security.RedactText(payload)
