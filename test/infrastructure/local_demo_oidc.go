@@ -106,7 +106,7 @@ const apifrontendDemoClientID = "kubernaut-apifrontend"
 // apifrontend client on retained demo realms, which never re-import the
 // realm fixture (BR-PLATFORM-014 drift hazard). Fresh realms get the link
 // from the fixture itself; this makes the state converge on both.
-func ensureApifrontendK8sAPIAudience(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
+func ensureApifrontendK8sAPIAudience(ctx context.Context, kubeconfigPath string) error {
 	return ensureApifrontendK8sAPIAudienceWith(ctx, kubeconfigPath, keycloakPodScriptOutput)
 }
 
