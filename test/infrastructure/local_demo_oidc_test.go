@@ -165,7 +165,9 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		Expect(strings.Join(missing.calls, "\n")).To(ContainSubstring("--fields id,name"))
 		Expect(strings.Join(missing.calls, "\n")).NotTo(ContainSubstring("-q name="))
 
-		// A client row with an empty id must fail with its own message.
+		// A client row with an empty id must fail with its own message
+		// (parser fail-closed contract; not a legal kcadm wire shape —
+		// Keycloak client ids are always non-empty UUIDs).
 		blankID := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\n,"},
