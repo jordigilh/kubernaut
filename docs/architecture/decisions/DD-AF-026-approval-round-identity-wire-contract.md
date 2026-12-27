@@ -44,6 +44,18 @@ deterministic name already exists, and the finalizer machinery guards against
 (`removeApprovalRequestFinalizer`). Every round therefore resolves to a fresh
 UID and a fresh `createdAt`, so the pair discriminates rounds of the same name.
 
+**Reachability caveat (adversarial review, lens 1):** no in-process production
+path currently produces a second round of the same RAR name — decision-bearing
+status is immutable after webhook commit, expiry/cancellation write terminal
+decisions on the same object, RR names carry a random suffix so each signal
+occurrence gets a fresh `rar-` name, and `ApprovalCreationCollision` fails the
+parent. The same-name window this design guards is therefore the **out-of-band
+/ delete-recreate** window (operator- or console-initiated RAR deletion with
+re-execution, crash-recovery replacement), which is exactly the window the
+console-side late-event defect (#2953, kubernaut-console#406 probe) was
+observed over. The wire contract is forward-looking: it costs nothing and
+removes the name-keyed ambiguity before any re-arm path exists.
+
 ## Alternatives considered
 
 1. **Expose `review_token` on the SSE events** — same binding power (it hashes
@@ -61,9 +73,19 @@ UID and a fresh `createdAt`, so the pair discriminates rounds of the same name.
   UID+createdAt become round-identical; the alternative-2 design becomes
   mandatory. The create-collision contract is the guard: any change to it must
   reopen this DD.
+- Crash window: `persistApprovalRequest` sets `status.createdAt` only via the
+  status subresource write after Create. A process death between the two leaves
+  a live pending RAR with `createdAt == nil`, so its events carry `rarUid`
+  without `armedAt`. `rarUid` alone is the discriminator; `armedAt` is an
+  ordering convenience rendered at second precision (RFC3339), never the
+  identity. Consoles must treat absent `armedAt` as "stamp by rarUid only".
 - The console (kubernaut-console#406) must consume `rarUid`/`armedAt` to
   order and stamp resolutions per round; the wire is additive and
-  backward-compatible (both fields `omitempty`).
+  backward-compatible (both fields `omitempty`), and during rolling deploys a
+  new console against an old server sees both fields absent and must fall back
+  to name-keyed behavior. The DTO uses snake_case (`rar_uid`/`armed_at`)
+  matching its existing field convention; the SSE payloads use camelCase
+  (`rarUid`/`armedAt`) matching theirs — keying is surface-specific by design.
 
 ## Acceptance
 

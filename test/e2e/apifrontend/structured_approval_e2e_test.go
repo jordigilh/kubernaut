@@ -69,6 +69,12 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		By("Creating RAR fixture for approval E2E")
 		rar := buildRAR(rrNamespace, rarName, rrName)
 		Expect(k8sClient.Create(context.Background(), rar)).To(Succeed())
+		// Arm status.createdAt the way production does (persistApprovalRequest's
+		// status write after Create) so the approval-round identity (#2953) is
+		// present on the wire for the e2e assertions.
+		armedAt := metav1.NewTime(time.Now().UTC())
+		rar.Status.CreatedAt = &armedAt
+		Expect(k8sClient.Status().Update(context.Background(), rar)).To(Succeed())
 		DeferCleanup(func() {
 			obj := &remediationv1alpha1.RemediationApprovalRequest{
 				ObjectMeta: metav1.ObjectMeta{Name: rarName, Namespace: rrNamespace},
