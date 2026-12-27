@@ -353,14 +353,11 @@ func (s *watchLoopState) handleRAREvent(ctx context.Context, evt watch.Event) {
 		return
 	}
 	decision := string(rarObj.Status.Decision)
-	// Same-name replacement: re-baseline the new approval round silently so a
-	// fresh pending RAR never emits a spurious empty-decision resolution
-	// (DD-AF-026). The first event of a watch falls through and keeps the
-	// change-driven emission contract.
+	// Same-name replacement: the new round's pending state is the baseline
+	// (no spurious empty-decision emission), while a replacement that is
+	// already decided still emits its resolution (DD-AF-026).
 	if s.lastRARUID != "" && s.lastRARUID != rarObj.UID {
-		s.lastRARUID = rarObj.UID
-		s.lastRARDecision = decision
-		return
+		s.lastRARDecision = ""
 	}
 	s.lastRARUID = rarObj.UID
 	if decision == s.lastRARDecision {
