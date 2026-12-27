@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -281,9 +282,10 @@ func (f *fakeKeycloakAdmin) withLock(fn func()) {
 func (f *fakeKeycloakAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body := ""
 	if r.Body != nil {
-		buf := make([]byte, 4096)
-		n, _ := r.Body.Read(buf)
-		body = string(buf[:n])
+		buf, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+		if err == nil {
+			body = string(buf)
+		}
 	}
 	path := r.URL.Path
 
