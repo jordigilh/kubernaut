@@ -65,7 +65,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		DeferCleanup(func() { deleteRR(rrNamespace, rrName) })
 	}
 
-	setupRARFixture := func() {
+	setupRARFixture := func() string {
 		By("Creating RAR fixture for approval E2E")
 		rar := buildRAR(rrNamespace, rarName, rrName)
 		Expect(k8sClient.Create(context.Background(), rar)).To(Succeed())
@@ -76,6 +76,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 			_ = client.IgnoreNotFound(k8sClient.Delete(context.Background(), obj))
 		})
 		// Arm createdAt via the status subresource, retrying on controller conflict.
+		var rarUID string
 		Eventually(func() error {
 			fresh := &remediationv1alpha1.RemediationApprovalRequest{}
 			if err := k8sClient.Get(context.Background(), client.ObjectKey{
@@ -83,6 +84,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 			}, fresh); err != nil {
 				return err
 			}
+			rarUID = string(fresh.UID)
 			if fresh.Status.CreatedAt != nil {
 				return nil
 			}
@@ -91,6 +93,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 			fresh.Status.CreatedAt = &armedAt
 			return k8sClient.Status().Patch(context.Background(), fresh, patch)
 		}, 10*time.Second, 500*time.Millisecond).Should(Succeed())
+		return rarUID
 	}
 
 	patchRRToAwaitingApproval := func(ctx context.Context, delay time.Duration) {
@@ -150,7 +153,10 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		return httpClient.Do(req)
 	}
 
-	scanApprovalEvent := func(resp *http.Response, metaType string) (string, map[string]any) {
+	// scanApprovalEvent returns the first event of metaType on the stream whose
+	// payload names this spec's approval round (DD-AF-026). With no wantRARUID,
+	// it returns the first matching event (pre-#2953 name-keyed behavior).
+	scanApprovalEvent := func(resp *http.Response, metaType string, wantRARUID ...string) (string, map[string]any) {
 		sc := bufio.NewScanner(resp.Body)
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 
@@ -197,6 +203,17 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 			if text == "" {
 				continue
 			}
+			if len(wantRARUID) > 0 && wantRARUID[0] != "" {
+				var payload struct {
+					RARUid string `json:"rarUid"`
+				}
+				if json.Unmarshal([]byte(text), &payload) != nil {
+					continue
+				}
+				if payload.RARUid != wantRARUID[0] {
+					continue
+				}
+			}
 			return text, frame.Result.Metadata
 		}
 		return "", nil
@@ -204,7 +221,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 
 	It("E2E-AF-1398-001: AU-3 — approval_request event with full RAR spec on AwaitingApproval", func() {
 		setupRRFixture()
-		setupRARFixture()
+		rarUID := setupRARFixture()
 
 		readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
@@ -220,7 +237,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
 		Expect(resp.Header.Get("Content-Type")).To(ContainSubstring("text/event-stream"))
 
-		text, meta := scanApprovalEvent(resp, "approval_request")
+		text, meta := scanApprovalEvent(resp, "approval_request", rarUID)
 		Expect(text).NotTo(BeEmpty(), "should receive approval_request event with JSON payload")
 		Expect(meta["type"]).To(Equal("approval_request"))
 
@@ -259,7 +276,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 
 	It("E2E-AF-1398-002: SI-4 — MCP approve triggers approval_request_resolved on SSE stream", func() {
 		setupRRFixture()
-		setupRARFixture()
+		rarUID := setupRARFixture()
 
 		readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
@@ -275,7 +292,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
 
-		text, meta := scanApprovalEvent(resp, "approval_request_resolved")
+		text, meta := scanApprovalEvent(resp, "approval_request_resolved", rarUID)
 		Expect(text).NotTo(BeEmpty(), "should receive approval_request_resolved event")
 		Expect(meta["type"]).To(Equal("approval_request_resolved"))
 
@@ -297,7 +314,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 
 	It("E2E-AF-1398-003: SI-17 — RAR timeout produces resolved with Expired decision", func() {
 		setupRRFixture()
-		setupRARFixture()
+		rarUID := setupRARFixture()
 
 		readCtx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
@@ -313,7 +330,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
 
-		text, _ := scanApprovalEvent(resp, "approval_request_resolved")
+		text, _ := scanApprovalEvent(resp, "approval_request_resolved", rarUID)
 		Expect(text).NotTo(BeEmpty(), "should receive expired resolution event")
 
 		var payload struct {
