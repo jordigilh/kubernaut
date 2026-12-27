@@ -2,6 +2,7 @@ package security_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -359,19 +360,68 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(result).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
 	})
 
-	// The userinfo shape must stay inside one string value: structured
-	// payloads with bare-colon values before email-shaped values survive.
+	// Structured payloads redact value-by-value: fields stay intact even
+	// when a bare-colon value precedes an email-shaped value.
 	It("UT-AF-2953-006: the userinfo shape cannot cross JSON string boundaries", func() {
 		payload := `{"name":"rar-rr-approval-e2e","rarUid":"c016492b-5e55-49c6-ab4c-ee49666adee2","armedAt":"2026-12-27T21:51:04Z","decision":"Approved","decidedBy":"e2e-operator@acme.com","decidedAt":"2026-12-27T21:51:06Z"}`
-		out := security.RedactText(payload)
-		Expect(out).To(Equal(payload),
+		var out, raw map[string]any
+		Expect(json.Unmarshal([]byte(security.RedactJSONPayload(payload)), &out)).To(Succeed())
+		Expect(json.Unmarshal([]byte(payload), &raw)).To(Succeed())
+		Expect(out).To(Equal(raw),
 			"structured approval payloads must survive redaction field-intact")
 	})
 
-	// The quote exclusion must not weaken genuine in-value credentials.
-	It("UT-AF-2953-007: a quoted user:pass@host value still redacts in full", func() {
-		payload := `{"url":"http://admin:hunter2@db.example.com backup","note":"connect admin:hunter2@db.example.com first"}`
-		out := security.RedactText(payload)
+	// Raw-text credential masking must survive quotes in the password.
+	It("UT-AF-2953-007: a user:pass@host with an apostrophe in the password still redacts", func() {
+		out := security.RedactText("upstream said user:hun'ter2@db.example.com rejected")
+		Expect(out).NotTo(ContainSubstring("hun'ter2"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// Raw-text pass: an escaped double quote in the password still redacts.
+	It("UT-AF-2953-008: a user:pass@host with a double quote in the password still redacts", func() {
+		out := security.RedactText(`upstream said user:hun"ter2@db.example.com rejected`)
+		Expect(out).NotTo(ContainSubstring(`hun"ter2`))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// A credential inside one JSON string value redacts; the JSON around it
+	// survives field-intact.
+	It("UT-AF-2953-009: an in-value credential redacts without mangling the payload", func() {
+		out := security.RedactJSONPayload(`{"summary":"connect admin:hunter2@db.example.com now","decision":"Approved"}`)
+		Expect(out).NotTo(ContainSubstring("hunter2"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed(), "payload must stay parseable")
+		Expect(parsed["decision"]).To(Equal("Approved"))
+	})
+
+	// An escaped double quote inside a JSON string value still yields a
+	// redactable credential once the value is decoded.
+	It("UT-AF-2953-010: an escaped-quote credential inside a JSON value redacts", func() {
+		out := security.RedactJSONPayload(`{"url":"http://admin:\"hunter2@db.example.com"}`)
+		Expect(out).NotTo(ContainSubstring("hunter2"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// Non-JSON text takes the raw fallback unchanged in behavior.
+	It("UT-AF-2953-011: plain text falls back to the raw pass", func() {
+		in := `upstream said token=opaqueSecret2801 to basicuser:basicpass2801@example.com`
+		Expect(security.RedactJSONPayload(in)).To(Equal(security.RedactText(in)))
+	})
+
+	// Guard rejects: invalid UTF-8, trailing tokens, and a top-level
+	// string scalar document.
+	It("UT-AF-2953-012: RedactJSONPayload guards fall back to the raw pass", func() {
+		invalidUTF8 := "settings: \"admin:hunter2@db.example.com\xff\""
+		Expect(security.RedactJSONPayload(invalidUTF8)).To(Equal(security.RedactText(invalidUTF8)))
+
+		trailing := `{"a":"b"} user:hunter2@db.example.com`
+		Expect(security.RedactJSONPayload(trailing)).To(Equal(security.RedactText(trailing)))
+	})
+
+	It("UT-AF-2953-013: a top-level JSON string document redacts its value", func() {
+		out := security.RedactJSONPayload(`"user:hunter2@db.example.com"`)
 		Expect(out).NotTo(ContainSubstring("hunter2"))
 		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
 	})

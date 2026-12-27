@@ -706,7 +706,9 @@ func (b *EventBridge) EmitStructuredMeta(ctx context.Context, text string, meta 
 
 // sanitizeStructuredText applies SI-10 control-char stripping and SC-7 secret
 // redaction WITHOUT length truncation. Used for structured JSON payloads that
-// must preserve their full content for machine parsing.
+// must preserve their full content for machine parsing: the redaction is
+// value-by-value (security.RedactJSONPayload), so a credential shape cannot
+// bind across JSON string boundaries.
 func sanitizeStructuredText(text string) string {
 	text = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
@@ -714,7 +716,7 @@ func sanitizeStructuredText(text string) string {
 		}
 		return r
 	}, text)
-	return security.RedactText(text)
+	return security.RedactJSONPayload(text)
 }
 
 // EmitReasoningSafe is a nil-safe helper that emits reasoning via the bridge.

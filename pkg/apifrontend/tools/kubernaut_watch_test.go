@@ -3,6 +3,7 @@ package tools_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/a2aproject/a2a-go/a2a"
@@ -462,189 +463,245 @@ var _ = Describe("Structured Approval Events in HandleWatch — TP-1398 (#1398)"
 		Expect(resPayload.RARUid).To(Equal("uid-it-2953"))
 		Expect(resPayload.ArmedAt).To(Equal("2026-06-11T15:40:00Z"))
 	})
+})
 
-	// A same-name RAR replacement must not emit a spurious empty-decision
-	// resolution for the new round (DD-AF-026).
+const roundBDecidedBy = "operator@acme.com"
+
+// waitForRoundResolution polls the bridge queue until a resolved event names
+// the given round, bounding the wait by timeout.
+func waitForRoundResolution(queue *bridgeQueue, rarUID, decision string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, evt := range queue.Events() {
+			tsu, ok := evt.(*a2a.TaskStatusUpdateEvent)
+			if !ok || tsu.Metadata == nil {
+				continue
+			}
+			if tsu.Metadata["type"] != launcher.MetaTypeApprovalRequestResolved {
+				continue
+			}
+			if len(tsu.Status.Message.Parts) == 0 {
+				continue
+			}
+			text, ok := tsu.Status.Message.Parts[0].(a2a.TextPart)
+			if !ok {
+				continue
+			}
+			var payload tools.ApprovalResolvedEventPayload
+			if json.Unmarshal([]byte(text.Text), &payload) != nil {
+				continue
+			}
+			if payload.RARUid == rarUID && payload.Decision == decision {
+				return true
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return false
+}
+
+// collectResolvedEvents returns every approval_request_resolved payload the
+// queue observed.
+func collectResolvedEvents(queue *bridgeQueue) []tools.ApprovalResolvedEventPayload {
+	var resolved []tools.ApprovalResolvedEventPayload
+	for _, evt := range queue.Events() {
+		tsu, ok := evt.(*a2a.TaskStatusUpdateEvent)
+		if !ok || tsu.Metadata == nil {
+			continue
+		}
+		if tsu.Metadata["type"] != launcher.MetaTypeApprovalRequestResolved {
+			continue
+		}
+		if len(tsu.Status.Message.Parts) == 0 {
+			continue
+		}
+		text, ok := tsu.Status.Message.Parts[0].(a2a.TextPart)
+		if !ok {
+			continue
+		}
+		var payload tools.ApprovalResolvedEventPayload
+		Expect(json.Unmarshal([]byte(text.Text), &payload)).To(Succeed())
+		resolved = append(resolved, payload)
+	}
+	return resolved
+}
+
+// runReplacementRoundWatch drives one HandleWatch over a same-name RAR
+// replacement: the worker advances the rounds, waits for round B's resolution
+// while the RR stays Executing, then finishes the watch at a terminal phase so
+// the resolution can only come from the RAR watch path.
+func runReplacementRoundWatch(ctx context.Context, wc crclient.WithWatch, queue *bridgeQueue, rarB *remediationv1.RemediationApprovalRequest, decideB bool) (tools.WatchResult, error) {
+	wctx, wcancel := context.WithTimeout(ctx, 30*time.Second)
+	defer wcancel()
+	client := wc.(crclient.Client)
+	errCh := make(chan error, 1)
+
+	go func() {
+		defer GinkgoRecover()
+		errCh <- func() error {
+			time.Sleep(50 * time.Millisecond)
+			existing := &remediationv1.RemediationApprovalRequest{}
+			if err := client.Get(wctx, crclient.ObjectKey{Namespace: "payments", Name: "rar-rr-1"}, existing); err != nil {
+				return err
+			}
+			patch := crclient.MergeFrom(existing.DeepCopy())
+			existing.Status.DecisionMessage = "prior round closed"
+			if err := client.Status().Patch(wctx, existing, patch); err != nil {
+				return err
+			}
+
+			time.Sleep(50 * time.Millisecond)
+			if err := client.Delete(wctx, existing); err != nil {
+				return err
+			}
+			if err := client.Create(wctx, rarB); err != nil {
+				return err
+			}
+
+			if decideB {
+				time.Sleep(50 * time.Millisecond)
+				freshB := &remediationv1.RemediationApprovalRequest{}
+				if err := client.Get(wctx, crclient.ObjectKey{Namespace: "payments", Name: "rar-rr-1"}, freshB); err != nil {
+					return err
+				}
+				patch := crclient.MergeFrom(freshB.DeepCopy())
+				freshB.Status.Decision = remediationv1.ApprovalDecisionApproved
+				freshB.Status.DecidedBy = roundBDecidedBy
+				if err := client.Status().Patch(wctx, freshB, patch); err != nil {
+					return err
+				}
+			}
+
+			if !waitForRoundResolution(queue, "uid-round-b", "Approved", 10*time.Second) {
+				return fmt.Errorf("round B resolution not observed before the RR finished the watch")
+			}
+			updateRRTerminal(wctx, wc, "rr-1", "success")
+			return nil
+		}()
+	}()
+
+	result, err := tools.HandleWatch(wctx, wc, tools.WatchArgs{Namespace: "payments", Name: "rr-1"})
+	if err != nil {
+		return result, err
+	}
+	if werr := <-errCh; werr != nil {
+		return result, werr
+	}
+	return result, nil
+}
+
+func replacementRoundRAR(decision remediationv1.ApprovalDecision, decidedBy string) (*remediationv1.RemediationApprovalRequest, *remediationv1.RemediationApprovalRequest) {
+	decidedAt := metav1.NewTime(time.Date(2026, 6, 11, 15, 45, 0, 0, time.UTC))
+	base := func() *remediationv1.RemediationApprovalRequest {
+		return &remediationv1.RemediationApprovalRequest{
+			ObjectMeta: objMeta("payments", "rar-rr-1"),
+			Spec: remediationv1.RemediationApprovalRequestSpec{
+				RemediationRequestRef: corev1.ObjectReference{Name: "rr-1"},
+				Confidence:            0.65,
+				ConfidenceLevel:       "medium",
+				Reason:                "Prior round",
+				WhyApprovalRequired:   "Prior round",
+				InvestigationSummary:  "Prior round",
+				RequiredBy:            metav1.NewTime(time.Date(2026, 6, 11, 15, 44, 0, 0, time.UTC)),
+			},
+		}
+	}
+	rarA := base()
+	rarA.Status = remediationv1.RemediationApprovalRequestStatus{
+		Decision:  decision,
+		DecidedBy: decidedBy,
+		DecidedAt: &decidedAt,
+	}
+	rarA.UID = types.UID("uid-round-a")
+	return rarA, rarA.DeepCopy()
+}
+
+// A same-name RAR replacement must not emit a spurious empty-decision
+// resolution for the new round, and round B's decision must reach the stream
+// through the RAR watch path (DD-AF-026).
+var _ = Describe("Approval-round replacement in HandleWatch — TP-2953 (#2955)", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
 	It("IT-AF-2953-002: a same-name RAR replacement re-baselines the watch state", func() {
-		decidedAt := metav1.NewTime(time.Date(2026, 6, 11, 15, 45, 0, 0, time.UTC))
-		rr := newTypedRR("payments", "rr-1", "Executing")
-		rarA := &remediationv1.RemediationApprovalRequest{
-			ObjectMeta: objMeta("payments", "rar-rr-1"),
-			Spec: remediationv1.RemediationApprovalRequestSpec{
-				RemediationRequestRef: corev1.ObjectReference{Name: "rr-1"},
-				Confidence:            0.65,
-				ConfidenceLevel:       "medium",
-				Reason:                "Expired round",
-				WhyApprovalRequired:   "Expired round",
-				InvestigationSummary:  "Prior round",
-				RequiredBy:            metav1.NewTime(time.Date(2026, 6, 11, 15, 44, 0, 0, time.UTC)),
-			},
-			Status: remediationv1.RemediationApprovalRequestStatus{
-				Decision:  remediationv1.ApprovalDecisionExpired,
-				DecidedBy: "system",
-				DecidedAt: &decidedAt,
-			},
-		}
-		rarA.UID = types.UID("uid-round-a")
-		wc := newWatchClient(rr, rarA)
+	rr := newTypedRR("payments", "rr-1", "Executing")
+	rarA, rarB := replacementRoundRAR(remediationv1.ApprovalDecisionExpired, "system")
+	rarB.UID = types.UID("uid-round-b")
+	rarB.ResourceVersion = ""
+	rarB.Status = remediationv1.RemediationApprovalRequestStatus{}
 
-		queue := &bridgeQueue{}
-		ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-002", "ctx-it-2953-002", nil)
-		client := wc.(crclient.Client)
+	wc := newWatchClient(rr, rarA)
+	queue := &bridgeQueue{}
+	ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-002", "ctx-it-2953-002", nil)
 
-		go func() {
-			// Round A: a late status write while the watch is live.
-			time.Sleep(50 * time.Millisecond)
-			existing := &remediationv1.RemediationApprovalRequest{}
-			if err := client.Get(ctx, crclient.ObjectKey{Namespace: "payments", Name: "rar-rr-1"}, existing); err == nil {
-				patch := crclient.MergeFrom(existing.DeepCopy())
-				existing.Status.DecisionMessage = "prior round closed"
-				_ = client.Status().Patch(ctx, existing, patch)
-			}
+	result, err := runReplacementRoundWatch(ctx, wc, queue, rarB, true)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(result.Status).To(Equal("completed"))
 
-			// Round B: delete + recreate under the same name, then decide it.
-			time.Sleep(50 * time.Millisecond)
-			_ = client.Delete(ctx, existing)
-			rarB := rarA.DeepCopy()
-			rarB.UID = types.UID("uid-round-b")
-			rarB.ResourceVersion = ""
-			rarB.Status = remediationv1.RemediationApprovalRequestStatus{
-				DecisionMessage: "",
-			}
-			if err := client.Create(ctx, rarB); err != nil {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-			freshB := &remediationv1.RemediationApprovalRequest{}
-			if err := client.Get(ctx, crclient.ObjectKey{Namespace: "payments", Name: "rar-rr-1"}, freshB); err != nil {
-				return
-			}
-			patch := crclient.MergeFrom(freshB.DeepCopy())
-			freshB.Status.Decision = remediationv1.ApprovalDecisionApproved
-			freshB.Status.DecidedBy = "operator@acme.com"
-			_ = client.Status().Patch(ctx, freshB, patch)
+	resolved := collectResolvedEvents(queue)
+	for _, r := range resolved {
+		Expect(r.Decision).NotTo(BeEmpty(),
+			"a fresh approval round must never emit an empty-decision resolution")
+	}
+	Expect(resolved).To(ContainElement(And(
+		HaveField("RARUid", "uid-round-b"),
+		HaveField("Decision", "Approved"),
+	)))
+})
 
-			time.Sleep(50 * time.Millisecond)
-			updateRRPhase(ctx, wc, "rr-1", "AwaitingApproval")
-		}()
+// A replacement RAR first observed already decided must still emit its
+// resolution through the RAR watch path (DD-AF-026).
+It("IT-AF-2953-003: an already-decided same-name RAR replacement emits its resolution", func() {
+	rr := newTypedRR("payments", "rr-1", "Executing")
+	rarA, rarB := replacementRoundRAR(remediationv1.ApprovalDecisionExpired, "system")
+	rarB.UID = types.UID("uid-round-b")
+	rarB.ResourceVersion = ""
+	rarB.Status.Decision = remediationv1.ApprovalDecisionApproved
+	rarB.Status.DecidedBy = roundBDecidedBy
 
-		result, err := tools.HandleWatch(ctx, wc, tools.WatchArgs{Namespace: "payments", Name: "rr-1"})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(result.Status).To(Equal("awaiting_approval"))
+	wc := newWatchClient(rr, rarA)
+	queue := &bridgeQueue{}
+	ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-003", "ctx-it-2953-003", nil)
 
-		type resolvedEvent struct {
-			RARUid   string
-			Decision string
-		}
-		var resolved []resolvedEvent
-		for _, evt := range queue.Events() {
-			tsu, ok := evt.(*a2a.TaskStatusUpdateEvent)
-			if !ok || tsu.Metadata == nil {
-				continue
-			}
-			if tsu.Metadata["type"] != launcher.MetaTypeApprovalRequestResolved {
-				continue
-			}
-			text, ok := tsu.Status.Message.Parts[0].(a2a.TextPart)
-			if !ok {
-				continue
-			}
-			var payload tools.ApprovalResolvedEventPayload
-			Expect(json.Unmarshal([]byte(text.Text), &payload)).To(Succeed())
-			resolved = append(resolved, resolvedEvent{RARUid: payload.RARUid, Decision: payload.Decision})
-		}
+	result, err := runReplacementRoundWatch(ctx, wc, queue, rarB, false)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(result.Status).To(Equal("completed"))
 
-		for _, r := range resolved {
-			Expect(r.Decision).NotTo(BeEmpty(),
-				"a fresh approval round must never emit an empty-decision resolution (#2953)")
-		}
-		Expect(resolved).To(ContainElement(resolvedEvent{RARUid: "uid-round-b", Decision: "Approved"}))
-	})
+	resolved := collectResolvedEvents(queue)
+	Expect(resolved).To(ContainElement(And(
+		HaveField("RARUid", "uid-round-b"),
+		HaveField("Decision", "Approved"),
+	)), "a replacement round first observed already decided must emit its resolution")
+})
 
-	// A replacement RAR first observed already decided must still emit its
-	// resolution (DD-AF-026).
-	It("IT-AF-2953-003: an already-decided same-name RAR replacement emits its resolution", func() {
-		decidedAt := metav1.NewTime(time.Date(2026, 6, 11, 15, 45, 0, 0, time.UTC))
-		rr := newTypedRR("payments", "rr-1", "Executing")
-		rarA := &remediationv1.RemediationApprovalRequest{
-			ObjectMeta: objMeta("payments", "rar-rr-1"),
-			Spec: remediationv1.RemediationApprovalRequestSpec{
-				RemediationRequestRef: corev1.ObjectReference{Name: "rr-1"},
-				Confidence:            0.65,
-				ConfidenceLevel:       "medium",
-				Reason:                "Expired round",
-				WhyApprovalRequired:   "Expired round",
-				InvestigationSummary:  "Prior round",
-				RequiredBy:            metav1.NewTime(time.Date(2026, 6, 11, 15, 44, 0, 0, time.UTC)),
-			},
-			Status: remediationv1.RemediationApprovalRequestStatus{
-				Decision:  remediationv1.ApprovalDecisionExpired,
-				DecidedBy: "system",
-				DecidedAt: &decidedAt,
-			},
-		}
-		rarA.UID = types.UID("uid-round-a")
-		wc := newWatchClient(rr, rarA)
+// A replacement round carrying the SAME decision as the prior round must
+// emit its own resolution: without the UID reset the decision dedupe would
+// swallow it (DD-AF-026).
+It("IT-AF-2953-004: a same-decision replacement emits its own resolution", func() {
+	rr := newTypedRR("payments", "rr-1", "Executing")
+	rarA, rarB := replacementRoundRAR(remediationv1.ApprovalDecisionApproved, "system")
+	rarB.UID = types.UID("uid-round-b")
+	rarB.ResourceVersion = ""
+	rarB.Status.DecidedBy = roundBDecidedBy
 
-		queue := &bridgeQueue{}
-		ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-003", "ctx-it-2953-003", nil)
-		client := wc.(crclient.Client)
+	wc := newWatchClient(rr, rarA)
+	queue := &bridgeQueue{}
+	ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-004", "ctx-it-2953-004", nil)
 
-		go func() {
-			// Round A: a late status write while the watch is live.
-			time.Sleep(50 * time.Millisecond)
-			existing := &remediationv1.RemediationApprovalRequest{}
-			if err := client.Get(ctx, crclient.ObjectKey{Namespace: "payments", Name: "rar-rr-1"}, existing); err == nil {
-				patch := crclient.MergeFrom(existing.DeepCopy())
-				existing.Status.DecisionMessage = "prior round closed"
-				_ = client.Status().Patch(ctx, existing, patch)
-			}
+	result, err := runReplacementRoundWatch(ctx, wc, queue, rarB, false)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(result.Status).To(Equal("completed"))
 
-			// Round B: recreate under the same name, already decided.
-			time.Sleep(50 * time.Millisecond)
-			_ = client.Delete(ctx, existing)
-			rarB := rarA.DeepCopy()
-			rarB.UID = types.UID("uid-round-b")
-			rarB.ResourceVersion = ""
-			rarB.Status = remediationv1.RemediationApprovalRequestStatus{
-				Decision:  remediationv1.ApprovalDecisionApproved,
-				DecidedBy: "operator@acme.com",
-				DecidedAt: &decidedAt,
-			}
-			if err := client.Create(ctx, rarB); err != nil {
-				return
-			}
-
-			time.Sleep(100 * time.Millisecond)
-			updateRRPhase(ctx, wc, "rr-1", "AwaitingApproval")
-		}()
-
-		result, err := tools.HandleWatch(ctx, wc, tools.WatchArgs{Namespace: "payments", Name: "rr-1"})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(result.Status).To(Equal("awaiting_approval"))
-
-		var approvedForRoundB bool
-		for _, evt := range queue.Events() {
-			tsu, ok := evt.(*a2a.TaskStatusUpdateEvent)
-			if !ok || tsu.Metadata == nil {
-				continue
-			}
-			if tsu.Metadata["type"] != launcher.MetaTypeApprovalRequestResolved {
-				continue
-			}
-			text, ok := tsu.Status.Message.Parts[0].(a2a.TextPart)
-			if !ok {
-				continue
-			}
-			var payload tools.ApprovalResolvedEventPayload
-			Expect(json.Unmarshal([]byte(text.Text), &payload)).To(Succeed())
-			if payload.RARUid == "uid-round-b" && payload.Decision == "Approved" {
-				approvedForRoundB = true
-			}
-		}
-		Expect(approvedForRoundB).To(BeTrue(),
-			"a replacement round first observed already decided must emit its resolution")
-	})
+	resolved := collectResolvedEvents(queue)
+	Expect(resolved).To(ContainElement(And(
+		HaveField("RARUid", "uid-round-b"),
+		HaveField("Decision", "Approved"),
+		HaveField("DecidedBy", "operator@acme.com"),
+	)), "a same-decision replacement must emit round B's own resolution")
+})
 })
 
 // =============================================================================

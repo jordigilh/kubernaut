@@ -2,9 +2,12 @@ package security
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 var sensitiveKeys = []string{
@@ -80,16 +83,18 @@ var (
 	// scheme://…, so scheme-less user:pass@host shapes reached error
 	// surfaces unredacted (issue #2801). Plain user@host addresses have no
 	// colon and do not match. The password class is greedy and excludes
-	// '/', '?', '#', '"' and "'": the quote exclusions keep the credential
-	// shape inside one string value, so structured payloads survive while
-	// a user:pass@host echoed inside a value still redacts. Accepted risk
-	// (mirroring credentialAssignPattern's ']' exclusion): a password
-	// containing a literal quote is not matched. The host accepts FQDN,
-	// bare IPv4, localhost, bracketed IPv6, and single-label names
+	// '/', '?' and '#' but permits '@', ':' and quotes — backtracking then
+	// binds the LAST '@' before the host, so passwords containing '@' are
+	// fully consumed (CodeRabbit PR #2807 finding) and URL paths are not
+	// crossed. Whole-text JSON payloads must NOT take this raw pass: a
+	// bare-colon value before an email-shaped value binds across string
+	// boundaries — route them through RedactJSONPayload, which redacts
+	// each string value in isolation. The host accepts FQDN, bare IPv4,
+	// localhost, bracketed IPv6, and single-label names
 	// (user:pass@prometheus) — ipv4Pattern used to run first and rewrite
 	// the host out from under this pattern, leaking the password (review
 	// finding), so redactCredentialShapes now runs before it.
-	basicCredentialPattern = regexp.MustCompile(`\b[a-zA-Z0-9._%+-]+:[^\s/?#"'']+@(?:[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9-]+)`)
+	basicCredentialPattern = regexp.MustCompile(`\b[a-zA-Z0-9._%+-]+:[^\s/?#]+@(?:[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9-]+)`)
 )
 
 const redactedValue = "[REDACTED]"
@@ -138,9 +143,68 @@ func RedactError(err error) string {
 
 // RedactText applies value-level pattern matching to detect and redact embedded
 // secrets (JWTs, bearer tokens, base64 strings) from arbitrary text output.
-// Use for outbound data flowing to external agents or clients.
+// Use for outbound data flowing to external agents or clients. For text that
+// is a JSON document, prefer RedactJSONPayload: this raw pass can bind a
+// credential shape across JSON string boundaries.
 func RedactText(v string) string {
 	return redactValue(v)
+}
+
+// RedactJSONPayload redacts a JSON document value-by-value: every string leaf
+// is redacted in isolation, so a credential shape cannot bind across string
+// boundaries (a bare-colon timestamp value before an email-shaped value stays
+// two distinct values). Non-string leaves pass through untouched. Text that
+// fails the JSON guards — invalid UTF-8, a decode error, or trailing tokens
+// after the first value — falls back to the raw RedactText pass unchanged.
+// Residuals: a string leaf that itself contains double-encoded JSON is
+// redacted as raw text inside that leaf; key-based masking is NOT applied
+// here (RedactMap covers that).
+func RedactJSONPayload(text string) string {
+	if !utf8.ValidString(text) {
+		return redactValue(text)
+	}
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var doc any
+	if err := dec.Decode(&doc); err != nil {
+		return redactValue(text)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return redactValue(text)
+	}
+	if s, ok := doc.(string); ok {
+		doc = redactValue(s)
+	} else {
+		redactJSONValue(doc)
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return redactValue(text)
+	}
+	return string(out)
+}
+
+// redactJSONValue walks a decoded JSON document in place, redacting every
+// string leaf through the raw value-level pass.
+func redactJSONValue(v any) {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, val := range t {
+			if s, ok := val.(string); ok {
+				t[k] = redactValue(s)
+			} else {
+				redactJSONValue(val)
+			}
+		}
+	case []any:
+		for i, val := range t {
+			if s, ok := val.(string); ok {
+				t[i] = redactValue(s)
+			} else {
+				redactJSONValue(val)
+			}
+		}
+	}
 }
 
 // redactValue applies value-level pattern matching to detect and redact

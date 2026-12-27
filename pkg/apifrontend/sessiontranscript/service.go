@@ -314,15 +314,17 @@ func projectPart(evt adksession.Event, part *genai.Part, seq int) Event {
 	}
 	// Live-parity redaction (#2903 CodeRabbit review, security MAJOR; #2908
 	// round-3): every live bridge text emission strips control characters
-	// and passes security.RedactText (sanitizeTextWithLimit /
-	// sanitizeStructuredText, event_bridge.go) before reaching the client;
-	// the replay projection applies the same two passes so the authorized
-	// owner never receives stored text the live stream had redacted or
-	// normalized — including a credential split by a control character
-	// ("Bearer\x00 <token>"). The live path's length budget is the only
-	// part deliberately NOT mirrored: serving the full durable text is the
-	// read's parity goal.
-	projected.Text = security.RedactText(stripControlChars(projected.Text))
+	// and passes security.RedactText/RedactJSONPayload (sanitizeTextWithLimit
+	// / sanitizeStructuredText, event_bridge.go) before reaching the client;
+	// the replay projection applies the same passes so the authorized owner
+	// never receives stored text the live stream had redacted or normalized
+	// — including a credential split by a control character
+	// ("Bearer\x00 <token>"). Whole-text parts take RedactJSONPayload to
+	// match the live structured path's value-by-value redaction; plain-text
+	// parts fall back to the raw pass inside it. The live path's length
+	// budget is the only part deliberately NOT mirrored: serving the full
+	// durable text is the read's parity goal.
+	projected.Text = security.RedactJSONPayload(stripControlChars(projected.Text))
 	return projected
 }
 
@@ -445,13 +447,15 @@ func redactFastPath(raw any) (any, bool) {
 // base64 string whose DECODED text carries a redactable pattern — e.g. a
 // Marshal-encoded byte secret riding a fast-path string — is replaced by
 // the redacted decoded text; secret-free base64 survives verbatim, so
-// plain base64-shaped identifiers are untouched).
+// plain base64-shaped identifiers are untouched). Whole payloads take
+// RedactJSONPayload: value-by-value redaction for JSON-shaped text, raw
+// fallback for plain text.
 func redactPayloadText(text string) string {
 	stripped := stripControlChars(text)
 	if redacted, replaced := redactBase64EncodedText(stripped); replaced {
 		return redacted
 	}
-	return security.RedactText(stripped)
+	return security.RedactJSONPayload(stripped)
 }
 
 // redactByteShapedValue treats byte-shaped values (named byte-slice types
@@ -641,6 +645,9 @@ func redactBase64EncodedText(s string) (string, bool) {
 	}
 	text := string(decoded)
 	stripped := stripControlChars(text)
+	// The decoded text is ONE value: redact it raw. Its own JSON interior is
+	// a double-encoded residual (documented on RedactJSONPayload), and the
+	// verbatim-survival check below requires a no-reorder pass.
 	redacted := security.RedactText(stripped)
 	// Compare against the STRIPPED text: control characters alone must
 	// not trigger a replacement (only a genuine redaction does), and the
