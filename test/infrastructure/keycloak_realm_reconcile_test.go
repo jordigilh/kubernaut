@@ -164,7 +164,7 @@ var _ = Describe("Realm reconciliation plan stale-reverse (UT-INFRA-2948-002)", 
 		fixture := realmReconcileFixture{
 			ClientScopes: []realmReconcileScope{{Name: "s1"}},
 			Clients: []realmReconcileClient{{
-				ClientID:             "c1",
+				ClientID:            "c1",
 				DefaultClientScopes: []string{"s1"},
 				// Declared EMPTY: live's optional s1 link must be removed.
 				OptionalClientScopes: []string{},
@@ -260,7 +260,7 @@ type fakeKeycloakAdmin struct {
 		roles      []map[string]any
 		users      []map[string]any
 		userRoles  map[string][]string // user id -> role names
-		linkMethod string             // records the HTTP verb used for links
+		linkMethod string              // records the HTTP verb used for links
 	}
 }
 
@@ -361,7 +361,8 @@ func (f *fakeKeycloakAdmin) handleScopeLink(w http.ResponseWriter, r *http.Reque
 		f.state.linkMethod = r.Method
 	}
 	switch r.Method {
-	case http.MethodGet:		var out []map[string]any
+	case http.MethodGet:
+		var out []map[string]any
 		for _, s := range f.state.scopes {
 			for _, name := range links[clientID] {
 				if s["name"] == name {
@@ -452,8 +453,8 @@ func executorTestFixture() realmReconcileFixture {
 			{Name: "offline_access", Raw: json.RawMessage(`{"name":"offline_access","protocol":"openid-connect"}`)},
 		},
 		Clients: []realmReconcileClient{{
-			ClientID:            "c1",
-			DefaultClientScopes: []string{"s1"},
+			ClientID:             "c1",
+			DefaultClientScopes:  []string{"s1"},
 			OptionalClientScopes: []string{"offline_access"},
 		}},
 		Users: []realmReconcileUser{{Username: "u1", RealmRoles: []string{"r1", "offline_access"}}},
