@@ -35,6 +35,13 @@ fields on all three payloads:
 timestamp rendered as UTC RFC3339. Both are `omitempty`: absent for a
 UID-less/createdAt-less in-memory object, never fabricated.
 
+The **watch emitter is round-aware** symmetrically: `handleRAREvent` keys its
+decision dedupe on the RAR UID, so a same-name replacement (new UID) re-baselines
+the new round silently instead of emitting a spurious empty-decision resolution
+for the fresh pending RAR. Stale events from the prior round still flow with
+their own UID; the first event of a watch keeps the change-driven emission
+contract.
+
 ## Why instance identity is round identity
 
 A new approval round is a delete/recreate of the RAR, not an in-place status
@@ -94,5 +101,7 @@ removes the name-keyed ambiguity before any re-arm path exists.
 - UT-AF-2953-005: DTO exposes `rar_uid` + `armed_at`.
 - IT-AF-2953-001: both SSE events carry round identity through the production
   `HandleWatch` dispatch path.
+- IT-AF-2953-002: a same-name RAR replacement re-baselines the watch state —
+  no empty-decision resolution for the fresh round (RED-confirmed pre-fix).
 - E2E-AF-1398-002 (extended): live SSE resolution event carries `rarUid` +
   `armedAt`.

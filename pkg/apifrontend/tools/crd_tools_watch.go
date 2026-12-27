@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 
 	"google.golang.org/adk/v2/agent"
@@ -211,6 +212,7 @@ func setupRARWatch(watchCtx context.Context, client crclient.WithWatch, args Wat
 type watchLoopState struct {
 	events             []WatchEvent
 	lastSeenPhase      string
+	lastRARUID         types.UID
 	lastRARDecision    string
 	startedAt          string
 	eaCh               <-chan watch.Event
@@ -351,6 +353,16 @@ func (s *watchLoopState) handleRAREvent(ctx context.Context, evt watch.Event) {
 		return
 	}
 	decision := string(rarObj.Status.Decision)
+	// Same-name replacement: re-baseline the new approval round silently so a
+	// fresh pending RAR never emits a spurious empty-decision resolution
+	// (DD-AF-026). The first event of a watch falls through and keeps the
+	// change-driven emission contract.
+	if s.lastRARUID != "" && s.lastRARUID != rarObj.UID {
+		s.lastRARUID = rarObj.UID
+		s.lastRARDecision = decision
+		return
+	}
+	s.lastRARUID = rarObj.UID
 	if decision == s.lastRARDecision {
 		return
 	}

@@ -462,6 +462,104 @@ var _ = Describe("Structured Approval Events in HandleWatch — TP-1398 (#1398)"
 		Expect(resPayload.RARUid).To(Equal("uid-it-2953"))
 		Expect(resPayload.ArmedAt).To(Equal("2026-06-11T15:40:00Z"))
 	})
+
+	// A same-name RAR replacement must not emit a spurious empty-decision
+	// resolution for the new round (DD-AF-026).
+	It("IT-AF-2953-002: a same-name RAR replacement re-baselines the watch state", func() {
+		decidedAt := metav1.NewTime(time.Date(2026, 6, 11, 15, 45, 0, 0, time.UTC))
+		rr := newTypedRR("payments", "rr-1", "Executing")
+		rarA := &remediationv1.RemediationApprovalRequest{
+			ObjectMeta: objMeta("payments", "rar-rr-1"),
+			Spec: remediationv1.RemediationApprovalRequestSpec{
+				RemediationRequestRef: corev1.ObjectReference{Name: "rr-1"},
+				Confidence:            0.65,
+				ConfidenceLevel:       "medium",
+				Reason:                "Expired round",
+				WhyApprovalRequired:   "Expired round",
+				InvestigationSummary:  "Prior round",
+				RequiredBy:            metav1.NewTime(time.Date(2026, 6, 11, 15, 44, 0, 0, time.UTC)),
+			},
+			Status: remediationv1.RemediationApprovalRequestStatus{
+				Decision:  remediationv1.ApprovalDecisionExpired,
+				DecidedBy: "system",
+				DecidedAt: &decidedAt,
+			},
+		}
+		rarA.UID = types.UID("uid-round-a")
+		wc := newWatchClient(rr, rarA)
+
+		queue := &bridgeQueue{}
+		ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-002", "ctx-it-2953-002", nil)
+		client := wc.(crclient.Client)
+
+		go func() {
+			// Round A: a late status write while the watch is live.
+			time.Sleep(50 * time.Millisecond)
+			existing := &remediationv1.RemediationApprovalRequest{}
+			if err := client.Get(ctx, crclient.ObjectKey{Namespace: "payments", Name: "rar-rr-1"}, existing); err == nil {
+				patch := crclient.MergeFrom(existing.DeepCopy())
+				existing.Status.DecisionMessage = "prior round closed"
+				_ = client.Status().Patch(ctx, existing, patch)
+			}
+
+			// Round B: delete + recreate under the same name, then decide it.
+			time.Sleep(50 * time.Millisecond)
+			_ = client.Delete(ctx, existing)
+			rarB := rarA.DeepCopy()
+			rarB.UID = types.UID("uid-round-b")
+			rarB.ResourceVersion = ""
+			rarB.Status = remediationv1.RemediationApprovalRequestStatus{
+				DecisionMessage: "",
+			}
+			if err := client.Create(ctx, rarB); err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+			freshB := &remediationv1.RemediationApprovalRequest{}
+			if err := client.Get(ctx, crclient.ObjectKey{Namespace: "payments", Name: "rar-rr-1"}, freshB); err != nil {
+				return
+			}
+			patch := crclient.MergeFrom(freshB.DeepCopy())
+			freshB.Status.Decision = remediationv1.ApprovalDecisionApproved
+			freshB.Status.DecidedBy = "operator@acme.com"
+			_ = client.Status().Patch(ctx, freshB, patch)
+
+			time.Sleep(50 * time.Millisecond)
+			updateRRPhase(ctx, wc, "rr-1", "AwaitingApproval")
+		}()
+
+		result, err := tools.HandleWatch(ctx, wc, tools.WatchArgs{Namespace: "payments", Name: "rr-1"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Status).To(Equal("awaiting_approval"))
+
+		type resolvedEvent struct {
+			RARUid   string
+			Decision string
+		}
+		var resolved []resolvedEvent
+		for _, evt := range queue.Events() {
+			tsu, ok := evt.(*a2a.TaskStatusUpdateEvent)
+			if !ok || tsu.Metadata == nil {
+				continue
+			}
+			if tsu.Metadata["type"] != launcher.MetaTypeApprovalRequestResolved {
+				continue
+			}
+			text, ok := tsu.Status.Message.Parts[0].(a2a.TextPart)
+			if !ok {
+				continue
+			}
+			var payload tools.ApprovalResolvedEventPayload
+			Expect(json.Unmarshal([]byte(text.Text), &payload)).To(Succeed())
+			resolved = append(resolved, resolvedEvent{RARUid: payload.RARUid, Decision: payload.Decision})
+		}
+
+		for _, r := range resolved {
+			Expect(r.Decision).NotTo(BeEmpty(),
+				"a fresh approval round must never emit an empty-decision resolution (#2953)")
+		}
+		Expect(resolved).To(ContainElement(resolvedEvent{RARUid: "uid-round-b", Decision: "Approved"}))
+	})
 })
 
 // =============================================================================
