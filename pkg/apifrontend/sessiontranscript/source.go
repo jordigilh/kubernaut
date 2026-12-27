@@ -57,7 +57,7 @@ func (s *crdSessionSource) ResolveOwner(ctx context.Context, sessionID string) (
 	return s.store.ResolveOwner(ctx, sessionID)
 }
 
-func (s *crdSessionSource) ReadEvents(ctx context.Context, sessionID, owner string, after time.Time, tail int) ([]adksession.Event, map[string]int, bool, error) {
+func (s *crdSessionSource) ReadEvents(ctx context.Context, sessionID, owner string, after time.Time, tail int, cursor string) ([]adksession.Event, map[string]int, bool, error) {
 	if s.store == nil {
 		return nil, nil, false, errStoreUnwired
 	}
@@ -66,6 +66,7 @@ func (s *crdSessionSource) ReadEvents(ctx context.Context, sessionID, owner stri
 		UserID:          owner,
 		After:           after,
 		NumRecentEvents: tail,
+		Cursor:          cursor,
 	})
 	return result.Events, result.SeqOffsets, result.Truncated, err
 }

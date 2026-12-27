@@ -50,6 +50,7 @@ type sourceStub struct {
 	resolveCalls int
 	readCalls    int
 	lastOwner    string
+	lastCursor   string
 }
 
 func (s *sourceStub) ResolveOwner(context.Context, string) (string, error) {
@@ -57,9 +58,10 @@ func (s *sourceStub) ResolveOwner(context.Context, string) (string, error) {
 	return s.owner, s.ownerErr
 }
 
-func (s *sourceStub) ReadEvents(_ context.Context, _, owner string, _ time.Time, _ int) ([]adksession.Event, map[string]int, bool, error) {
+func (s *sourceStub) ReadEvents(_ context.Context, _, owner string, _ time.Time, _ int, cursor string) ([]adksession.Event, map[string]int, bool, error) {
 	s.readCalls++
 	s.lastOwner = owner
+	s.lastCursor = cursor
 	return s.events, s.seqOffsets, s.truncated, s.readErr
 }
 

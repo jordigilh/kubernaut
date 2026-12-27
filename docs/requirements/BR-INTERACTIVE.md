@@ -355,7 +355,15 @@ consumed by kubernaut-console#402's adapter.
    ephemeral progress never reconstructable, oversized tool results trimmed
    at storage, over-budget responses fail closed `unavailable` (retryable
    with a smaller `tail`), `completeness: truncated` when the tail window cut
-   events satisfying the floor (no backward paging — deliberate).
+   events satisfying the floor. The cut events are reachable via the
+   backward-paging cursor (#2950): `cursor` is a previously served opaque
+   `message_id` (the oldest event of the page above); the server resolves it
+   to its stored event and serves the window strictly below it (`after` floor
+   first, then cursor bound, then `tail`), each page the exact complement of
+   the one above, with `message_id` stable across pages. A well-formed
+   cursor resolving to no stored part is `not_found` (honest unavailable,
+   never an empty-but-successful page); a walk legitimately reaching the
+   floor or the store bottom serves state=empty, completeness=complete.
 5. Approvals appear only as a durable lightweight `approval_ref` reference
    marker derived projection-side from the stored `kubernaut_present_decision`
    function call; the approval action surface never rides the transcript

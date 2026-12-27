@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -332,11 +334,16 @@ func (s *CRDSessionService) Get(ctx context.Context, req *adksession.GetRequest)
 // inclusive timestamp floor; NumRecentEvents is the most-recent-N window
 // applied AFTER the floor (floor-then-tail, composed client-side in
 // GetTranscript so a cut floor-qualifying event is always visible).
+// Cursor is the backward-paging bound: an opaque message_id
+// previously served for this session; the window is composed over events
+// strictly below the cursor's boundary event (floor, then cursor bound,
+// then tail). Empty means no bound.
 type TranscriptRequest struct {
 	SessionID       string
 	UserID          string
 	After           time.Time
 	NumRecentEvents int
+	Cursor          string
 }
 
 // TranscriptResult is the outcome of a filtered transcript read: the stored
@@ -522,10 +529,54 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 		}
 	}
 
-	// Inclusive floor first (events with Timestamp >= after), matching the
-	// ADK store's !Before boundary.
+	return composeTranscriptWindow(all, req)
+}
+
+// composeTranscriptWindow applies the filter chain over the append-ordered
+// events: the inclusive after floor first (Timestamp >= after, matching the
+// ADK store's !Before boundary); the backward-paging cursor bound
+// positionally before the floor — only events strictly below the cursor's
+// boundary event reach the window; then the tail window (most recent N).
+// A cut of floor-passing events is always visible (truncated), never
+// silent. Dropped head events advance the sequence base of their tie group
+// so replayed message_id values match the live bridge's group-base
+// numbering at every tail size.
+//
+// Non-projecting entries never strand the walk: state-only (nil-Content)
+// events occupy no window slot (zero parts, zero numbering contribution —
+// every servable event stays reachable); events whose parts are all nil
+// consume sequence slots and stay in the window, so the cut instead
+// collapses to the last projectable event — the stored window may then
+// exceed tail entries while the wire serves only projectable events, and a
+// passed set with nothing projectable collapses to an honest empty
+// complete page.
+func composeTranscriptWindow(all []adksession.Event, req TranscriptRequest) (TranscriptResult, error) {
+	bound := len(all)
+	if req.Cursor != "" {
+		// Shape guard at the exported seam: production callers validate via
+		// sessiontranscript.ValidateQuery, but GetTranscript is exported
+		// through SessionStore — a malformed cursor fails closed here
+		// before the O(history parts) resolution scan, classified by shape
+		// and length, never echoing the raw unvalidated value. (The
+		// O(history) store fetch GetTranscript already performs still
+		// runs; this guard skips only the resolution hashing.)
+		if !cursorIDShape.MatchString(req.Cursor) {
+			return TranscriptResult{}, fmt.Errorf("transcript cursor (malformed shape, %d bytes): %w", len(req.Cursor), adksession.ErrNotFound)
+		}
+		var err error
+		bound, err = resolveTranscriptCursor(all, req.Cursor)
+		if err != nil {
+			return TranscriptResult{}, err
+		}
+	}
 	passed := make([]adksession.Event, 0, len(all))
-	for _, evt := range all {
+	for i, evt := range all {
+		if i >= bound {
+			break
+		}
+		if evt.Content == nil {
+			continue
+		}
 		if req.After.IsZero() || !evt.Timestamp.Before(req.After) {
 			passed = append(passed, evt)
 		}
@@ -542,15 +593,17 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 		tail = TranscriptDefaultTail
 	}
 
-	// Tail window over the floor-passing events. A cut is always visible
-	// (truncated), never silent. Dropped head events advance the sequence
-	// base of their tie group so replayed message_id values match the live
-	// bridge's group-base numbering at every tail size.
-	truncated := len(passed) > tail
+	cut := len(passed) - tail
+	if cut < 0 {
+		cut = 0
+	}
+	if last := lastProjectableIndex(passed); last < cut {
+		cut = max(last, 0)
+	}
+	truncated := cut > 0
 	window := passed
 	var offsets map[string]int
 	if truncated {
-		cut := len(passed) - tail
 		window = passed[cut:]
 		offsets = make(map[string]int)
 		for _, evt := range passed[:cut] {
@@ -560,11 +613,101 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 	return TranscriptResult{Events: window, SeqOffsets: offsets, Truncated: truncated}, nil
 }
 
+// lastProjectableIndex returns the position of the last event in the
+// window set that projects at least one wire event (a non-nil part), or
+// -1 when none does. The window cut never sits above this position: a
+// page ending on non-projecting entries alone has no continuation key and
+// stalls the backward walk.
+func lastProjectableIndex(events []adksession.Event) int {
+	last := -1
+	for i, evt := range events {
+		if evt.Content == nil {
+			continue
+		}
+		for _, part := range evt.Content.Parts {
+			if part != nil {
+				last = i
+				break
+			}
+		}
+	}
+	return last
+}
+
 // tieGroupKey is the (invocation_id, nanosecond timestamp) tie-group key
 // shared by the live bridge (event_bridge.go nextMessageID) and the
 // transcript projection (sessiontranscript projectPage).
 func tieGroupKey(evt adksession.Event) string {
 	return evt.InvocationID + "\x1f" + strconv.FormatInt(evt.Timestamp.UTC().UnixNano(), 10)
+}
+
+// cursorFingerprintDomain and cursorMessageIDPrefix mirror the
+// sessiontranscript composite's domain separator and wire prefix. The
+// session package cannot import sessiontranscript (cycle via
+// crdSessionSource), so the mirror is pinned to the production composite
+// by a cross-package guard test (transcript_cursor_2950_test.go; same
+// pattern as TranscriptDefaultTail).
+const (
+	cursorFingerprintDomain = "session-transcript:"
+	cursorMessageIDPrefix   = "st-"
+)
+
+// CursorMessageID recomputes the wire message_id composite for one stored
+// part: the exact value sessiontranscript.MessageID derives for the same
+// (invocation_id, timestamp, sequence). Cursor resolution uses it to
+// locate the boundary event a previously served cursor names.
+func CursorMessageID(invocationID string, ts time.Time, sequence int) string {
+	sum := sha256.Sum256([]byte(cursorFingerprintDomain + "\x1f" + invocationID +
+		"\x1f" + strconv.FormatInt(ts.UTC().UnixNano(), 10) +
+		"\x1f" + strconv.Itoa(sequence)))
+	return cursorMessageIDPrefix + hex.EncodeToString(sum[:16])
+}
+
+// cursorIDShape mirrors sessiontranscript's cursorIDPattern (the import
+// cycle guard documented above): the wire message_id shape, "st-" + 32
+// lowercase hex. Behaviorally pinned by the cursor seam cells
+// (transcript_cursor_2950_test.go): a well-formed id resolves, anything
+// else fails closed not_found in O(1).
+var cursorIDShape = regexp.MustCompile(`^st-[0-9a-f]{32}$`)
+
+// CursorShapeValid reports whether a cursor carries the wire message_id
+// shape. Exported for the cross-package equality pin (the mirror must
+// accept and reject exactly what sessiontranscript's validator does).
+func CursorShapeValid(cursor string) bool {
+	return cursorIDShape.MatchString(cursor)
+}
+
+// resolveTranscriptCursor locates the boundary event for a backward-paging
+// cursor: the stored event containing the part whose message_id
+// equals the cursor. Numbering mirrors the projection exactly — the
+// running sequence within each (invocation_id, nanosecond timestamp)
+// tie-group in append order, nil part slots consuming a sequence — so the
+// composite matches what the served page carried. Returns the event's
+// index in the append-ordered slice. A cursor matching no stored part
+// fails closed not_found (honest unavailable, never an empty-but-
+// successful page); restart and retention loss already fail not_found via
+// the appNames and retention guards above. Cost: O(history parts) hashes
+// per cursor read — the same order as the full-history fetch GetTranscript
+// already performs twice, bounded by the 60m default session.
+func resolveTranscriptCursor(all []adksession.Event, cursor string) (int, error) {
+	sequences := make(map[string]int)
+	for i, evt := range all {
+		if evt.Content == nil {
+			continue
+		}
+		key := tieGroupKey(evt)
+		for _, part := range evt.Content.Parts {
+			seq := sequences[key]
+			sequences[key]++
+			if part == nil {
+				continue
+			}
+			if CursorMessageID(evt.InvocationID, evt.Timestamp, seq) == cursor {
+				return i, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("transcript cursor %q: %w", cursor, adksession.ErrNotFound)
 }
 
 // eventPartCount returns the number of parts the live bridge's groupBase

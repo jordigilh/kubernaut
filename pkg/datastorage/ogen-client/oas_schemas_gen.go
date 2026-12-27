@@ -10178,8 +10178,8 @@ type ApifrontendConsoleSessionTranscriptReadPayload struct {
 	AsOf OptString `json:"as_of"`
 	// Number of transcript events served by the read.
 	EventCount OptInt64 `json:"event_count"`
-	// True when the tail window cut events satisfying the as-of floor (honest completeness signal; no
-	// backward paging exists).
+	// True when older events satisfying the as-of floor remain below the served page (honest completeness
+	// signal; the client may continue the backward walk with the page's oldest message_id as the cursor).
 	Truncated OptBool `json:"truncated"`
 	// Bounded request identifier when supplied by AF middleware.
 	RequestID OptString `json:"request_id"`
