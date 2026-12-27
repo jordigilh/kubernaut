@@ -1,7 +1,7 @@
 # Implementation Plan — Issue #2951: Wire apiserver OIDC on the local demo lane + apifrontend `k8s-api` audience
 
 Status: PROPOSED (pending owner ratification on the issue).
-Branch: `feat/2951-local-lane-apiserver-oidc` (from `origin/main` 82f2bd47c).
+Branch: `feat/2951-local-lane-apiserver-oidc` (rebased onto `origin/main` 29a502728).
 BR lineage: BR-PLATFORM-014 (demo cert/state lifecycle — no signing-key rotation breakage);
 BR-INTERACTIVE (console deny-persona preflight unblock, upstream dependency of kubernaut-console#459/#339/#448).
 Audit angle: none — this is test/demo infrastructure; it emits no audit events.
