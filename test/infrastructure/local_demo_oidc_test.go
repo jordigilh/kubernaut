@@ -119,7 +119,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nabc-client-uuid"},
 			{match: "default-client-scopes", stdout: "{\"name\":\"profile\"}\n{\"name\":\"k8s-api-audience\"}"},
 		}}
-		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", present.asExecFunc())).To(Succeed())
+		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, present.asExecFunc())).To(Succeed())
 		Expect(present.calls).To(HaveLen(3))
 		for _, call := range present.calls {
 			Expect(call).NotTo(ContainSubstring("update clients"), "existing link must not be re-POSTed")
@@ -134,7 +134,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			{match: "default-client-scopes", stdout: `{"name":"profile"}`},
 			{match: "client-scopes", stdout: "id,name\nscope-other,other-scope\nscope-uuid,k8s-api-audience"},
 		}}
-		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", missing.asExecFunc())).To(Succeed())
+		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, missing.asExecFunc())).To(Succeed())
 		Expect(strings.Join(missing.calls, "\n")).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"))
 
 		// Empty client lookup (header only) must fail the setup, not skip.
@@ -142,7 +142,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "id"},
 		}}
-		err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", badUUID.asExecFunc())
+		err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, badUUID.asExecFunc())
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("kubernaut-apifrontend"))
 
@@ -156,7 +156,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			{match: "default-client-scopes", stdout: "{\"name\":\"k8s-api-audience-v2\"}\n{\"name\":\"profile\"}"},
 			{match: "client-scopes", stdout: "id,name\nscope-uuid,k8s-api-audience"},
 		}}
-		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", decoy.asExecFunc())).To(Succeed())
+		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, decoy.asExecFunc())).To(Succeed())
 		Expect(strings.Join(decoy.calls, "\n")).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"),
 			"a decoy k8s-api-audience-v2 scope must not satisfy the membership check")
 
@@ -172,7 +172,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\n,"},
 		}}
-		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", blankID.asExecFunc())
+		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, blankID.asExecFunc())
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("empty id"))
 
@@ -181,7 +181,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nuuid-one\nuuid-two"},
 		}}
-		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", ambiguous.asExecFunc())
+		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, ambiguous.asExecFunc())
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("expected exactly one"))
 
@@ -192,7 +192,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			{match: "default-client-scopes", stdout: `{"name":"profile"}`},
 			{match: "client-scopes", stdout: "id,name\nscope-other,other-scope"},
 		}}
-		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", noScope.asExecFunc())
+		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, noScope.asExecFunc())
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("k8s-api-audience"))
 
@@ -219,14 +219,14 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			}},
 		} {
 			fake := &fakeKeycloakExec{responses: tc.responses}
-			err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", fake.asExecFunc())
+			err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, fake.asExecFunc())
 			ExpectWithOffset(1, err).To(HaveOccurred(), tc.name+" step failure must abort the reconcile")
 		}
 
 		// A wrong or misnamed script must be caught by the fake (review
 		// #2951 F3): an unexpected invocation is an error, not empty output.
 		unexpected := &fakeKeycloakExec{responses: []fakeExecResponse{}}
-		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", unexpected.asExecFunc())
+		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, unexpected.asExecFunc())
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("unexpected script"))
 	})

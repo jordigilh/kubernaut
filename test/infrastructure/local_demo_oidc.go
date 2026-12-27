@@ -131,9 +131,11 @@ func parseKcadmCSVRows(output string) [][]string {
 	return rows[1:]
 }
 
-// kcadmListClientScopesScript lists a client's default client scopes.
+// kcadmListClientScopesScript lists a client's default client scopes as
+// newline-delimited JSON (one object per line) — the format
+// scopeListContainsScope parses; declared explicitly, never kcadm's default.
 func kcadmListClientScopesScript(clientUUID string) string {
-	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients/%s/default-client-scopes -r %s`, clientUUID, demoRealmName)
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients/%s/default-client-scopes -r %s --format json --noquotes`, clientUUID, demoRealmName)
 }
 
 // kcadmLinkScopeScript attaches a client scope to a client's default scopes.
@@ -154,18 +156,20 @@ const apifrontendDemoClientID = "kubernaut-apifrontend"
 // apifrontend client on retained demo realms, which never re-import the
 // realm fixture (BR-PLATFORM-014 drift hazard). Fresh realms get the link
 // from the fixture itself; this makes the state converge on both.
-func ensureApifrontendK8sAPIAudience(ctx context.Context, kubeconfigPath string) error {
-	return ensureApifrontendK8sAPIAudienceWith(ctx, kubeconfigPath, keycloakPodScriptOutput)
+func ensureApifrontendK8sAPIAudience(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
+	return ensureApifrontendK8sAPIAudienceWith(ctx, kubeconfigPath, writer, keycloakPodScriptOutput)
 }
 
 // ensureApifrontendK8sAPIAudienceWith is the testable core of
 // ensureApifrontendK8sAPIAudience: check the client's existing default
 // scopes, add the link only when missing, and fail closed on empty lookups.
-func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath string, execFn keycloakExecFunc) error {
-	if _, err := execFn(ctx, kubeconfigPath, kcadmAuthScript(), io.Discard); err != nil {
+// kcadm stderr flows to writer so failed lookups are diagnosable in setup
+// output (OCR R2 finding, review #2951 R2 #5 completed).
+func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath string, writer io.Writer, execFn keycloakExecFunc) error {
+	if _, err := execFn(ctx, kubeconfigPath, kcadmAuthScript(), writer); err != nil {
 		return fmt.Errorf("keycloak admin authentication failed: %w", err)
 	}
-	clientOut, err := execFn(ctx, kubeconfigPath, kcadmLookupClientScript(apifrontendDemoClientID), io.Discard)
+	clientOut, err := execFn(ctx, kubeconfigPath, kcadmLookupClientScript(apifrontendDemoClientID), writer)
 	if err != nil {
 		return fmt.Errorf("lookup of client %s failed: %w", apifrontendDemoClientID, err)
 	}
@@ -179,14 +183,14 @@ func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath str
 		return fmt.Errorf("lookup of client %s returned a client with an empty id; raw kcadm output: %q", apifrontendDemoClientID, truncateForError(clientOut))
 	}
 	clientUUID := clientRows[0][0]
-	scopesOut, err := execFn(ctx, kubeconfigPath, kcadmListClientScopesScript(clientUUID), io.Discard)
+	scopesOut, err := execFn(ctx, kubeconfigPath, kcadmListClientScopesScript(clientUUID), writer)
 	if err != nil {
 		return fmt.Errorf("listing default client scopes of %s failed: %w", apifrontendDemoClientID, err)
 	}
 	if scopeListContainsScope(scopesOut, k8sAPIAudienceScope) {
 		return nil
 	}
-	scopeOut, err := execFn(ctx, kubeconfigPath, kcadmLookupScopeScript(), io.Discard)
+	scopeOut, err := execFn(ctx, kubeconfigPath, kcadmLookupScopeScript(), writer)
 	if err != nil {
 		return fmt.Errorf("lookup of client scope %s failed: %w", k8sAPIAudienceScope, err)
 	}
@@ -199,7 +203,7 @@ func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath str
 	if scopeUUID == "" {
 		return fmt.Errorf("keycloak realm has no %s client scope; the realm fixture is stale", k8sAPIAudienceScope)
 	}
-	if _, err := execFn(ctx, kubeconfigPath, kcadmLinkScopeScript(clientUUID, scopeUUID), io.Discard); err != nil {
+	if _, err := execFn(ctx, kubeconfigPath, kcadmLinkScopeScript(clientUUID, scopeUUID), writer); err != nil {
 		return fmt.Errorf("linking %s to %s failed: %w", k8sAPIAudienceScope, apifrontendDemoClientID, err)
 	}
 	return nil
