@@ -1483,14 +1483,17 @@ spec:
         image: quay.io/kubernaut-cicd/memory-eater:1.0
         imagePullPolicy: IfNotPresent
         # Positional args: initial_memory initial_duration target_memory target_duration hold_duration
-        # Consumes 40Mi for 1s, then grows to 60Mi over 1s. With memLimit < 60Mi
-        # (the default 50Mi caller), the OOM-kill happens during the growth
-        # phase, before hold_duration is ever reached, so hold_duration has no
-        # effect on triggering the initial OOMKill.
+        # Consumes 40Mi for 1s, then grows to 60Mi over 1s. The OOMKill
+        # boundary is target_memory plus the binary's ~5Mi Go runtime RSS
+        # overhead (probe-verified on Linux): memLimit < ~65Mi (the default
+        # 50Mi caller) OOM-kills during the growth phase, before
+        # hold_duration is ever reached, so hold_duration has no effect on
+        # triggering the initial OOMKill.
         #
         # Issue #1542 follow-up (E2E-FP-118-001): hold_duration was previously
         # "0", which -- once a real fix (e.g. oomkill-increase-memory-v1) lifts
-        # memLimit above 60Mi -- makes the process exit successfully right
+        # memLimit above ~65Mi (60Mi target + runtime overhead) -- makes the
+        # process exit successfully right
         # after reaching target memory (~2s lifecycle), so the container
         # perpetually restart-loops even though the underlying OOM is fixed.
         # EM's one-shot post-remediation health check then samples the pod at
