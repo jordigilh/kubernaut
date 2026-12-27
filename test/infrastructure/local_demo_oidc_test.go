@@ -248,6 +248,8 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		auth := kcadmAuthScript()
 		Expect(auth).To(ContainSubstring("keytool -importcert"), "the pod's served cert must back kcadm's truststore")
 		Expect(auth).To(ContainSubstring("--truststore /tmp/kcadm-trust.p12"))
+		Expect(auth).To(ContainSubstring("--trustpass changeit"), "kcadm 26.6.4 accepts --trustpass, not --truststorepassword")
+		Expect(auth).NotTo(ContainSubstring("--truststorepassword"), "wrong flag name would fail every run")
 		Expect(auth).NotTo(ContainSubstring("--insecure"), "certificate verification must stay enabled for the admin credential exchange")
 		Expect(auth).To(ContainSubstring("KC_BOOTSTRAP_ADMIN_USERNAME"))
 		Expect(auth).To(ContainSubstring("KC_BOOTSTRAP_ADMIN_PASSWORD"))

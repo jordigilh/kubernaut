@@ -33,7 +33,7 @@ const demoRealmName = "kubernaut-demo"
 // keycloakK8sAPIOIDCPatchConfig is the apiserver OIDC contract shared by
 // the local demo, fleet remote, and FMC lanes: issuer
 // https://keycloak:8443/realms/kubernaut-demo, k8s-api audience,
-// preferred_username namespaced by keycloak: (BR-PLATFORM-014; issue #2951).
+// preferred_username namespaced by keycloak:.
 func keycloakK8sAPIOIDCPatchConfig() OIDCPatchConfig {
 	return OIDCPatchConfig{
 		IssuerURL:      "https://keycloak:8443/realms/kubernaut-demo",
@@ -73,10 +73,12 @@ func keycloakPodScriptOutput(ctx context.Context, kubeconfigPath, script string,
 // verification — no --insecure: an in-cluster interceptor must not be able
 // to capture the bootstrap credentials 
 // The truststore is rebuilt from the current cert on every setup run, so
-// cert-manager renewal self-heals.
+// cert-manager renewal self-heals. The flag is --trustpass (verified against
+// kcadm's --help in the pinned keycloak:26.6.4 image; --truststorepassword
+// is rejected and would fail every run).
 func kcadmAuthScript() string {
 	return `keytool -importcert -alias kcadm-keycloak -file /etc/keycloak-tls/tls.crt -keystore /tmp/kcadm-trust.p12 -storetype PKCS12 -storepass changeit -noprompt 2>/dev/null && ` +
-		`/opt/keycloak/bin/kcadm.sh config credentials --server https://keycloak:8443 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" --truststore /tmp/kcadm-trust.p12 --truststorepassword changeit`
+		`/opt/keycloak/bin/kcadm.sh config credentials --server https://keycloak:8443 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" --truststore /tmp/kcadm-trust.p12 --trustpass changeit`
 }
 
 // kcadmLookupClientScript resolves a client's UUID by clientId.
