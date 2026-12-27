@@ -260,6 +260,8 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 
 		var payload struct {
 			Name      string `json:"name"`
+			RARUid    string `json:"rarUid"`
+			ArmedAt   string `json:"armedAt"`
 			Decision  string `json:"decision"`
 			DecidedBy string `json:"decidedBy"`
 		}
@@ -267,6 +269,10 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		Expect(err).NotTo(HaveOccurred(), "SI-4: resolution payload must be parseable")
 		Expect(payload.Decision).To(Equal("Approved"))
 		Expect(payload.DecidedBy).To(Equal("e2e-operator@acme.com"))
+		// BR-INTERACTIVE (#2953): the resolution carries the approval-round
+		// identity so the console can stamp the right round, not just the name.
+		Expect(payload.RARUid).NotTo(BeEmpty(), "resolved event must carry rarUid")
+		Expect(payload.ArmedAt).NotTo(BeEmpty(), "resolved event must carry armedAt")
 	})
 
 	It("E2E-AF-1398-003: SI-17 — RAR timeout produces resolved with Expired decision", func() {

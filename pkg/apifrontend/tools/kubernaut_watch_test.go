@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -387,6 +388,82 @@ var _ = Describe("Structured Approval Events in HandleWatch — TP-1398 (#1398)"
 		Expect(resolvedFound).To(BeTrue(), "must emit approval_request_resolved for already-decided RAR")
 		Expect(requestIdx).To(BeNumerically("<", resolvedIdx),
 			"approval_request must precede approval_request_resolved (ordering guarantee)")
+	})
+
+	// BR-INTERACTIVE (#2953): both SSE approval events must carry the
+	// approval-round identity (rarUid + armedAt) through the production
+	// HandleWatch dispatch path, so a late prior-round resolution cannot be
+	// stamped onto the current round's marker by name alone.
+	It("IT-AF-2953-001: approval events carry the approval-round identity (rarUid + armedAt)", func() {
+		decidedAt := metav1.NewTime(time.Date(2026, 6, 11, 15, 45, 1, 0, time.UTC))
+		armedAt := metav1.NewTime(time.Date(2026, 6, 11, 15, 40, 0, 0, time.UTC))
+		rr := newTypedRR("payments", "rr-1", "Executing")
+		rar := &remediationv1.RemediationApprovalRequest{
+			ObjectMeta: objMeta("payments", "rar-rr-1"),
+			Spec: remediationv1.RemediationApprovalRequestSpec{
+				RemediationRequestRef: corev1.ObjectReference{Name: "rr-1"},
+				Confidence:            0.95,
+				ConfidenceLevel:        "high",
+				Reason:                 "Auto-approved",
+				WhyApprovalRequired:    "Audit trail",
+				InvestigationSummary:   "Quick fix",
+				RecommendedWorkflow: remediationv1.RecommendedWorkflowSummary{
+					WorkflowID: "auto-v1",
+					Version:    "1.0.0",
+					Rationale:  "Auto-selected",
+				},
+				RequiredBy: metav1.NewTime(time.Date(2026, 6, 11, 16, 0, 0, 0, time.UTC)),
+			},
+			Status: remediationv1.RemediationApprovalRequestStatus{
+				Decision:  remediationv1.ApprovalDecisionApproved,
+				DecidedBy: "system",
+				DecidedAt: &decidedAt,
+				CreatedAt: &armedAt,
+			},
+		}
+		rar.UID = types.UID("uid-it-2953")
+		wc := newWatchClient(rr, rar)
+
+		queue := &bridgeQueue{}
+		ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-001", "ctx-it-2953", nil)
+
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			updateRRPhase(ctx, wc, "rr-1", "AwaitingApproval")
+		}()
+
+		result, err := tools.HandleWatch(ctx, wc, tools.WatchArgs{Namespace: "payments", Name: "rr-1"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Status).To(Equal("awaiting_approval"))
+
+		var reqPayload tools.ApprovalRequestEventPayload
+		var resPayload tools.ApprovalResolvedEventPayload
+		var reqFound, resFound bool
+		for _, evt := range queue.Events() {
+			tsu, ok := evt.(*a2a.TaskStatusUpdateEvent)
+			if !ok || tsu.Metadata == nil {
+				continue
+			}
+			text, ok := tsu.Status.Message.Parts[0].(a2a.TextPart)
+			if !ok {
+				continue
+			}
+			switch tsu.Metadata["type"] {
+			case launcher.MetaTypeApprovalRequest:
+				Expect(json.Unmarshal([]byte(text.Text), &reqPayload)).To(Succeed())
+				reqFound = true
+			case launcher.MetaTypeApprovalRequestResolved:
+				Expect(json.Unmarshal([]byte(text.Text), &resPayload)).To(Succeed())
+				resFound = true
+			}
+		}
+		Expect(reqFound).To(BeTrue(), "must emit approval_request")
+		Expect(resFound).To(BeTrue(), "must emit approval_request_resolved")
+
+		Expect(reqPayload.RARUid).To(Equal("uid-it-2953"))
+		Expect(reqPayload.ArmedAt).To(Equal("2026-06-11T15:40:00Z"))
+		Expect(resPayload.RARUid).To(Equal("uid-it-2953"))
+		Expect(resPayload.ArmedAt).To(Equal("2026-06-11T15:40:00Z"))
 	})
 })
 

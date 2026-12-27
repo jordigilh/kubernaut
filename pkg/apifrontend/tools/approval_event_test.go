@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
@@ -361,5 +362,85 @@ var _ = Describe("Approval Event Payload Marshaling — TP-1398", func() {
 		Expect(parsed.PolicyEvaluation).NotTo(BeNil())
 		Expect(parsed.PolicyEvaluation.PolicyHash).To(Equal(expectedHash),
 			"operator must see the exact policy bundle revision that produced this decision")
+	})
+})
+
+// Issue #2953 (BR-INTERACTIVE): the approval wire payloads are name-keyed, so
+// two approval rounds of the same RAR name are wire-identical and a late
+// round-1 approval_request_resolved cannot be told apart from a round-2
+// event. Round identity is the RAR instance UID (re-arm is delete/recreate,
+// see reconciler_callbacks.go removeApprovalRequestFinalizer) plus the
+// status.createdAt arming timestamp.
+var _ = Describe("Approval round identity — TP-2953 (BR-INTERACTIVE, #2953)", func() {
+	armedAt := func(h, m int) *metav1.Time {
+		t := metav1.NewTime(time.Date(2026, 12, 20, h, m, 0, 0, time.UTC))
+		return &t
+	}
+
+	roundRAR := func(uid string, createdAt *metav1.Time) *remediationv1.RemediationApprovalRequest {
+		rar := newTypedDetailedRAR("kubernaut-system", "rar-rr-oom-1")
+		rar.UID = types.UID(uid)
+		rar.Status.CreatedAt = createdAt
+		return rar
+	}
+
+	decode := func(payload string) map[string]interface{} {
+		var parsed map[string]interface{}
+		ExpectWithOffset(1, json.Unmarshal([]byte(payload), &parsed)).To(Succeed())
+		return parsed
+	}
+
+	It("UT-AF-2953-001: approval_request payload carries the round identity (rarUid + armedAt)", func() {
+		payload, err := tools.MarshalApprovalRequestPayload(roundRAR("uid-round-1", armedAt(9, 0)))
+		Expect(err).NotTo(HaveOccurred())
+
+		parsed := decode(payload)
+		Expect(parsed).To(HaveKeyWithValue("rarUid", "uid-round-1"))
+		Expect(parsed).To(HaveKeyWithValue("armedAt", "2026-12-20T09:00:00Z"))
+	})
+
+	It("UT-AF-2953-002: approval_request_resolved payload carries the round identity", func() {
+		rar := roundRAR("uid-round-1", armedAt(9, 0))
+		rar.Status.Decision = remediationv1.ApprovalDecisionApproved
+		rar.Status.DecidedBy = "jane@acme.com"
+		payload, err := tools.MarshalApprovalResolvedPayload(rar)
+		Expect(err).NotTo(HaveOccurred())
+
+		parsed := decode(payload)
+		Expect(parsed).To(HaveKeyWithValue("rarUid", "uid-round-1"))
+		Expect(parsed).To(HaveKeyWithValue("armedAt", "2026-12-20T09:00:00Z"))
+	})
+
+	It("UT-AF-2953-003: armedAt is omitted when status.createdAt is unset (fresh in-memory RAR)", func() {
+		payload, err := tools.MarshalApprovalRequestPayload(roundRAR("uid-round-1", nil))
+		Expect(err).NotTo(HaveOccurred())
+
+		parsed := decode(payload)
+		Expect(parsed).To(HaveKeyWithValue("rarUid", "uid-round-1"))
+		Expect(parsed).NotTo(HaveKey("armedAt"))
+	})
+
+	// Discriminating cell for the #2953 defect: same name, same spec, two
+	// approval rounds. Without the round token the two resolution events are
+	// byte-identical apart from the decision — the console cannot stamp the
+	// right round.
+	It("UT-AF-2953-004: two approval rounds of the same RAR name are distinguishable on the wire", func() {
+		round1 := roundRAR("uid-round-1", armedAt(9, 0))
+		round2 := roundRAR("uid-round-2", armedAt(11, 30))
+		for _, rar := range []*remediationv1.RemediationApprovalRequest{round1, round2} {
+			rar.Status.Decision = remediationv1.ApprovalDecisionApproved
+			rar.Status.DecidedBy = "jane@acme.com"
+		}
+
+		p1, err := tools.MarshalApprovalResolvedPayload(round1)
+		Expect(err).NotTo(HaveOccurred())
+		p2, err := tools.MarshalApprovalResolvedPayload(round2)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(decode(p1)).To(HaveKeyWithValue("rarUid", "uid-round-1"))
+		Expect(decode(p2)).To(HaveKeyWithValue("rarUid", "uid-round-2"))
+		Expect(decode(p1)).To(HaveKeyWithValue("armedAt", "2026-12-20T09:00:00Z"))
+		Expect(decode(p2)).To(HaveKeyWithValue("armedAt", "2026-12-20T11:30:00Z"))
+		Expect(p1).NotTo(Equal(p2), "two approval rounds must not be wire-identical (#2953)")
 	})
 })

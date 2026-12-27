@@ -3,11 +3,13 @@ package tools_test
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -93,6 +95,24 @@ var _ = Describe("kubernaut_get_approval_request", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Name).To(Equal("rar-oom-1"))
 		Expect(result.Namespace).To(Equal("payments"))
+	})
+
+	It("UT-AF-2953-005: BR-INTERACTIVE (#2953) exposes the approval-round identity (rar_uid + armed_at)", func() {
+		rar := newTypedDetailedRAR("payments", "rar-oom-1")
+		rar.UID = types.UID("uid-round-1")
+		armed := metav1.NewTime(time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))
+		rar.Status.CreatedAt = &armed
+		result, err := tools.HandleGetApprovalRequest(ctx, newTypedFakeClient(rar), tools.GetApprovalRequestArgs{Namespace: "payments", Name: rar.Name})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RARUid).To(Equal("uid-round-1"))
+		Expect(result.ArmedAt).To(Equal("2026-12-20T09:00:00Z"))
+
+		encoded, err := json.Marshal(result)
+		Expect(err).NotTo(HaveOccurred())
+		var fields map[string]json.RawMessage
+		Expect(json.Unmarshal(encoded, &fields)).To(Succeed())
+		Expect(string(fields["rar_uid"])).To(Equal(`"uid-round-1"`))
+		Expect(string(fields["armed_at"])).To(Equal(`"2026-12-20T09:00:00Z"`))
 	})
 
 	It("UT-AF-109-003: returns evidence and recommended actions", func() {
