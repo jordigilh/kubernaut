@@ -31,10 +31,7 @@ import (
 // render a rich approval card with Approve/Decline buttons.
 type ApprovalRequestEventPayload struct {
 	Name string `json:"name"`
-	// RARUid + ArmedAt carry the approval-round identity (#2953, BR-INTERACTIVE,
-	// DD-AF-026): re-arm is delete/recreate, so the instance UID (with the
-	// status.createdAt arming timestamp) discriminates approval rounds of the
-	// same name.
+	// RARUid + ArmedAt identify the approval round (DD-AF-026).
 	RARUid                 string                       `json:"rarUid,omitempty"`
 	ArmedAt                string                       `json:"armedAt,omitempty"`
 	Namespace              string                       `json:"namespace"`
@@ -89,7 +86,7 @@ type ApprovalPolicyPayload struct {
 // when the RAR decision is made or expires.
 type ApprovalResolvedEventPayload struct {
 	Name string `json:"name"`
-	// RARUid + ArmedAt carry the approval-round identity (#2953, BR-INTERACTIVE).
+	// RARUid + ArmedAt identify the approval round (DD-AF-026).
 	RARUid           string                           `json:"rarUid,omitempty"`
 	ArmedAt          string                           `json:"armedAt,omitempty"`
 	Decision         string                           `json:"decision"`

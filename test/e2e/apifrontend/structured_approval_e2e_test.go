@@ -69,10 +69,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		By("Creating RAR fixture for approval E2E")
 		rar := buildRAR(rrNamespace, rarName, rrName)
 		Expect(k8sClient.Create(context.Background(), rar)).To(Succeed())
-		// Arm status.createdAt the way production does (persistApprovalRequest's
-		// status write after Create) so the approval-round identity (#2953) is
-		// present on the wire for the e2e assertions. Retry on conflict: a
-		// reconciling controller may write status between Create and this patch.
+		// Arm createdAt via the status subresource, retrying on controller conflict.
 		Eventually(func() error {
 			fresh := &remediationv1alpha1.RemediationApprovalRequest{}
 			if err := k8sClient.Get(context.Background(), client.ObjectKey{
@@ -250,8 +247,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		Expect(payload.Namespace).To(Equal(rrNamespace))
 		Expect(payload.RemediationRequestName).To(Equal(rrName),
 			"AC-6: remediationRequestName provides breadcrumb context")
-		// BR-INTERACTIVE (#2953): the request event carries the approval-round
-		// identity so the console can bind the marker to the right round.
+		// Request event must carry the round identity (DD-AF-026).
 		Expect(payload.RARUid).NotTo(BeEmpty(), "request event must carry rarUid")
 		Expect(payload.ArmedAt).NotTo(BeEmpty(), "request event must carry armedAt")
 		Expect(payload.WorkflowConfidence).To(BeNumerically(">", 0))
@@ -294,8 +290,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		Expect(err).NotTo(HaveOccurred(), "SI-4: resolution payload must be parseable")
 		Expect(payload.Decision).To(Equal("Approved"))
 		Expect(payload.DecidedBy).To(Equal("e2e-operator@acme.com"))
-		// BR-INTERACTIVE (#2953): the resolution carries the approval-round
-		// identity so the console can stamp the right round, not just the name.
+		// Resolved event must carry the round identity (DD-AF-026).
 		Expect(payload.RARUid).NotTo(BeEmpty(), "resolved event must carry rarUid")
 		Expect(payload.ArmedAt).NotTo(BeEmpty(), "resolved event must carry armedAt")
 	})

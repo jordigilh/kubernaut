@@ -390,10 +390,7 @@ var _ = Describe("Structured Approval Events in HandleWatch — TP-1398 (#1398)"
 			"approval_request must precede approval_request_resolved (ordering guarantee)")
 	})
 
-	// BR-INTERACTIVE (#2953): both SSE approval events must carry the
-	// approval-round identity (rarUid + armedAt) through the production
-	// HandleWatch dispatch path, so a late prior-round resolution cannot be
-	// stamped onto the current round's marker by name alone.
+	// Both SSE approval events must carry the round identity (DD-AF-026).
 	It("IT-AF-2953-001: approval events carry the approval-round identity (rarUid + armedAt)", func() {
 		decidedAt := metav1.NewTime(time.Date(2026, 6, 11, 15, 45, 1, 0, time.UTC))
 		armedAt := metav1.NewTime(time.Date(2026, 6, 11, 15, 40, 0, 0, time.UTC))

@@ -365,12 +365,7 @@ var _ = Describe("Approval Event Payload Marshaling — TP-1398", func() {
 	})
 })
 
-// Issue #2953 (BR-INTERACTIVE): the approval wire payloads are name-keyed, so
-// two approval rounds of the same RAR name are wire-identical and a late
-// round-1 approval_request_resolved cannot be told apart from a round-2
-// event. Round identity is the RAR instance UID (re-arm is delete/recreate,
-// see reconciler_callbacks.go removeApprovalRequestFinalizer) plus the
-// status.createdAt arming timestamp.
+// TP-2953: approval payloads must carry per-round identity (DD-AF-026).
 var _ = Describe("Approval round identity — TP-2953 (BR-INTERACTIVE, #2953)", func() {
 	armedAt := func(h, m int) *metav1.Time {
 		t := metav1.NewTime(time.Date(2026, 12, 20, h, m, 0, 0, time.UTC))
@@ -420,10 +415,7 @@ var _ = Describe("Approval round identity — TP-2953 (BR-INTERACTIVE, #2953)", 
 		Expect(parsed).NotTo(HaveKey("armedAt"))
 	})
 
-	// Discriminating cell for the #2953 defect: same name, same spec, two
-	// approval rounds. Without the round token the two resolution events are
-	// byte-identical apart from the decision — the console cannot stamp the
-	// right round.
+	// Two rounds of the same name must stay wire-distinguishable (DD-AF-026).
 	It("UT-AF-2953-004: two approval rounds of the same RAR name are distinguishable on the wire", func() {
 		round1 := roundRAR("uid-round-1", armedAt(9, 0))
 		round2 := roundRAR("uid-round-2", armedAt(11, 30))

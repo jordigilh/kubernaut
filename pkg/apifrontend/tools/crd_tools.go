@@ -333,9 +333,7 @@ type GetApprovalRequestResult struct {
 	TimeRemaining          string                                               `json:"time_remaining,omitempty"`
 	Expired                bool                                                 `json:"expired"`
 	ParentEvidence         *ParentEvidence                                      `json:"parent_evidence,omitempty"`
-	// RARUid + ArmedAt carry the approval-round identity (#2953,
-	// BR-INTERACTIVE, DD-AF-026) so consoles can order and stamp resolutions
-	// per approval round instead of per name.
+	// RARUid + ArmedAt identify the approval round (DD-AF-026).
 	RARUid  string `json:"rar_uid,omitempty"`
 	ArmedAt string `json:"armed_at,omitempty"`
 	// ReviewToken binds a later decision to exactly this RAR instance and
