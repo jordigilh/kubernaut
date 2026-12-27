@@ -1,4 +1,4 @@
-# DD-AF-026: Approval-Round Identity on the Approval Wire
+# DD-AF-027: Approval-Round Identity on the Approval Wire
 
 - **Issue**: #2953 (BR-INTERACTIVE)
 - **Status**: Ratified on the issue
