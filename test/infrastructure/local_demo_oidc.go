@@ -30,8 +30,8 @@ import (
 // keycloak-realm-demo.json by the demo lanes.
 const demoRealmName = "kubernaut-demo"
 
-// keycloakK8sAPIOIDCPatchConfig is the shared apiserver OIDC contract for
-// every Keycloak-backed lane (local demo, fleet, FMC): issuer
+// keycloakK8sAPIOIDCPatchConfig is the apiserver OIDC contract shared by
+// the local demo, fleet remote, and FMC lanes: issuer
 // https://keycloak:8443/realms/kubernaut-demo, k8s-api audience,
 // preferred_username namespaced by keycloak: (BR-PLATFORM-014; issue #2951).
 func keycloakK8sAPIOIDCPatchConfig() OIDCPatchConfig {
