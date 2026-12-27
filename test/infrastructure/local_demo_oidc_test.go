@@ -131,10 +131,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 
 		// Link missing: scope lookup returns the id,name CSV of ALL realm
 		// scopes (the client-scopes endpoint has no name filter); the
-		// k8s-api-audience row must be selected by name. The update call
-		// gets its own explicit empty answer: the real bodyless -n PUT
-		// returns nothing, and a mis-matched script must never inherit the
-		// list call's stdout.
+		// k8s-api-audience row must be selected by name.
 		missing := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
@@ -245,6 +242,16 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, blankID.asExecFunc())
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("empty id"))
+
+		// A non-UUID single row (kcadm warning text) must fail, never flow
+		// through as a client UUID.
+		warnRow := &fakeKeycloakExec{responses: []fakeExecResponse{
+			{match: "config credentials", stdout: "Logging in..."},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nno result"},
+		}}
+		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, warnRow.asExecFunc())
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("expected a client UUID"))
 
 		// Ambiguous client lookup (2 rows) must fail, never pick silently.
 		ambiguous := &fakeKeycloakExec{responses: []fakeExecResponse{
