@@ -92,6 +92,16 @@ func liveStateFromFixture(fixture realmReconcileFixture, dropScope string) liveR
 		}
 		live.Users[user.Username] = liveRealmUser{ID: "user-" + user.Username, RealmRoles: roles}
 	}
+	// Every role any fixture user declares must resolve in the live realm's
+	// role list, or planRealmReconciliation errors spuriously — derive the
+	// ids from the fixture itself rather than a hardcoded pair.
+	for _, user := range fixture.Users {
+		for _, r := range user.RealmRoles {
+			if _, known := live.RealmRoleIDs[r]; !known {
+				live.RealmRoleIDs[r] = "role-" + r
+			}
+		}
+	}
 	return live
 }
 
