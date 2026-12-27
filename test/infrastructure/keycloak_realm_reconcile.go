@@ -450,25 +450,42 @@ func (cfg realmReconcileConfig) fetchLiveUser(ctx context.Context, username stri
 
 // apply executes the plan's mutations over the Admin REST API.
 func (cfg realmReconcileConfig) apply(ctx context.Context, plan realmReconcilePlan, live liveRealmState) error {
+	if err := cfg.applyScopeCreations(ctx, plan, &live); err != nil {
+		return err
+	}
+	if err := cfg.applyScopeLinks(ctx, plan, live); err != nil {
+		return err
+	}
+	return cfg.applyUserRoles(ctx, plan, live)
+}
+
+// applyScopeCreations creates missing clientScope entries from the fixture
+// JSON, then re-resolves scope ids so links to fresh scopes resolve.
+func (cfg realmReconcileConfig) applyScopeCreations(ctx context.Context, plan realmReconcilePlan, live *liveRealmState) error {
 	for _, scope := range plan.CreateClientScopes {
 		if err := cfg.adminAPI(ctx, http.MethodPost, "/client-scopes", "application/json", strings.NewReader(string(scope.Raw)), nil); err != nil {
 			return fmt.Errorf("creating client scope %q: %w", scope.Name, err)
 		}
 		cfg.logf("  ✅ created client scope %s", scope.Name)
 	}
-	if len(plan.CreateClientScopes) > 0 {
-		// Re-resolve scope ids so links to freshly created scopes work.
-		var scopes []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		}
-		if err := cfg.adminAPI(ctx, http.MethodGet, "/client-scopes", "", nil, &scopes); err != nil {
-			return fmt.Errorf("re-listing live client scopes after creation: %w", err)
-		}
-		for _, scope := range scopes {
-			live.ClientScopeIDs[scope.Name] = scope.ID
-		}
+	if len(plan.CreateClientScopes) == 0 {
+		return nil
 	}
+	var scopes []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := cfg.adminAPI(ctx, http.MethodGet, "/client-scopes", "", nil, &scopes); err != nil {
+		return fmt.Errorf("re-listing live client scopes after creation: %w", err)
+	}
+	for _, scope := range scopes {
+		live.ClientScopeIDs[scope.Name] = scope.ID
+	}
+	return nil
+}
+
+// applyScopeLinks links and unlinks client scope mappings.
+func (cfg realmReconcileConfig) applyScopeLinks(ctx context.Context, plan realmReconcilePlan, live liveRealmState) error {
 	for _, link := range plan.ScopeLinks {
 		kind := scopeLinkKind(link.Default)
 		liveClient, ok := live.Clients[link.ClientID]
@@ -488,6 +505,11 @@ func (cfg realmReconcileConfig) apply(ctx context.Context, plan realmReconcilePl
 		}
 		cfg.logf("  ✅ %s %s client scope %s %s:%s", linkKind(link.Link), kind, link.Scope, link.ClientID, scopeID)
 	}
+	return nil
+}
+
+// applyUserRoles adds and removes user realm-role mappings.
+func (cfg realmReconcileConfig) applyUserRoles(ctx context.Context, plan realmReconcilePlan, live liveRealmState) error {
 	for _, role := range plan.UserRoles {
 		liveUser, ok := live.Users[role.Username]
 		if !ok {
