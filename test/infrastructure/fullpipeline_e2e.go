@@ -1430,7 +1430,9 @@ spec:
 // trigger an OOMKill event. The event-exporter picks up this event and forwards
 // it to Gateway, starting the full remediation pipeline.
 //
-// Image: us-central1-docker.pkg.dev/genuine-flight-317411/devel/memory-eater:1.0
+// Image: quay.io/kubernaut-cicd/memory-eater:1.0 (source: test/fixtures/memory-eater;
+// the original us-central1-docker.pkg.dev image was deleted from its registry
+// with no surviving source, so the fixture is now repo-owned and reproducible)
 //
 // Parameters:
 //   - targetNamespace: Namespace with kubernaut.ai/managed=true label
@@ -1478,7 +1480,7 @@ spec:
       automountServiceAccountToken: false
       containers:
       - name: %[1]s
-        image: us-central1-docker.pkg.dev/genuine-flight-317411/devel/memory-eater:1.0
+        image: quay.io/kubernaut-cicd/memory-eater:1.0
         imagePullPolicy: IfNotPresent
         # Positional args: initial_memory initial_duration target_memory target_duration hold_duration
         # Consumes 40Mi for 1s, then grows to 60Mi over 1s. With memLimit < 60Mi
@@ -1543,7 +1545,7 @@ spec:
       automountServiceAccountToken: false
       containers:
       - name: memory-eater
-        image: us-central1-docker.pkg.dev/genuine-flight-317411/devel/memory-eater:1.0
+        image: quay.io/kubernaut-cicd/memory-eater:1.0
         imagePullPolicy: IfNotPresent
         # Positional args: initial_memory initial_duration target_memory target_duration hold_duration
         # Consumes 50Mi initially for 2s, then grows to 92Mi over 5s, then holds for 300s.
