@@ -29,10 +29,11 @@ import (
 // keycloak-realm-demo.json by the demo lanes.
 const demoRealmName = "kubernaut-demo"
 
-// localDemoOIDCPatchConfig returns the apiserver OIDC contract for the local
-// demo hub — byte-identical to the fleet lanes' OIDCPatchConfig so tokens
-// validate the same way on both (BR-PLATFORM-014; issue #2951).
-func localDemoOIDCPatchConfig() OIDCPatchConfig {
+// keycloakK8sAPIOIDCPatchConfig is the shared apiserver OIDC contract for
+// every Keycloak-backed lane (local demo, fleet, FMC): issuer
+// https://keycloak:8443/realms/kubernaut-demo, k8s-api audience,
+// preferred_username namespaced by keycloak: (BR-PLATFORM-014; issue #2951).
+func keycloakK8sAPIOIDCPatchConfig() OIDCPatchConfig {
 	return OIDCPatchConfig{
 		IssuerURL:      "https://keycloak:8443/realms/kubernaut-demo",
 		ClientID:       "k8s-api",
@@ -46,7 +47,7 @@ func localDemoOIDCPatchConfig() OIDCPatchConfig {
 // idpNamespace; the kubernaut-system alias is ExternalName (no ClusterIP) and
 // must not be used as the issuer namespace.
 func PatchLocalDemoAPIServerForOIDC(ctx context.Context, clusterName, kubeconfigPath string, writer io.Writer) error {
-	return patchAPIServerForOIDCConfig(ctx, clusterName, kubeconfigPath, localDemoOIDCPatchConfig(), idpNamespace, writer)
+	return patchAPIServerForOIDCConfig(ctx, clusterName, kubeconfigPath, keycloakK8sAPIOIDCPatchConfig(), idpNamespace, writer)
 }
 
 // keycloakExecFunc runs one bash script inside the demo Keycloak pod and

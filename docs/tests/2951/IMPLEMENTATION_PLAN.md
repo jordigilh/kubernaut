@@ -104,7 +104,7 @@ a password-grant token path and exchange would require console-repo changes; REU
 
 | Cell ID | Tier | What it proves | RED pre-fix failure |
 |---|---|---|---|
-| UT-INFRA-DEMO-OIDC-001 | UT | `localDemoOIDCPatchConfig()` equals the fleet contract (issuer/client-id/claims) | function does not exist (compile RED) |
+| UT-INFRA-DEMO-OIDC-001 | UT | `keycloakK8sAPIOIDCPatchConfig()` (amended in REFACTOR from `localDemoOIDCPatchConfig`, zero-delta dedup with the fleet/FMC literals) equals the fleet contract (issuer/client-id/claims) | function does not exist (compile RED) |
 | UT-INFRA-DEMO-OIDC-002 | UT | realm fixture: `kubernaut-apifrontend.defaultClientScopes` contains `k8s-api-audience`; k8s-api-audience scope mappers unchanged | fixture lacks the scope (assertion RED) |
 | UT-INFRA-DEMO-OIDC-003 | UT | kcadm reconcile is check-then-add: builds GET (missing→POST, present→no-op) commands; rejects empty UUIDs | helper does not exist (compile RED) |
 | UT-INFRA-DEMO-OIDC-004 | UT | kcadm authenticate-then-lookup command shape uses the bootstrap admin env and the `kubernaut-demo` realm (no injected secrets in code beyond the deployment's own values) | helper does not exist (compile RED) |

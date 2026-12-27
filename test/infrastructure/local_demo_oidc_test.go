@@ -89,7 +89,7 @@ func realmClient(realm map[string]any, clientID string) map[string]any {
 
 var _ = Describe("Local demo apiserver OIDC", func() {
 	It("UT-INFRA-DEMO-OIDC-001 [BR-PLATFORM-014]: local patch config equals the fleet OIDC contract", func() {
-		cfg := localDemoOIDCPatchConfig()
+		cfg := keycloakK8sAPIOIDCPatchConfig()
 		Expect(cfg.IssuerURL).To(Equal("https://keycloak:8443/realms/kubernaut-demo"))
 		Expect(cfg.ClientID).To(Equal("k8s-api"))
 		Expect(cfg.UsernameClaim).To(Equal("preferred_username"))

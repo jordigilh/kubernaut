@@ -1528,7 +1528,7 @@ func provisionFleetRemoteCluster(ctx context.Context, opts FleetCoreInfraOptions
 	clusterName := opts.ClusterName
 	kubeconfigPath := opts.KubeconfigPath
 	spokeWorkers := opts.SpokeWorkers
-	oidcCfg := OIDCPatchConfig{IssuerURL: "https://keycloak:8443/realms/kubernaut-demo", ClientID: "k8s-api", UsernameClaim: "preferred_username", UsernamePrefix: "keycloak:"}
+	oidcCfg := keycloakK8sAPIOIDCPatchConfig()
 	var remoteKubeconfigPath string
 	var remoteBridge *RemoteClusterBridgeConfig
 	// ── Remote cluster (DD-TEST-013, Spike S19) ──────────────────────────
