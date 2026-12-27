@@ -340,7 +340,7 @@ func ExchangeKeycloakToken(kubeconfigPath, tokenEndpoint, requesterClientID, req
 // keycloakBootstrapAdminUsername/Password are the single source of the
 // Keycloak pod's KC_BOOTSTRAP_ADMIN_* env values AND the master-realm
 // credentials the persistent-path reconciler authenticates with — one
-// constant pair, so the two can never diverge (OCR #2948 round 1).
+// constant pair, so the two can never diverge.
 const (
 	keycloakBootstrapAdminUsername = "admin"
 	keycloakBootstrapAdminPassword = "admin"
@@ -369,7 +369,7 @@ func DeployKeycloakInfra(ctx context.Context, namespace, kubeconfigPath string, 
 	if err := waitForKeycloakReady(ctx, kubeconfigPath, hostPort, writer); err != nil {
 		return err
 	}
-	// Issue #2948 [BR-PLATFORM-014]: --import-realm runs IGNORE_EXISTING on
+	// [BR-PLATFORM-014]: --import-realm runs IGNORE_EXISTING on
 	// the persistent path, so a retained realm never sees fixture grant
 	// changes; converge the live realm to the fixture after readiness. The
 	// ephemeral lanes (persistent=false) always import fresh and skip this.

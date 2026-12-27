@@ -33,7 +33,7 @@ import (
 	. "github.com/onsi/gomega"    //nolint:revive,staticcheck
 )
 
-// Issue #2948 [BR-PLATFORM-014]: the persistent demo realm survives setup
+// [BR-PLATFORM-014]: the persistent demo realm survives setup
 // reruns (keycloak-data PVC) while --import-realm runs IGNORE_EXISTING, so
 // fixture grant changes never reach a retained realm. These cells pin the
 // reconciliation contract defined in docs/tests/2948/TEST_PLAN.md: for
@@ -52,10 +52,11 @@ func realRealmFixture() realmReconcileFixture {
 	return fixture
 }
 
-// liveStateFromFixture minus offline_access simulates a realm initialized at
-// PR #2945's merge base: no offline_access clientScope entry, no client scope
-// links to it, no user realm roles for it. IDs are synthetic; the plan logic
-// only needs names to compute the diff and ids are resolved at apply time.
+// liveStateFromFixture minus offline_access simulates a realm initialized
+// before the offline_access grant existed: no offline_access clientScope
+// entry, no client scope links to it, no user realm roles for it. IDs are
+// synthetic; the plan logic only needs names to compute the diff and ids
+// are resolved at apply time.
 func liveStateFromFixture(fixture realmReconcileFixture, dropScope string) liveRealmState {
 	live := liveRealmState{
 		ClientScopeIDs: make(map[string]string, len(fixture.ClientScopes)),
@@ -125,13 +126,13 @@ func userRoleNames(plan realmReconcilePlan) []string {
 	return out
 }
 
-// UT-INFRA-2948-001 [BR-PLATFORM-014]: a live realm initialized at the
-// merge base (no offline_access scope entry, no client links, no user roles)
-// must yield a plan that recreates all three — the exact state whose absence
-// kills console login with invalid_scope once the operator's oauth2-proxy
-// requests offline_access (kubernaut-operator#725).
+// UT-INFRA-2948-001 [BR-PLATFORM-014]: a live realm initialized before the
+// offline_access grant existed (no offline_access scope entry, no client
+// links, no user roles) must yield a plan that recreates all three — the
+// exact state whose absence kills console login with invalid_scope once the
+// operator's oauth2-proxy requests offline_access.
 var _ = Describe("Realm reconciliation plan stale-forward (UT-INFRA-2948-001)", func() {
-	It("plans scope creation, client scope links, and user role grants for a pre-#2945 realm", func() {
+	It("plans scope creation, client scope links, and user role grants for a pre-grant realm", func() {
 		fixture := realRealmFixture()
 		live := liveStateFromFixture(fixture, "offline_access")
 
@@ -573,8 +574,8 @@ var _ = Describe("Realm reconciliation executor fail-closed (IT-INFRA-2948-006)"
 	})
 })
 
-// UT-INFRA-2948-008 [BR-PLATFORM-014, OCR #2948 round 1]: clients whose
-// fixture entries DECLARE no scope lists (k8s-api declares neither
+// UT-INFRA-2948-008 [BR-PLATFORM-014]: clients whose fixture entries DECLARE
+// no scope lists (k8s-api declares neither
 // defaultClientScopes nor optionalClientScopes) must not be converged at
 // all — Keycloak's import assigns realm-default scopes to such clients, and
 // exact-set equality would strip those defaults, mutating fresh installs.

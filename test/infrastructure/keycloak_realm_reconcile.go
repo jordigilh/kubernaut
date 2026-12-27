@@ -26,11 +26,11 @@ import (
 	"strings"
 )
 
-// Issue #2948 [BR-PLATFORM-014]: the persistent demo realm survives setup
+// [BR-PLATFORM-014]: the persistent demo realm survives setup
 // reruns on the keycloak-data PVC while --import-realm runs IGNORE_EXISTING,
-// so fixture grant changes never reach a retained realm — a pre-#2945 realm
-// keeps failing console login with invalid_scope once the operator's
-// oauth2-proxy requests offline_access. This reconciler converges the live
+// so fixture grant changes never reach a retained realm — a realm
+// initialized before the offline_access grant existed keeps failing console
+// login with invalid_scope once the operator's oauth2-proxy requests offline_access. This reconciler converges the live
 // realm to the authored fixture over the Keycloak Admin REST API (the same
 // TLS-aware NodePort lane waitForKeycloakReady proves live), preserving all
 // other retained state (signing keys, client secrets, credentials). It is
@@ -40,7 +40,8 @@ import (
 // Convergence scope, precisely: (1) clientScope entries converge by NAME —
 // a fixture scope missing from the live realm is created from its fixture
 // JSON; the BODY of a scope that already exists live is not diffed or
-// updated (tracked in #2956). (2) per-client scope
+// updated (body drift is out of scope for this reconciler; tracked in the
+// follow-up registered on the issue). (2) per-client scope
 // links and (3) per-user realm roles converge to exact set equality for
 // fields the fixture DECLARES; undeclared fields keep Keycloak's
 // import-time defaults.
@@ -200,8 +201,8 @@ func planRealmReconciliation(fixture realmReconcileFixture, live liveRealmState)
 // a nil want (field absent from the fixture client) means Keycloak's
 // import-time default assignment governs, so the live set is left alone —
 // otherwise the reconciler would strip realm-default scopes from clients
-// like k8s-api that declare no scope lists, mutating fresh installs
-// (OCR #2948 round 1). A declared list converges to exact equality.
+// like k8s-api that declare no scope lists, mutating fresh installs.
+// A declared list converges to exact equality.
 func (p *realmReconcilePlan) convergeClientLinks(client realmReconcileClient, liveClient liveRealmClient, resolvable map[string]bool) error {
 	converge := func(want []string, have map[string]struct{}, def bool) error {
 		if want == nil {

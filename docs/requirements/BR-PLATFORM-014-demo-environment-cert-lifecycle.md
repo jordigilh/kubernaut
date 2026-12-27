@@ -99,7 +99,7 @@ services' cached JWKS go stale until they re-fetch (restart them or allow
 their JWKS refresh window), and any external references to the old realm
 state must be re-provisioned.
 
-**Automated in-place reconciliation (implemented, #2948)**: the persistent
+**Automated in-place reconciliation (implemented):** the persistent
 demo path (`DeployKeycloakInfra` with `persistent=true`) now reconciles the
 live realm to the authored fixture on every setup rerun, after Keycloak is
 ready, over the Keycloak Admin REST API (same TLS-aware NodePort lane as the
