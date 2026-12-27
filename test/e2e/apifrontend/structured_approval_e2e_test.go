@@ -71,10 +71,23 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		Expect(k8sClient.Create(context.Background(), rar)).To(Succeed())
 		// Arm status.createdAt the way production does (persistApprovalRequest's
 		// status write after Create) so the approval-round identity (#2953) is
-		// present on the wire for the e2e assertions.
-		armedAt := metav1.NewTime(time.Now().UTC())
-		rar.Status.CreatedAt = &armedAt
-		Expect(k8sClient.Status().Update(context.Background(), rar)).To(Succeed())
+		// present on the wire for the e2e assertions. Retry on conflict: a
+		// reconciling controller may write status between Create and this patch.
+		Eventually(func() error {
+			fresh := &remediationv1alpha1.RemediationApprovalRequest{}
+			if err := k8sClient.Get(context.Background(), client.ObjectKey{
+				Name: rarName, Namespace: rrNamespace,
+			}, fresh); err != nil {
+				return err
+			}
+			if fresh.Status.CreatedAt != nil {
+				return nil
+			}
+			patch := client.MergeFrom(fresh.DeepCopy())
+			armedAt := metav1.NewTime(time.Now().UTC())
+			fresh.Status.CreatedAt = &armedAt
+			return k8sClient.Status().Patch(context.Background(), fresh, patch)
+		}, 10*time.Second, 500*time.Millisecond).Should(Succeed())
 		DeferCleanup(func() {
 			obj := &remediationv1alpha1.RemediationApprovalRequest{
 				ObjectMeta: metav1.ObjectMeta{Name: rarName, Namespace: rrNamespace},
