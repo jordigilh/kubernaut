@@ -25,7 +25,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -611,8 +610,19 @@ var _ = Describe("Persistent realm reconciliation wiring (UT-INFRA-2948-007)", f
 		data, err := os.ReadFile(filepath.Join(getProjectRoot(), "test", "infrastructure", "keycloak_e2e.go")) //nolint:gosec // G304: known project path
 		Expect(err).NotTo(HaveOccurred())
 
-		fnBody := regexp.MustCompile(`(?s)func DeployKeycloakInfra\(.*?\n}`).FindString(string(data))
-		Expect(fnBody).NotTo(BeEmpty(), "DeployKeycloakInfra must exist in keycloak_e2e.go")
+		// Slice from DeployKeycloakInfra's declaration to the next top-level
+		// declaration (or EOF) — formatting-robust, unlike a brace-matching
+		// regex that can stop at an inner closing brace.
+		src := string(data)
+		start := strings.Index(src, "func DeployKeycloakInfra(")
+		Expect(start).To(BeNumerically(">=", 0), "DeployKeycloakInfra must exist in keycloak_e2e.go")
+		end := strings.Index(src[start:], "\nfunc ")
+		if end < 0 {
+			end = len(src)
+		} else {
+			end += start
+		}
+		fnBody := src[start:end]
 
 		readyIdx := strings.Index(fnBody, "waitForKeycloakReady(ctx")
 		Expect(readyIdx).To(BeNumerically(">=", 0))

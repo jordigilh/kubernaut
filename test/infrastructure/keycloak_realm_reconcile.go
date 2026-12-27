@@ -318,7 +318,10 @@ func (cfg realmReconcileConfig) adminAPI(ctx context.Context, method, path, cont
 		_, _ = io.Copy(io.Discard, resp.Body) //nolint:errcheck // drain for keep-alive; body unused
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("decoding %s %s response: %w", method, path, err)
+	}
+	return nil
 }
 
 // fetchLiveRealmState reads the live realm's reconciliation-relevant state
@@ -468,7 +471,10 @@ func (cfg realmReconcileConfig) apply(ctx context.Context, plan realmReconcilePl
 	}
 	for _, link := range plan.ScopeLinks {
 		kind := scopeLinkKind(link.Default)
-		clientUUID := live.Clients[link.ClientID].ID
+		liveClient, ok := live.Clients[link.ClientID]
+		if !ok {
+			return fmt.Errorf("client %q missing from the fetched live state; cannot %s its scope links", link.ClientID, linkKind(link.Link))
+		}
 		scopeID, ok := live.ClientScopeIDs[link.Scope]
 		if !ok {
 			return fmt.Errorf("client scope %q has no live id after creation; cannot %s it on client %q", link.Scope, linkKind(link.Link), link.ClientID)
@@ -477,13 +483,16 @@ func (cfg realmReconcileConfig) apply(ctx context.Context, plan realmReconcilePl
 		if !link.Link {
 			method = http.MethodDelete
 		}
-		if err := cfg.adminAPI(ctx, method, "/clients/"+clientUUID+"/"+kind+"-client-scopes/"+scopeID, "", nil, nil); err != nil {
+		if err := cfg.adminAPI(ctx, method, "/clients/"+liveClient.ID+"/"+kind+"-client-scopes/"+scopeID, "", nil, nil); err != nil {
 			return fmt.Errorf("%s %s client scope %q on client %q: %w", linkKind(link.Link), kind, link.Scope, link.ClientID, err)
 		}
 		cfg.logf("  ✅ %s %s client scope %s %s:%s", linkKind(link.Link), kind, link.Scope, link.ClientID, scopeID)
 	}
 	for _, role := range plan.UserRoles {
-		userID := live.Users[role.Username].ID
+		liveUser, ok := live.Users[role.Username]
+		if !ok {
+			return fmt.Errorf("user %q missing from the fetched live state; cannot %s their realm roles", role.Username, roleKind(role.Add))
+		}
 		roleID, ok := live.RealmRoleIDs[role.Role]
 		if !ok {
 			return fmt.Errorf("realm role %q has no live id; cannot %s it for user %q", role.Role, roleKind(role.Add), role.Username)
@@ -496,7 +505,7 @@ func (cfg realmReconcileConfig) apply(ctx context.Context, plan realmReconcilePl
 		if !role.Add {
 			method = http.MethodDelete
 		}
-		if err := cfg.adminAPI(ctx, method, "/users/"+userID+"/role-mappings/realm", "application/json", strings.NewReader(string(body)), nil); err != nil {
+		if err := cfg.adminAPI(ctx, method, "/users/"+liveUser.ID+"/role-mappings/realm", "application/json", strings.NewReader(string(body)), nil); err != nil {
 			return fmt.Errorf("%s realm role %q for user %q: %w", roleKind(role.Add), role.Role, role.Username, err)
 		}
 		cfg.logf("  ✅ %s realm role %s for user %s", roleKind(role.Add), role.Role, role.Username)
