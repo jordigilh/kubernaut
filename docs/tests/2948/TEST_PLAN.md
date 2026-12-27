@@ -71,7 +71,7 @@ both directions, preserve PVC state) are unchanged from the approved option.
 | Reconciler over-reaches and mutates state BR-PLATFORM-014 protects (secrets, keys, groups) | Plan is computed as an exact diff over three bounded state classes; the executor applies only plan mutations — no PUT of whole client/user representations |
 | Drift the diff cannot express (missing live client/user/role) is skipped | These are hard errors (fail-closed), not silent skips |
 | Executor half-applies (partial failure) | Post-apply re-fetch verifies convergence; any residual drift fails loudly |
-| Live realm slow to reflect admin writes | Re-fetch-verify loop with bounded retries before failing |
+| Live realm slow to reflect admin writes | Post-apply verification is a single re-fetch: the executor re-reads the live realm once and any residual drift fails the run loudly; there is no retry loop, so a transient propagation delay surfaces as a setup error (rerunning setup re-plans from fresh live state) |
 
 ## 4. Scope
 
