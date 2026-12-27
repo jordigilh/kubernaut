@@ -33,7 +33,10 @@ import (
 var held [][]byte
 
 // parseMem parses a Kubernetes-style memory quantity (Mi/Ki/Gi suffix or
-// bare bytes).
+// bare bytes). Negative and overflowing values are rejected with an error:
+// a silently-accepted bad value would no-op the ramp (alloc guards n <= 0),
+// the pod would never OOM-kill, and a downstream test gating on OOMKill
+// would hang until its timeout instead of failing with a clear arg error.
 func parseMem(s string) (int, error) {
 	s = strings.TrimSpace(s)
 	for _, suffix := range []struct {
@@ -49,17 +52,31 @@ func parseMem(s string) (int, error) {
 			if err != nil {
 				return 0, err
 			}
+			if v < 0 || v > (1<<31-1)/suffix.m {
+				return 0, fmt.Errorf("memory value %q out of range", s)
+			}
 			return v * suffix.m, nil
 		}
 	}
-	return strconv.Atoi(s)
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, err
+	}
+	if v < 0 {
+		return 0, fmt.Errorf("memory value %q must not be negative", s)
+	}
+	return v, nil
 }
 
-// parseDur parses a whole number of seconds.
+// parseDur parses a whole number of seconds. Negative values are rejected:
+// they would silently no-op the hold or ramp phases.
 func parseDur(s string) (time.Duration, error) {
 	v, err := strconv.Atoi(strings.TrimSpace(s))
 	if err != nil {
 		return 0, err
+	}
+	if v < 0 {
+		return 0, fmt.Errorf("duration %q must not be negative", s)
 	}
 	return time.Duration(v) * time.Second, nil
 }

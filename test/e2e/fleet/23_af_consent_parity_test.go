@@ -175,7 +175,11 @@ func fleetSendInitialTurnUntilRR(targetNS, idPrefix, text string) (afA2ATaskResu
 }
 
 func fleetDeployConsentTarget(targetNS string) {
-	Expect(infrastructure.DeployMemoryEaterNamed(ctx, "memory-eater", targetNS, remoteKubeconfigPath, "64Mi", "20Mi", GinkgoWriter)).To(Succeed())
+	// 96Mi keeps a healthy-pod margin above the 60Mi target + the fixture
+	// binary's ~4-5Mi runtime overhead (DeployMemoryEaterNamed's boundary
+	// contract); the pre-replica 64Mi sat inside the overhead band and
+	// crash-looped the alert target.
+	Expect(infrastructure.DeployMemoryEaterNamed(ctx, "memory-eater", targetNS, remoteKubeconfigPath, "96Mi", "20Mi", GinkgoWriter)).To(Succeed())
 	DeferCleanup(func() {
 		dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "memory-eater", Namespace: targetNS}}
 		_ = remoteK8sClient.Delete(context.Background(), dep)

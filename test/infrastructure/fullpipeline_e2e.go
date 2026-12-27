@@ -1484,11 +1484,13 @@ spec:
         imagePullPolicy: IfNotPresent
         # Positional args: initial_memory initial_duration target_memory target_duration hold_duration
         # Consumes 40Mi for 1s, then grows to 60Mi over 1s. The OOMKill
-        # boundary is target_memory plus the binary's ~5Mi Go runtime RSS
-        # overhead (probe-verified on Linux): memLimit < ~65Mi (the default
+        # boundary is target_memory plus the binary's Go runtime RSS
+        # overhead (probe-verified ~4-5Mi on linux/amd64; same runtime on
+        # arm64 with comparable overhead): memLimit < ~65Mi (the default
         # 50Mi caller) OOM-kills during the growth phase, before
         # hold_duration is ever reached, so hold_duration has no effect on
-        # triggering the initial OOMKill.
+        # triggering the initial OOMKill. CONTRACT for callers that need
+        # the pod HEALTHY: keep memLimit >= target_memory + 8Mi of margin.
         #
         # Issue #1542 follow-up (E2E-FP-118-001): hold_duration was previously
         # "0", which -- once a real fix (e.g. oomkill-increase-memory-v1) lifts
