@@ -337,6 +337,15 @@ func ExchangeKeycloakToken(kubeconfigPath, tokenEndpoint, requesterClientID, req
 	return tokenResp.AccessToken, nil
 }
 
+// keycloakBootstrapAdminUsername/Password are the single source of the
+// Keycloak pod's KC_BOOTSTRAP_ADMIN_* env values AND the master-realm
+// credentials the persistent-path reconciler authenticates with — one
+// constant pair, so the two can never diverge (OCR #2948 round 1).
+const (
+	keycloakBootstrapAdminUsername = "admin"
+	keycloakBootstrapAdminPassword = "admin"
+)
+
 // DeployKeycloakInfra deploys Keycloak (with the kubernaut-demo realm
 // pre-imported) and waits for it to be ready. This is the exported entry
 // point for the FMC E2E lane, replacing DeployDexInfra so that kube-mcp-server
@@ -468,9 +477,9 @@ metadata:
         args: ["start-dev", "--import-realm"]
         env:
         - name: KC_BOOTSTRAP_ADMIN_USERNAME
-          value: "admin"
+          value: "%[8]s"
         - name: KC_BOOTSTRAP_ADMIN_PASSWORD
-          value: "admin"
+          value: "%[9]s"
         - name: KC_HTTPS_CERTIFICATE_FILE
           value: /etc/keycloak-tls/tls.crt
         - name: KC_HTTPS_CERTIFICATE_KEY_FILE
@@ -534,7 +543,7 @@ spec:
     nodePort: 30557
   selector:
     app: keycloak
-`, pvcBlock, namespace, indentPEM(keycloakRealmDemoJSON), annotationsBlock, keycloakImage, dataVolumeMount, dataVolume)
+`, pvcBlock, namespace, indentPEM(keycloakRealmDemoJSON), annotationsBlock, keycloakImage, dataVolumeMount, dataVolume, keycloakBootstrapAdminUsername, keycloakBootstrapAdminPassword)
 
 	cmd := exec.CommandContext(ctx, "kubectl", "apply", "--kubeconfig", kubeconfigPath, "-f", "-")
 	cmd.Stdin = strings.NewReader(manifest)

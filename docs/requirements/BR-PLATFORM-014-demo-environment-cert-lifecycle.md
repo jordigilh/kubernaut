@@ -103,15 +103,18 @@ state must be re-provisioned.
 demo path (`DeployKeycloakInfra` with `persistent=true`) now reconciles the
 live realm to the authored fixture on every setup rerun, after Keycloak is
 ready, over the Keycloak Admin REST API (same TLS-aware NodePort lane as the
-readiness check). Reconciled state classes: `clientScopes` entries (created
-when missing), per-client `defaultClientScopes`/`optionalClientScopes` links,
-and per-user `realmRoles` — exact set equality in both directions, so both
-stale-forward (pre-#2945 realm missing `offline_access`) and stale-reverse
-(fixture revert) converge. All other retained state (signing keys, client
-secrets, user credentials, groups) is untouched; drift the reconciler cannot
-express (missing live client, user, or realm role) or a rejected mutation
-fails the setup run loudly rather than silently skipping. The ephemeral FMC
-and Ginkgo lanes never reconcile (fresh import every run). Fresh installations
+readiness check). Reconciled state classes: `clientScopes` entries converge
+by NAME (created from the fixture JSON when missing; body drift tracked in
+#2956); per-client `defaultClientScopes`/`optionalClientScopes` links and
+per-user `realmRoles` converge to exact set equality for fields the fixture
+DECLARES — so both stale-forward (pre-#2945 realm missing `offline_access`)
+and stale-reverse (fixture revert) converge, while fixture entries that
+declare no scope lists (e.g. `k8s-api`) keep Keycloak's import-time
+defaults untouched. All other retained state (signing keys, client secrets,
+user credentials, groups) is untouched; drift the reconciler cannot express
+(missing live client, user, or realm role) or a rejected mutation fails the
+setup run loudly rather than silently skipping. The ephemeral FMC and
+Ginkgo lanes never reconcile (fresh import every run). Fresh installations
 are unaffected.
 
 ---

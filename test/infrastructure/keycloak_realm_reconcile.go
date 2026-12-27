@@ -31,12 +31,19 @@ import (
 // so fixture grant changes never reach a retained realm — a pre-#2945 realm
 // keeps failing console login with invalid_scope once the operator's
 // oauth2-proxy requests offline_access. This reconciler converges the live
-// realm's clientScope entries, per-client scope links, and per-user realm
-// roles to the authored fixture over the Keycloak Admin REST API (the same
+// realm to the authored fixture over the Keycloak Admin REST API (the same
 // TLS-aware NodePort lane waitForKeycloakReady proves live), preserving all
 // other retained state (signing keys, client secrets, credentials). It is
 // fail-closed: drift it cannot express (missing live client/user/role) or a
 // rejected mutation is an error, never a silent skip.
+//
+// Convergence scope, precisely: (1) clientScope entries converge by NAME —
+// a fixture scope missing from the live realm is created from its fixture
+// JSON; the BODY of a scope that already exists live is not diffed or
+// updated (tracked in #2956). (2) per-client scope
+// links and (3) per-user realm roles converge to exact set equality for
+// fields the fixture DECLARES; undeclared fields keep Keycloak's
+// import-time defaults.
 
 // realmReconcileScope is one fixture clientScope entry: its name (the diff
 // key) and its full representation (the POST body when the live realm lacks
@@ -189,9 +196,17 @@ func planRealmReconciliation(fixture realmReconcileFixture, live liveRealmState)
 }
 
 // convergeClientLinks adds link/unlink mutations for one client's default
-// and optional scope sets, enforcing exact equality with the fixture.
+// and optional scope sets. Only fields the fixture DECLARES are converged:
+// a nil want (field absent from the fixture client) means Keycloak's
+// import-time default assignment governs, so the live set is left alone —
+// otherwise the reconciler would strip realm-default scopes from clients
+// like k8s-api that declare no scope lists, mutating fresh installs
+// (OCR #2948 round 1). A declared list converges to exact equality.
 func (p *realmReconcilePlan) convergeClientLinks(client realmReconcileClient, liveClient liveRealmClient, resolvable map[string]bool) error {
 	converge := func(want []string, have map[string]struct{}, def bool) error {
+		if want == nil {
+			return nil
+		}
 		wantSet := make(map[string]struct{}, len(want))
 		for _, scope := range want {
 			wantSet[scope] = struct{}{}
@@ -215,10 +230,14 @@ func (p *realmReconcilePlan) convergeClientLinks(client realmReconcileClient, li
 	return converge(client.OptionalClientScopes, liveClient.OptionalScopes, false)
 }
 
-// convergeUserRoles adds add/remove role-mapping mutations for one user,
-// enforcing exact equality with the fixture. The caller has already verified
-// every fixture role exists in the live realm's role list.
+// convergeUserRoles adds add/remove role-mapping mutations for one user.
+// A user whose fixture entry declares no realmRoles is left to Keycloak's
+// defaults (same declared-only rule as client links). The caller has
+// already verified every fixture role exists in the live realm's role list.
 func (p *realmReconcilePlan) convergeUserRoles(user realmReconcileUser, liveUser liveRealmUser) {
+	if user.RealmRoles == nil {
+		return
+	}
 	wantRoles := make(map[string]struct{}, len(user.RealmRoles))
 	for _, role := range user.RealmRoles {
 		wantRoles[role] = struct{}{}
@@ -255,7 +274,6 @@ func describePlan(plan realmReconcilePlan) string {
 // anti-pattern limit. HTTPClient is required (the production wrapper passes
 // the TLS-aware client; cells pass an httptest client).
 type realmReconcileConfig struct {
-	Realm         string
 	TokenEndpoint string
 	AdminAPIBase  string
 	AdminUsername string
@@ -559,14 +577,6 @@ func reconcileLiveKeycloakRealm(ctx context.Context, cfg realmReconcileConfig) e
 	return nil
 }
 
-// keycloakBootstrapAdmin mirrors the KC_BOOTSTRAP_ADMIN_USERNAME/PASSWORD
-// env values deployKeycloakInNamespace sets on the Keycloak pod; the
-// reconciler uses them for the master-realm admin-cli password grant.
-const (
-	keycloakBootstrapAdminUsername = "admin"
-	keycloakBootstrapAdminPassword = "admin"
-)
-
 // reconcilePersistentDemoRealm is the production wiring for the persistent
 // demo path (DeployKeycloakInfra, BR-PLATFORM-014): it reconciles the
 // retained kubernaut-demo realm against keycloakRealmDemoJSON after Keycloak
@@ -582,7 +592,6 @@ func reconcilePersistentDemoRealm(ctx context.Context, hostPort int, kubeconfigP
 		return fmt.Errorf("building TLS-aware client for realm reconciliation: %w", err)
 	}
 	cfg := realmReconcileConfig{
-		Realm:         "kubernaut-demo",
 		TokenEndpoint: fmt.Sprintf("https://localhost:%d/realms/master/protocol/openid-connect/token", hostPort),
 		AdminAPIBase:  fmt.Sprintf("https://localhost:%d/admin/realms/kubernaut-demo", hostPort),
 		AdminUsername: keycloakBootstrapAdminUsername,

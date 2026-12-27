@@ -17,8 +17,11 @@ console login with `invalid_scope` once the operator's oauth2-proxy requests
 1. **Stale-forward converges**: a live realm missing a fixture clientScope
    entry, a client scope link, or a user realm role gains it on rerun — without
    PVC wipe, preserving signing keys and client secrets.
-2. **Stale-reverse converges**: a live realm holding a grant the fixture no
-   longer declares loses it on rerun (exact set equality, both directions).
+2. **Stale-reverse converges**: a live realm holding a grant a DECLARED
+   fixture list no longer contains loses it on rerun (exact set equality for
+   declared fields, both directions). Fields a fixture entry does not declare
+   (e.g. `k8s-api` declares no scope lists) keep Keycloak's import-time
+   defaults and are never mutated — otherwise fresh installs would drift.
 3. **Fail loudly, never silently**: a fixture client or user missing from the
    live realm, or a fixture realm role missing from the live realm's role list,
    is an error — never a silent skip (lane strictness is not weakened).
@@ -72,10 +75,14 @@ both directions, preserve PVC state) are unchanged from the approved option.
 
 ## 4. Scope
 
-**In scope (reconciled, exact set equality with fixture):**
-1. `clientScopes` entries (created from the full fixture JSON when missing)
-2. Per-client `defaultClientScopes` / `optionalClientScopes` links
-3. Per-user `realmRoles` mappings
+**In scope (reconciled):**
+1. `clientScopes` entries — converge by NAME: created from the full fixture
+   JSON when missing from the live realm. Bodies of existing entries are not
+   diffed (tracked in #2956).
+2. Per-client `defaultClientScopes` / `optionalClientScopes` links — exact set
+   equality, but only for fields the fixture entry DECLARES (nil = leave
+   Keycloak's import defaults alone; declared-empty = converge to empty).
+3. Per-user `realmRoles` mappings — exact set equality for declared lists.
 
 **Out of scope (deliberately untouched):** realm signing keys, client secrets,
 user credentials, groups, client attributes/redirect URIs, and everything the
@@ -91,6 +98,7 @@ ephemeral lanes do (`persistent=false` never reconciles).
 | UT-INFRA-2948-002 | Stale-reverse: live realm has a grant the fixture does not declare (`offline_access` linked as a default scope on a fixture client lacking it) → plan unlinks it | Retained realm keeps extra grants after a fixture revert |
 | UT-INFRA-2948-003 | Converged realm → empty plan (idempotent rerun) | Rerun churn: repeated mutations on an already-correct realm |
 | UT-INFRA-2948-004 | Fixture client or user missing from live realm → error naming it | Silent skip hides a broken retained realm |
+| UT-INFRA-2948-008 | Client whose fixture entry declares no scope lists → zero mutations, even when live holds Keycloak-assigned defaults | Exact-set equality strips realm-default scopes from list-less clients (k8s-api), mutating fresh installs |
 
 ### 5.2 Integration (executor against an httptest fake Keycloak Admin API)
 
@@ -107,9 +115,9 @@ ephemeral lanes do (`persistent=false` never reconciles).
 
 ### 5.4 Coverage Assessment
 
-In-scope scenarios: 7 defined, 7 covered by cells below (100%). Critical
-scenarios (001, 004, 006 — the invalid_scope failure mode, fail-closed drift,
-fail-closed apply) are all covered. The live-cluster evidence run (merge-base
+In-scope scenarios: 8 defined, 8 covered by cells below (100%). Critical
+scenarios (001, 004, 006, 008 — the invalid_scope failure mode, fail-closed
+drift, fail-closed apply, fresh-install preservation) are all covered. The live-cluster evidence run (merge-base
 realm re-provisioned, console login surviving past the 60-min token) is the
 issue's acceptance demonstration and runs on the demo lane; it is not
 reproducible in CI, consistent with BR-PLATFORM-014's demo-only scope.

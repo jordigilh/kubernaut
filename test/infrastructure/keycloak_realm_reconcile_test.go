@@ -35,11 +35,13 @@ import (
 // Issue #2948 [BR-PLATFORM-014]: the persistent demo realm survives setup
 // reruns (keycloak-data PVC) while --import-realm runs IGNORE_EXISTING, so
 // fixture grant changes never reach a retained realm. These cells pin the
-// reconciliation contract defined in docs/tests/2948/TEST_PLAN.md: the live
-// realm's clientScope entries, per-client scope links, and per-user realm
-// roles converge to the authored fixture — both directions, fail-closed on
-// drift the plan cannot express, idempotent on a converged realm, and wired
-// into the persistent demo path only.
+// reconciliation contract defined in docs/tests/2948/TEST_PLAN.md: for
+// fields the fixture DECLARES, the live realm's per-client scope links and
+// per-user realm roles converge to exact set equality (both directions);
+// clientScope entries converge by name (created when missing); undeclared
+// fields keep Keycloak's import-time defaults. Fail-closed on drift the
+// plan cannot express, idempotent on a converged realm, wired into the
+// persistent demo path only.
 
 // realRealmFixture returns the parsed authored realm fixture, the same
 // document deployKeycloakInNamespace imports.
@@ -152,16 +154,19 @@ var _ = Describe("Realm reconciliation plan stale-forward (UT-INFRA-2948-001)", 
 	})
 })
 
-// UT-INFRA-2948-002 [BR-PLATFORM-014]: reconciliation is exact set equality,
-// not add-only — a live realm holding a grant the fixture does not declare
-// must lose it, or a fixture revert never reaches a retained realm.
+// UT-INFRA-2948-002 [BR-PLATFORM-014]: reconciliation of a DECLARED list is
+// exact set equality, not add-only — a live realm holding a grant the
+// fixture's declared list no longer contains must lose it, or a fixture
+// revert never reaches a retained realm.
 var _ = Describe("Realm reconciliation plan stale-reverse (UT-INFRA-2948-002)", func() {
 	It("plans unlinks and role removals for grants the fixture no longer declares", func() {
 		fixture := realmReconcileFixture{
 			ClientScopes: []realmReconcileScope{{Name: "s1"}},
 			Clients: []realmReconcileClient{{
-				ClientID:            "c1",
+				ClientID:             "c1",
 				DefaultClientScopes: []string{"s1"},
+				// Declared EMPTY: live's optional s1 link must be removed.
+				OptionalClientScopes: []string{},
 			}},
 			Users: []realmReconcileUser{{Username: "u1", RealmRoles: []string{"r1"}}},
 		}
@@ -455,7 +460,6 @@ func executorTestFixture() realmReconcileFixture {
 
 func executorConfig(serverURL string, fixture realmReconcileFixture) realmReconcileConfig {
 	return realmReconcileConfig{
-		Realm:         "kubernaut-demo",
 		TokenEndpoint: serverURL + "/realms/master/protocol/openid-connect/token",
 		AdminAPIBase:  serverURL + "/admin/realms/kubernaut-demo",
 		AdminUsername: "admin",
@@ -563,6 +567,34 @@ var _ = Describe("Realm reconciliation executor fail-closed (IT-INFRA-2948-006)"
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("unlink"),
 			"the error must name the drift that could not be applied")
+	})
+})
+
+// UT-INFRA-2948-008 [BR-PLATFORM-014, OCR #2948 round 1]: clients whose
+// fixture entries DECLARE no scope lists (k8s-api declares neither
+// defaultClientScopes nor optionalClientScopes) must not be converged at
+// all — Keycloak's import assigns realm-default scopes to such clients, and
+// exact-set equality would strip those defaults, mutating fresh installs.
+var _ = Describe("Realm reconciliation plan declared-only convergence (UT-INFRA-2948-008)", func() {
+	It("plans no mutations for a client whose scope lists the fixture does not declare", func() {
+		fixture := realRealmFixture()
+		live := liveStateFromFixture(fixture, "")
+
+		// Simulate Keycloak's import-time default assignment on the
+		// list-less fixture client (k8s-api): optional offline_access and
+		// a realm-default default scope the fixture never declares.
+		k8sAPI := live.Clients["k8s-api"]
+		k8sAPI.OptionalScopes["offline_access"] = struct{}{}
+		k8sAPI.DefaultScopes["profile"] = struct{}{}
+		live.Clients["k8s-api"] = k8sAPI
+
+		plan, err := planRealmReconciliation(fixture, live)
+		Expect(err).NotTo(HaveOccurred())
+
+		for _, link := range plan.ScopeLinks {
+			Expect(link.ClientID).NotTo(Equal("k8s-api"),
+				"undeclared scope lists must keep Keycloak's import-time defaults; got mutation %v", link)
+		}
 	})
 })
 
