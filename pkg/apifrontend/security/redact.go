@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -173,38 +174,89 @@ func RedactJSONPayload(text string) string {
 		return redactValue(text)
 	}
 	if s, ok := doc.(string); ok {
-		doc = redactValue(s)
-	} else {
-		redactJSONValue(doc)
+		if redacted := redactValue(s); redacted != s {
+			return marshalJSON(redacted)
+		}
+		return text
 	}
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return redactValue(text)
+	redacted := redactJSONValue(doc)
+	if !redacted {
+		return text
 	}
-	return string(out)
+	return marshalJSON(doc)
+}
+
+// marshalJSON encodes a redacted document compactly without HTML escaping.
+func marshalJSON(v any) string {
+	var sb strings.Builder
+	enc := json.NewEncoder(&sb)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return redactValue(fmt.Sprint(v))
+	}
+	return strings.TrimRight(sb.String(), "\n")
 }
 
 // redactJSONValue walks a decoded JSON document in place, redacting every
-// string leaf through the raw value-level pass.
-func redactJSONValue(v any) {
+// string leaf and every map key through the raw value-level pass. It reports
+// whether any redaction occurred; secret-free documents are returned to the
+// caller byte-identical. Residual: a redacted document re-marshals with Go's
+// sorted map-key order, and duplicate keys collapse to the last occurrence.
+func redactJSONValue(v any) bool {
 	switch t := v.(type) {
 	case map[string]any:
-		for k, val := range t {
-			if s, ok := val.(string); ok {
-				t[k] = redactValue(s)
-			} else {
-				redactJSONValue(val)
-			}
-		}
+		return redactJSONObject(t)
 	case []any:
-		for i, val := range t {
-			if s, ok := val.(string); ok {
-				t[i] = redactValue(s)
-			} else {
-				redactJSONValue(val)
+		return redactJSONArray(t)
+	}
+	return false
+}
+
+func redactJSONObject(obj map[string]any) bool {
+	redacted := false
+	for k, val := range obj {
+		if redactValue(k) != k {
+			redacted = true
+		}
+		if redactJSONLeaf(obj, k, val) {
+			redacted = true
+		}
+	}
+	if redacted {
+		for k, val := range obj {
+			if rk := redactValue(k); rk != k {
+				delete(obj, k)
+				obj[rk] = val
 			}
 		}
 	}
+	return redacted
+}
+
+func redactJSONArray(arr []any) bool {
+	redacted := false
+	for i, val := range arr {
+		if s, ok := val.(string); ok {
+			if rv := redactValue(s); rv != s {
+				arr[i] = rv
+				redacted = true
+			}
+		} else if redactJSONValue(val) {
+			redacted = true
+		}
+	}
+	return redacted
+}
+
+func redactJSONLeaf(obj map[string]any, k string, val any) bool {
+	if s, ok := val.(string); ok {
+		if rv := redactValue(s); rv != s {
+			obj[k] = rv
+			return true
+		}
+		return false
+	}
+	return redactJSONValue(val)
 }
 
 // redactValue applies value-level pattern matching to detect and redact

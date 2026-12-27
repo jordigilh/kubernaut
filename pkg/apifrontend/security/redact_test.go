@@ -425,6 +425,22 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(out).NotTo(ContainSubstring("hunter2"))
 		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
 	})
+
+	// Secret-free documents return byte-identical: no reorder, no reformat.
+	It("UT-AF-2953-014: a clean payload is returned byte-identical", func() {
+		payload := `{"z":"last","a":"first",  "n": 1,"s":"a <tag> & text"}`
+		Expect(security.RedactJSONPayload(payload)).To(Equal(payload),
+			"secret-free JSON must not be reformatted")
+		Expect(security.RedactJSONPayload(`"hello"`)).To(Equal(`"hello"`),
+			"a clean top-level string stays unquoted-verbatim")
+	})
+
+	// Credential shapes embedded in map keys redact too.
+	It("UT-AF-2953-015: a credential-shaped JSON key redacts", func() {
+		out := security.RedactJSONPayload(`{"user:hunter2@db.example.com":"x"}`)
+		Expect(out).NotTo(ContainSubstring("hunter2"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
 })
 
 var _ = Describe("RedactError", func() {
