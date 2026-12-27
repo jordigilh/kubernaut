@@ -400,10 +400,10 @@ var _ = Describe("Structured Approval Events in HandleWatch — TP-1398 (#1398)"
 			Spec: remediationv1.RemediationApprovalRequestSpec{
 				RemediationRequestRef: corev1.ObjectReference{Name: "rr-1"},
 				Confidence:            0.95,
-				ConfidenceLevel:        "high",
-				Reason:                 "Auto-approved",
-				WhyApprovalRequired:    "Audit trail",
-				InvestigationSummary:   "Quick fix",
+				ConfidenceLevel:       "high",
+				Reason:                "Auto-approved",
+				WhyApprovalRequired:   "Audit trail",
+				InvestigationSummary:  "Quick fix",
 				RecommendedWorkflow: remediationv1.RecommendedWorkflowSummary{
 					WorkflowID: "auto-v1",
 					Version:    "1.0.0",
