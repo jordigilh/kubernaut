@@ -19,6 +19,7 @@ package infrastructure
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -51,7 +52,9 @@ func (f *fakeKeycloakExec) exec(ctx context.Context, kubeconfigPath, script stri
 			return r.stdout, nil
 		}
 	}
-	return "", nil
+	// Unmatched scripts must fail loudly: a silent empty-string answer hides
+	// wrong or misnamed kcadm invocations from every assertion (review #2951 F3).
+	return "", fmt.Errorf("unexpected script: %s", script)
 }
 
 // asExecFunc adapts the fake to the keycloakExecFunc signature.
@@ -108,11 +111,13 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 	})
 
 	It("UT-INFRA-DEMO-OIDC-003 [BR-PLATFORM-014]: audience reconcile is check-then-add and no-ops when present", func() {
-		// Link already present: only auth + client lookup + scope-list GET run; no POST.
+		// kcadm CSV fixtures carry a header row (Keycloak 26.6.4 ground truth,
+		// review #2951 F1) — every lookup answer must be header + data.
+		// Link already present: auth + client lookup + scope-list GET; no POST.
 		present := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
-			{match: "default-client-scopes", stdout: `["profile","k8s-api-audience"]`},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nabc-client-uuid"},
+			{match: "default-client-scopes", stdout: `{"name":"profile"}{"name":"k8s-api-audience"}`},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", present.asExecFunc())).To(Succeed())
 		Expect(present.calls).To(HaveLen(3))
@@ -120,24 +125,80 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			Expect(call).NotTo(ContainSubstring("update clients"), "existing link must not be re-POSTed")
 		}
 
-		// Link missing: the scope is attached via update only after the list GET proves absence.
+		// Link missing: scope lookup returns the id,name CSV of ALL realm
+		// scopes (the client-scopes endpoint has no name filter — review
+		// #2951 F2); the k8s-api-audience row must be selected by name.
 		missing := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
-			{match: "-q name=k8s-api-audience", stdout: "scope-uuid"},
-			{match: "default-client-scopes", stdout: `["profile"]`},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nabc-client-uuid"},
+			{match: "default-client-scopes", stdout: `{"name":"profile"}`},
+			{match: "client-scopes", stdout: "id,name\nscope-other,other-scope\nscope-uuid,k8s-api-audience"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", missing.asExecFunc())).To(Succeed())
 		Expect(strings.Join(missing.calls, "\n")).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"))
 
-		// Empty UUID answers must fail the setup, not silently skip.
+		// Empty client lookup (header only) must fail the setup, not skip.
 		badUUID := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "  "},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "id"},
 		}}
 		err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", badUUID.asExecFunc())
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("kubernaut-apifrontend"))
+
+		// Ambiguous client lookup (2 rows) must fail, never pick silently.
+		ambiguous := &fakeKeycloakExec{responses: []fakeExecResponse{
+			{match: "config credentials", stdout: "Logging in..."},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nuuid-one\nuuid-two"},
+		}}
+		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", ambiguous.asExecFunc())
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("expected exactly one"))
+
+		// Scope absent from the realm must fail the setup.
+		noScope := &fakeKeycloakExec{responses: []fakeExecResponse{
+			{match: "config credentials", stdout: "Logging in..."},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nabc-client-uuid"},
+			{match: "default-client-scopes", stdout: `{"name":"profile"}`},
+			{match: "client-scopes", stdout: "id,name\nscope-other,other-scope"},
+		}}
+		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", noScope.asExecFunc())
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("k8s-api-audience"))
+
+		// Exec failures at the auth, list, and link steps must abort with
+		// wrapped errors (fail-closed observability).
+		for _, tc := range []struct {
+			name     string
+			responses []fakeExecResponse
+		}{
+			{"auth", []fakeExecResponse{{match: "config credentials", execErr: true}}},
+			{"list", []fakeExecResponse{
+				{match: "config credentials", stdout: "Logging in..."},
+				{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nabc-client-uuid"},
+				{match: "default-client-scopes", execErr: true},
+			}},
+			{"link", []fakeExecResponse{
+				{match: "config credentials", stdout: "Logging in..."},
+				{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nabc-client-uuid"},
+				// update must be matched before the list: the update script
+				// also contains "default-client-scopes".
+				{match: "update clients", execErr: true},
+				{match: "default-client-scopes", stdout: `{"name":"profile"}`},
+				{match: "client-scopes", stdout: "id,name\nscope-uuid,k8s-api-audience"},
+			}},
+		} {
+			fake := &fakeKeycloakExec{responses: tc.responses}
+			err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", fake.asExecFunc())
+			ExpectWithOffset(1, err).To(HaveOccurred(), tc.name+" step failure must abort the reconcile")
+		}
+
+		// A wrong or misnamed script must be caught by the fake (review
+		// #2951 F3): an unexpected invocation is an error, not empty output.
+		unexpected := &fakeKeycloakExec{responses: []fakeExecResponse{}}
+		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", unexpected.asExecFunc())
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("unexpected script"))
 	})
 
 	It("UT-INFRA-DEMO-OIDC-004 [BR-PLATFORM-014]: kcadm scripts authenticate via bootstrap admin env and the demo realm", func() {

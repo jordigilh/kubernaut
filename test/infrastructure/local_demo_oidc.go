@@ -78,9 +78,27 @@ func kcadmLookupClientScript(clientID string) string {
 	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients -r %s -q clientId=%s --fields id --format csv --noquotes`, demoRealmName, clientID)
 }
 
-// kcadmLookupScopeScript resolves a client-scope's UUID by name.
-func kcadmLookupScopeScript(scopeName string) string {
-	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get client-scopes -r %s -q name=%s --fields id --format csv --noquotes`, demoRealmName, scopeName)
+// kcadmLookupScopeScript fetches id,name for ALL realm client scopes as CSV
+// (header + rows): the client-scopes endpoint has no name filter, so the
+// wanted scope is selected from the rows in Go (review #2951 F2).
+func kcadmLookupScopeScript() string {
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get client-scopes -r %s --fields id,name --format csv --noquotes`, demoRealmName)
+}
+
+// parseKcadmCSVRows returns the data rows of kcadm's CSV output with the
+// header row stripped (review #2951 F1: kcadm always prints the header).
+func parseKcadmCSVRows(output string) [][]string {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	rows := make([][]string, 0, len(lines))
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line != "" {
+			rows = append(rows, strings.Split(line, ","))
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return rows[1:]
 }
 
 // kcadmListClientScopesScript lists a client's default client scopes.
@@ -121,10 +139,14 @@ func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath str
 	if err != nil {
 		return fmt.Errorf("lookup of client %s failed: %w", apifrontendDemoClientID, err)
 	}
-	clientUUID := strings.TrimSpace(clientOut)
-	if clientUUID == "" {
+	clientRows := parseKcadmCSVRows(clientOut)
+	switch {
+	case len(clientRows) == 0:
 		return fmt.Errorf("keycloak realm has no %s client; the realm fixture is stale", apifrontendDemoClientID)
+	case len(clientRows) > 1 || len(clientRows[0]) == 0 || clientRows[0][0] == "":
+		return fmt.Errorf("lookup of client %s returned %d rows; expected exactly one", apifrontendDemoClientID, len(clientRows))
 	}
+	clientUUID := clientRows[0][0]
 	scopesOut, err := execFn(ctx, kubeconfigPath, kcadmListClientScopesScript(clientUUID), io.Discard)
 	if err != nil {
 		return fmt.Errorf("listing default client scopes of %s failed: %w", apifrontendDemoClientID, err)
@@ -132,11 +154,16 @@ func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath str
 	if strings.Contains(scopesOut, k8sAPIAudienceScope) {
 		return nil
 	}
-	scopeOut, err := execFn(ctx, kubeconfigPath, kcadmLookupScopeScript(k8sAPIAudienceScope), io.Discard)
+	scopeOut, err := execFn(ctx, kubeconfigPath, kcadmLookupScopeScript(), io.Discard)
 	if err != nil {
 		return fmt.Errorf("lookup of client scope %s failed: %w", k8sAPIAudienceScope, err)
 	}
-	scopeUUID := strings.TrimSpace(scopeOut)
+	scopeUUID := ""
+	for _, row := range parseKcadmCSVRows(scopeOut) {
+		if len(row) >= 2 && row[1] == k8sAPIAudienceScope {
+			scopeUUID = row[0]
+		}
+	}
 	if scopeUUID == "" {
 		return fmt.Errorf("keycloak realm has no %s client scope; the realm fixture is stale", k8sAPIAudienceScope)
 	}
