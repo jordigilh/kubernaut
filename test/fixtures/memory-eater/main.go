@@ -12,6 +12,10 @@
 // with a limit above target the pod stays Running through the hold window
 // (the fixed-pod contract the oomkill-increase-memory remediation relies
 // on, per DeployMemoryEaterNamed's args comment).
+//
+// The image is built on busybox (see Dockerfile): the fullpipeline
+// history-2496 journey execs a shell readiness probe inside this
+// container, so the image MUST carry a POSIX shell, cat, and test.
 package main
 
 import (

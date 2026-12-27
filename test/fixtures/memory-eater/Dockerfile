@@ -7,14 +7,19 @@
 # target is the repo-owned CI/test registry (quay.io/kubernaut-cicd, the
 # same namespace as the test-workflows and tekton-bundles fixtures).
 #
+# The busybox base is a CONTRACT, not convenience: the fullpipeline
+# history-2496 journey execs a readiness probe
+# (`sh -c 'cat /sys/fs/cgroup/memory.max ...'`) inside the memory-eater
+# container, so the image must carry a POSIX shell, cat, and test.
+#
 # Build and push (multi-arch, matching test/fixtures/job/build-and-push.sh):
 #   podman build --platform linux/amd64,linux/arm64 -t quay.io/kubernaut-cicd/memory-eater:1.0 .
 #   podman push quay.io/kubernaut-cicd/memory-eater:1.0
 
 FROM golang:1.26-alpine AS build
 COPY main.go /src/main.go
-RUN CGO_ENABLED=0 go build -trimpath -o /out/memory-eater /src/main.go
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/memory-eater /src/main.go
 
-FROM scratch
+FROM busybox:1.36
 COPY --from=build /out/memory-eater /memory-eater
 ENTRYPOINT ["/memory-eater"]
