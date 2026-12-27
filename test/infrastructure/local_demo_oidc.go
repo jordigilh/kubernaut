@@ -68,10 +68,15 @@ func keycloakPodScriptOutput(ctx context.Context, kubeconfigPath, script string,
 	return stdout.String(), nil
 }
 
-// kcadmAuthScript authenticates kcadm against the local Keycloak using the
-// deployment's bootstrap admin env — credentials never appear as literals.
+// kcadmAuthScript builds a Java truststore from the pod's mounted TLS cert
+// (SAN includes "keycloak") and authenticates kcadm with certificate
+// verification — no --insecure: an in-cluster interceptor must not be able
+// to capture the bootstrap credentials 
+// The truststore is rebuilt from the current cert on every setup run, so
+// cert-manager renewal self-heals.
 func kcadmAuthScript() string {
-	return `/opt/keycloak/bin/kcadm.sh config credentials --server https://keycloak:8443 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" --insecure`
+	return `keytool -importcert -alias kcadm-keycloak -file /etc/keycloak-tls/tls.crt -keystore /tmp/kcadm-trust.p12 -storetype PKCS12 -storepass changeit -noprompt 2>/dev/null && ` +
+		`/opt/keycloak/bin/kcadm.sh config credentials --server https://keycloak:8443 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" --truststore /tmp/kcadm-trust.p12 --truststorepassword changeit`
 }
 
 // kcadmLookupClientScript resolves a client's UUID by clientId.
@@ -81,25 +86,26 @@ func kcadmLookupClientScript(clientID string) string {
 
 // kcadmLookupScopeScript fetches id,name for ALL realm client scopes as CSV
 // (header + rows): the client-scopes endpoint has no name filter, so the
-// wanted scope is selected from the rows in Go (review #2951 F2).
+// wanted scope is selected from the rows in Go .
 func kcadmLookupScopeScript() string {
 	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get client-scopes -r %s --fields id,name --format csv --noquotes`, demoRealmName)
 }
 
-// scopeListContainsScope answers whether kcadm's NDJSON list of a client's
-// default scopes contains the exact scope name — kcadm prints one JSON
-// object per line with all fields, so a substring check would false-positive
-// on a decoy name or a description mention (review R2 #3).
+// scopeListContainsScope answers whether kcadm's JSON list of a client's
+// default scopes contains the exact scope name. The whole output is decoded
+// as one JSON array — kcadm may pretty-print it, so line-by-line decoding is
+// wrong: an already-linked scope would be missed and the
+// link re-attempted. Unparseable output returns false; the follow-up PUT on
+// an existing mapping is an idempotent success.
 func scopeListContainsScope(output, scopeName string) bool {
-	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		var scope struct {
-			Name string `json:"name"`
-		}
-		if json.Unmarshal([]byte(line), &scope) == nil && scope.Name == scopeName {
+	var scopes []struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &scopes); err != nil {
+		return false
+	}
+	for _, scope := range scopes {
+		if scope.Name == scopeName {
 			return true
 		}
 	}
@@ -116,7 +122,7 @@ func truncateForError(s string) string {
 }
 
 // parseKcadmCSVRows returns the data rows of kcadm's CSV output with the
-// header row stripped (review #2951 F1: kcadm always prints the header).
+// header row stripped kcadm always prints the header.
 func parseKcadmCSVRows(output string) [][]string {
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	rows := make([][]string, 0, len(lines))
@@ -131,16 +137,19 @@ func parseKcadmCSVRows(output string) [][]string {
 	return rows[1:]
 }
 
-// kcadmListClientScopesScript lists a client's default client scopes as
-// newline-delimited JSON (one object per line) — the format
-// scopeListContainsScope parses; declared explicitly, never kcadm's default.
+// kcadmListClientScopesScript lists a client's default client scopes as a
+// JSON document (compact or pretty) — the format scopeListContainsScope
+// decodes as one array.
 func kcadmListClientScopesScript(clientUUID string) string {
-	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients/%s/default-client-scopes -r %s --format json --noquotes`, clientUUID, demoRealmName)
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients/%s/default-client-scopes -r %s --format json`, clientUUID, demoRealmName)
 }
 
-// kcadmLinkScopeScript attaches a client scope to a client's default scopes.
+// kcadmLinkScopeScript attaches a client scope to a client's default scopes
+// with a bodyless no-merge PUT: kcadm update defaults to GET+merge, but the
+// single-scope endpoint exposes only PUT/DELETE, so the merge form fails and
+// -s '{}' is not valid NAME=VALUE syntax .
 func kcadmLinkScopeScript(clientUUID, scopeUUID string) string {
-	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh update clients/%s/default-client-scopes/%s -r %s -s '{}'`, clientUUID, scopeUUID, demoRealmName)
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh update clients/%s/default-client-scopes/%s -r %s -n`, clientUUID, scopeUUID, demoRealmName)
 }
 
 // k8sAPIAudienceScope is the realm client scope whose mapper adds the k8s-api
@@ -164,7 +173,7 @@ func ensureApifrontendK8sAPIAudience(ctx context.Context, kubeconfigPath string,
 // ensureApifrontendK8sAPIAudience: check the client's existing default
 // scopes, add the link only when missing, and fail closed on empty lookups.
 // kcadm stderr flows to writer so failed lookups are diagnosable in setup
-// output (OCR R2 finding, review #2951 R2 #5 completed).
+// output.
 func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath string, writer io.Writer, execFn keycloakExecFunc) error {
 	if _, err := execFn(ctx, kubeconfigPath, kcadmAuthScript(), writer); err != nil {
 		return fmt.Errorf("keycloak admin authentication failed: %w", err)

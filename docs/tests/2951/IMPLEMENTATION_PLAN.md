@@ -80,10 +80,12 @@ a password-grant token path and exchange would require console-repo changes; REU
    `ensureApifrontendK8sAPIAudience(ctx, kubeconfigPath, writer)` called from
    `SetupOIDCInfrastructure` right after `deployOIDCKeycloak`. It execs `kcadm.sh` in the
    Keycloak pod authenticating with the deployment's `KC_BOOTSTRAP_ADMIN_USERNAME`/
-   `KC_BOOTSTRAP_ADMIN_PASSWORD` (`keycloak_e2e.go:456-460`) and: looks up the `k8s-api-audience` client-scope UUID, looks up the
-   `kubernaut-apifrontend` client UUID, and issues
-   `POST /admin/realms/kubernaut-demo/clients/{uuid}/default-client-scopes/{scopeId}`
-   only when the link is missing (GET first). No-op when present; touches no realm keys,
+   `KC_BOOTSTRAP_ADMIN_PASSWORD` (`keycloak_e2e.go:456-460`) — with certificate
+   verification via a truststore built from the pod's mounted TLS cert (amended
+   per CodeRabbit #2954; no `--insecure`) — and: looks up the `k8s-api-audience` client-scope UUID, looks up the
+   `kubernaut-apifrontend` client UUID, and issues a bodyless no-merge PUT
+   (`kcadm update .../default-client-scopes/{scopeId} -n`, the only verb the
+   single-scope endpoint exposes; amended per CodeRabbit #2954) No-op when present; touches no realm keys,
    no clients, no secrets — BR-PLATFORM-014 discipline preserved.
    - Fallback behavior: if the pod lookup fails because the scope is already present per
      the GET, succeed; only a failed reconcile with a missing scope errors the setup
