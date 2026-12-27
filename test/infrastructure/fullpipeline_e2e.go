@@ -1517,8 +1517,12 @@ spec:
 // usage (>=90% of limit) WITHOUT triggering OOMKill. This is used by the AlertManager
 // E2E test where the signal source is a Prometheus MemoryExceedsLimit alert, not a K8s event.
 //
-// The pod consumes 92Mi with a 100Mi limit (92% usage), staying above the 90% threshold
-// in the Prometheus alert rule while remaining within the OOMKill boundary.
+// The pod consumes 88Mi of data with a 100Mi limit. The fixture binary is a Go
+// program with ~5Mi runtime RSS overhead (probe-verified on Linux: 88Mi target ->
+// ~93Mi working set), so 88Mi of data lands at ~93% working-set usage — above the
+// 90% threshold in the Prometheus alert rule while keeping a real OOMKill margin.
+// (The original C-era image assumed near-zero overhead at 92Mi; the Go replica
+// recalibrates the target so the safety margin is preserved.)
 // Hold duration is 300s, giving Prometheus ample time to scrape and alert to fire.
 func DeployMemoryEaterHighUsage(ctx context.Context, targetNamespace, kubeconfigPath string, writer io.Writer) error {
 	_, _ = fmt.Fprintf(writer, "  🐛 Deploying memory-eater (high usage, no OOMKill) in namespace %s...\n", targetNamespace)
@@ -1548,10 +1552,11 @@ spec:
         image: quay.io/kubernaut-cicd/memory-eater:1.0
         imagePullPolicy: IfNotPresent
         # Positional args: initial_memory initial_duration target_memory target_duration hold_duration
-        # Consumes 50Mi initially for 2s, then grows to 92Mi over 5s, then holds for 300s.
-        # With 100Mi limit, 92Mi = 92%% usage — above the 90%% Prometheus alert threshold
-        # but safely below OOMKill. This gives Prometheus time to scrape and fire the alert.
-        args: ["50Mi", "2", "92Mi", "5", "300"]
+        # Consumes 50Mi initially for 2s, then grows to 88Mi over 5s, then holds for 300s.
+        # With 100Mi limit and the binary's ~5Mi Go runtime overhead, 88Mi of data is
+        # ~93%% working-set usage — above the 90%% Prometheus alert threshold with a
+        # real OOMKill margin. This gives Prometheus time to scrape and fire the alert.
+        args: ["50Mi", "2", "88Mi", "5", "300"]
         resources:
           limits:
             memory: "100Mi"

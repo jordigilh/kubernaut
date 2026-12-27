@@ -17,6 +17,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -60,8 +61,13 @@ func parseDur(s string) (time.Duration, error) {
 }
 
 // alloc touches n bytes one page at a time so the pages become resident
-// (RSS), not just virtually mapped.
+// (RSS), not just virtually mapped. A non-positive n is a no-op: ramp
+// callers may compute a negative delta when the target is below the
+// initial allocation (make with a negative size would panic).
 func alloc(n int) {
+	if n <= 0 {
+		return
+	}
 	const pageSize = 4096
 	buf := make([]byte, n)
 	for i := 0; i < n; i += pageSize {
@@ -72,10 +78,12 @@ func alloc(n int) {
 
 // ramp allocates `to - from` bytes spread evenly over d, so memory growth
 // is observable as a ramp (matching the original image's growth-phase
-// behavior the OOMKill timing depends on).
+// behavior the OOMKill timing depends on). A non-positive duration
+// allocates the whole delta immediately.
 func ramp(from, to int, d time.Duration) {
-	if to <= from || d <= 0 {
-		alloc(to - from)
+	delta := to - from
+	if delta <= 0 || d <= 0 {
+		alloc(delta)
 		return
 	}
 	steps := int(d / (10 * time.Millisecond))
@@ -123,6 +131,13 @@ func main() {
 		fmt.Fprintf(os.Stderr, "hold_duration: %v\n", err)
 		os.Exit(1)
 	}
+
+	// Deterministic RSS: the allocation is a few long-lived slices, so GC
+	// can never reclaim anything; disabling it keeps the working set free
+	// of collector-induced variance across the hold window (the high-usage
+	// fixture's 100Mi budget depends on stable usage, probe-verified at
+	// ~5Mi total runtime overhead on Linux).
+	debug.SetGCPercent(-1)
 
 	ramp(0, initial, initialDur)
 	ramp(initial, target, targetDur)
