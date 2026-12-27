@@ -1196,14 +1196,24 @@ filter = '''
 // "admin" addition: the demo lane's Keycloak bootstrap admin credential, single-sourced in
 // keycloakBootstrapAdminUsername/Password (BR-PLATFORM-014); Kind-cluster demo/E2E Keycloak
 // only, no production consumer; scoped rule+path+value, any other value still caught.
-// Path list extended to the credential's two historical homes (keycloak_realm_reconcile.go
-// and its test): the repo-history scan sees the literals in commits before they were
-// consolidated into the keycloak_e2e.go constants, so the same value-scoped allowance must
-// cover those paths' historical findings too.
 (
   matchesAny(finding["rule_id"], ["generic-password"]) &&
-  matchesAny(attributes["path"], [`^test/infrastructure/keycloak_e2e\.go$`, `^test/infrastructure/keycloak_realm_reconcile\.go$`, `^test/infrastructure/keycloak_realm_reconcile_test\.go$`]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/keycloak_e2e\.go$`]) &&
   matchesAny(finding["secret"], [`^password$`, `^admin$`])
+)
+ ||
+// Keycloak bootstrap credential, historical homes: the same "admin" literal
+// lived in keycloak_realm_reconcile.go (the constants' pre-refactor location)
+// and keycloak_realm_reconcile_test.go (executorConfig literals, since
+// consolidated into the keycloak_e2e.go constants). The repo-history scan
+// sees those commits, so this value-scoped allowance covers exactly those
+// two paths for exactly that value — ^password$ deliberately NOT included:
+// these files never carried a "password" credential, and the value list
+// stays minimal so any other value or rule in them is still caught.
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/keycloak_realm_reconcile\.go$`, `^test/infrastructure/keycloak_realm_reconcile_test\.go$`]) &&
+  matchesAny(finding["secret"], [`^admin$`])
 )
  ||
 // Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/migrations.go
