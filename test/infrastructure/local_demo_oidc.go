@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"strings"
 )
 
@@ -132,6 +133,16 @@ func truncateForError(s string) string {
 	return s
 }
 
+// keycloakUUIDPattern matches the 8-4-4-4-12 hex form Keycloak issues for
+// client and client-scope ids.
+var keycloakUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// isKeycloakUUID rejects kcadm warning text (e.g. "no result") that would
+// otherwise flow through the exactly-one-row check as an id.
+func isKeycloakUUID(s string) bool {
+	return keycloakUUIDPattern.MatchString(s)
+}
+
 // parseKcadmCSVRows returns the data rows of kcadm's CSV output. Keycloak
 // 26.6.4 prints no header row (verified live in the pinned image), so every
 // line is a data row; the first row must never be dropped.
@@ -183,6 +194,24 @@ func ensureApifrontendK8sAPIAudience(ctx context.Context, kubeconfigPath string,
 	return ensureApifrontendK8sAPIAudienceWith(ctx, kubeconfigPath, writer, keycloakPodScriptOutput)
 }
 
+// clientUUIDFromKcadm validates the exactly-one-row client lookup and
+// returns the client UUID, failing closed on empty, ambiguous, blank, and
+// non-UUID answers (kcadm warning text must never flow through as an id).
+func clientUUIDFromKcadm(clientID, output string) (string, error) {
+	rows := parseKcadmCSVRows(output)
+	switch {
+	case len(rows) == 0:
+		return "", fmt.Errorf("keycloak realm has no %s client; raw kcadm output: %q; the realm fixture may be stale", clientID, truncateForError(output))
+	case len(rows) > 1:
+		return "", fmt.Errorf("lookup of client %s returned %d rows; expected exactly one; raw kcadm output: %q", clientID, len(rows), truncateForError(output))
+	case len(rows[0]) == 0 || rows[0][0] == "":
+		return "", fmt.Errorf("lookup of client %s returned a client with an empty id; raw kcadm output: %q", clientID, truncateForError(output))
+	case !isKeycloakUUID(rows[0][0]):
+		return "", fmt.Errorf("lookup of client %s expected a client UUID, got %q; raw kcadm output: %q", clientID, truncateForError(rows[0][0]), truncateForError(output))
+	}
+	return rows[0][0], nil
+}
+
 // ensureApifrontendK8sAPIAudienceWith is the testable core of
 // ensureApifrontendK8sAPIAudience: check the client's existing default
 // scopes, add the link only when missing, and fail closed on empty lookups.
@@ -196,16 +225,10 @@ func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath str
 	if err != nil {
 		return fmt.Errorf("lookup of client %s failed: %w", apifrontendDemoClientID, err)
 	}
-	clientRows := parseKcadmCSVRows(clientOut)
-	switch {
-	case len(clientRows) == 0:
-		return fmt.Errorf("keycloak realm has no %s client; raw kcadm output: %q; the realm fixture may be stale", apifrontendDemoClientID, truncateForError(clientOut))
-	case len(clientRows) > 1:
-		return fmt.Errorf("lookup of client %s returned %d rows; expected exactly one; raw kcadm output: %q", apifrontendDemoClientID, len(clientRows), truncateForError(clientOut))
-	case len(clientRows[0]) == 0 || clientRows[0][0] == "":
-		return fmt.Errorf("lookup of client %s returned a client with an empty id; raw kcadm output: %q", apifrontendDemoClientID, truncateForError(clientOut))
+	clientUUID, err := clientUUIDFromKcadm(apifrontendDemoClientID, clientOut)
+	if err != nil {
+		return err
 	}
-	clientUUID := clientRows[0][0]
 	scopesOut, err := execFn(ctx, kubeconfigPath, kcadmListClientScopesScript(clientUUID), writer)
 	if err != nil {
 		return fmt.Errorf("listing default client scopes of %s failed: %w", apifrontendDemoClientID, err)
@@ -223,8 +246,11 @@ func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath str
 			scopeUUID = row[0]
 		}
 	}
-	if scopeUUID == "" {
+	switch {
+	case scopeUUID == "":
 		return fmt.Errorf("keycloak realm has no %s client scope; the realm fixture is stale", k8sAPIAudienceScope)
+	case !isKeycloakUUID(scopeUUID):
+		return fmt.Errorf("lookup of client scope %s expected a scope UUID, got %q; raw kcadm output: %q", k8sAPIAudienceScope, truncateForError(scopeUUID), truncateForError(scopeOut))
 	}
 	if _, err := execFn(ctx, kubeconfigPath, kcadmLinkScopeScript(clientUUID, scopeUUID), writer); err != nil {
 		return fmt.Errorf("linking %s to %s failed: %w", k8sAPIAudienceScope, apifrontendDemoClientID, err)

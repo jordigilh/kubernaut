@@ -118,7 +118,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		// shape — and must still be recognized.
 		present := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d"},
 			{match: "default-client-scopes", stdout: "[\n  {\n    \"name\": \"profile\"\n  },\n  {\n    \"name\": \"k8s-api-audience\"\n  }\n]"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, present.asExecFunc())).To(Succeed())
@@ -134,13 +134,13 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		// k8s-api-audience row must be selected by name.
 		missing := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d"},
 			// update BEFORE the list entry: the update script also contains
 			// "default-client-scopes", and first-match must hit the PUT's
-			// own empty answer (CodeRabbit follow-up on the fake's ordering).
+			// own empty answer.
 			{match: "update clients", stdout: ""},
 			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
-			{match: "client-scopes", stdout: "scope-other,other-scope\nscope-uuid,k8s-api-audience"},
+			{match: "client-scopes", stdout: "0f1e2d3c-4b5a-4968-8776-654321fedcba,other-scope\n1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d,k8s-api-audience"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, missing.asExecFunc())).To(Succeed())
 		linkCall := ""
@@ -152,7 +152,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		// The link command's full shape is pinned structurally: the
 		// realm-scoped path, the bodyless no-merge PUT (-n) immediately
 		// followed by the per-call trust flags, never -s.
-		Expect(linkCall).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"))
+		Expect(linkCall).To(ContainSubstring("update clients/4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d/default-client-scopes/1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"))
 		Expect(linkCall).To(ContainSubstring("-r kubernaut-demo -n --truststore /tmp/kcadm-trust.p12 --trustpass changeit"))
 		Expect(linkCall).NotTo(ContainSubstring(" -s "), "the link must be bodyless; -s NAME=VALUE is not valid for this endpoint")
 
@@ -161,20 +161,20 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		// has no header).
 		firstRow := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d"},
 			{match: "update clients", stdout: ""},
 			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
-			{match: "client-scopes", stdout: "scope-uuid,k8s-api-audience\nscope-other,other-scope"},
+			{match: "client-scopes", stdout: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d,k8s-api-audience\n0f1e2d3c-4b5a-4968-8776-654321fedcba,other-scope"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, firstRow.asExecFunc())).To(Succeed(),
 			"a first-row k8s-api-audience scope must not be eaten by header stripping")
-		Expect(strings.Join(firstRow.calls, "\n")).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"))
+		Expect(strings.Join(firstRow.calls, "\n")).To(ContainSubstring("update clients/4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d/default-client-scopes/1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"))
 
 		// A mis-named mid-flow script must fail loudly from that step, not
 		// inherit an earlier response: here the scope lookup matches nothing.
 		midFlow := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d"},
 			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
 		}}
 		err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, midFlow.asExecFunc())
@@ -186,20 +186,20 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		// and a genuinely missing scope still fails at the lookup.
 		garbage := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d"},
 			{match: "update clients", stdout: ""},
 			{match: "default-client-scopes", stdout: "Warning: config deprecated\nnot json at all"},
-			{match: "client-scopes", stdout: "scope-uuid,k8s-api-audience"},
+			{match: "client-scopes", stdout: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d,k8s-api-audience"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, garbage.asExecFunc())).To(Succeed(),
 			"unparseable list output must converge via the idempotent PUT, not abort")
-		Expect(strings.Join(garbage.calls, "\n")).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"))
+		Expect(strings.Join(garbage.calls, "\n")).To(ContainSubstring("update clients/4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d/default-client-scopes/1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"))
 
 		// Whitespace-padded CSV (real kubectl-exec output ends with \n) must
 		// parse to the same single row.
 		padded := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "\n abc-client-uuid \n\n"},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "\n 4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d \n\n"},
 			{match: "default-client-scopes", stdout: "[\n  {\n    \"name\": \"k8s-api-audience\"\n  }\n]"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, padded.asExecFunc())).To(Succeed())
@@ -218,13 +218,13 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		// — the link must still be added.
 		decoy := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d"},
 			{match: "update clients", stdout: ""},
 			{match: "default-client-scopes", stdout: `[{"name":"k8s-api-audience-v2"},{"name":"profile"}]`},
-			{match: "client-scopes", stdout: "scope-uuid,k8s-api-audience"},
+			{match: "client-scopes", stdout: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d,k8s-api-audience"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, decoy.asExecFunc())).To(Succeed())
-		Expect(strings.Join(decoy.calls, "\n")).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"),
+		Expect(strings.Join(decoy.calls, "\n")).To(ContainSubstring("update clients/4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d/default-client-scopes/1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"),
 			"a decoy k8s-api-audience-v2 scope must not satisfy the membership check")
 
 		// The scope lookup's script shape is pinned: all-scopes id,name CSV,
@@ -247,7 +247,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		// through as a client UUID.
 		warnRow := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nno result"},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "no result"},
 		}}
 		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, warnRow.asExecFunc())
 		Expect(err).To(HaveOccurred())
@@ -256,7 +256,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		// Ambiguous client lookup (2 rows) must fail, never pick silently.
 		ambiguous := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "uuid-one\nuuid-two"},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "11111111-1111-4111-8111-111111111111\n22222222-2222-4222-8222-222222222222"},
 		}}
 		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, ambiguous.asExecFunc())
 		Expect(err).To(HaveOccurred())
@@ -265,9 +265,9 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		// Scope absent from the realm must fail the setup.
 		noScope := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
-			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d"},
 			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
-			{match: "client-scopes", stdout: "scope-other,other-scope"},
+			{match: "client-scopes", stdout: "0f1e2d3c-4b5a-4968-8776-654321fedcba,other-scope"},
 		}}
 		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, noScope.asExecFunc())
 		Expect(err).To(HaveOccurred())
@@ -283,17 +283,17 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			{"auth", "keycloak admin authentication failed", []fakeExecResponse{{match: "config credentials", execErr: true}}},
 			{"list", "listing default client scopes", []fakeExecResponse{
 				{match: "config credentials", stdout: "Logging in..."},
-				{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+				{match: "-q clientId=kubernaut-apifrontend", stdout: "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d"},
 				{match: "default-client-scopes", execErr: true},
 			}},
 			{"link", "linking k8s-api-audience", []fakeExecResponse{
 				{match: "config credentials", stdout: "Logging in..."},
-				{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+				{match: "-q clientId=kubernaut-apifrontend", stdout: "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d"},
 				// update must be matched before the list: the update script
 				// also contains "default-client-scopes".
 				{match: "update clients", execErr: true},
 				{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
-				{match: "client-scopes", stdout: "scope-uuid,k8s-api-audience"},
+				{match: "client-scopes", stdout: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d,k8s-api-audience"},
 			}},
 		} {
 			fake := &fakeKeycloakExec{responses: tc.responses}
@@ -329,7 +329,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			"lookup commands must verify TLS per call; the saved config does not persist the truststore")
 		listScript := kcadmListClientScopesScript("client-uuid")
 		Expect(listScript).To(ContainSubstring("--truststore /tmp/kcadm-trust.p12 --trustpass changeit"))
-		linkScript := kcadmLinkScopeScript("client-uuid", "scope-uuid")
+		linkScript := kcadmLinkScopeScript("client-uuid", "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d")
 		Expect(linkScript).To(ContainSubstring("--truststore /tmp/kcadm-trust.p12 --trustpass changeit"))
 	})
 
@@ -339,7 +339,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		text := string(source)
 		// Ordering is asserted within setupLocalDemoInfrastructure's body only:
 		// file-wide strings.Index would flip on a comment or log line that
-		// merely names one of the calls (CodeRabbit/OCR follow-up).
+		// merely names one of the calls.
 		fnStart := strings.Index(text, "func setupLocalDemoInfrastructure(")
 		Expect(fnStart).To(BeNumerically(">=", 0), "setupLocalDemoInfrastructure must exist")
 		body := text[fnStart:]
