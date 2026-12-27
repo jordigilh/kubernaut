@@ -44,7 +44,7 @@ func keycloakK8sAPIOIDCPatchConfig() OIDCPatchConfig {
 }
 
 // PatchLocalDemoAPIServerForOIDC patches the local demo hub's apiserver to
-// authenticate Keycloak-issued JWTs (issue #2951). The issuer Service lives in
+// authenticate Keycloak-issued JWTs. The issuer Service lives in
 // idpNamespace; the kubernaut-system alias is ExternalName (no ClusterIP) and
 // must not be used as the issuer namespace.
 func PatchLocalDemoAPIServerForOIDC(ctx context.Context, clusterName, kubeconfigPath string, writer io.Writer) error {
@@ -158,7 +158,7 @@ func kcadmLinkScopeScript(clientUUID, scopeUUID string) string {
 const k8sAPIAudienceScope = "k8s-api-audience"
 
 // apifrontendDemoClientID is the direct-grant client whose password-grant
-// tokens back the console deny-persona preflight (kubernaut-console#459).
+// tokens back the console deny-persona preflight.
 const apifrontendDemoClientID = "kubernaut-apifrontend"
 
 // ensureApifrontendK8sAPIAudience links the k8s-api-audience scope to the

@@ -128,8 +128,8 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		}
 
 		// Link missing: scope lookup returns the id,name CSV of ALL realm
-		// scopes (the client-scopes endpoint has no name filter — review
-		// #2951 F2); the k8s-api-audience row must be selected by name.
+		// scopes (the client-scopes endpoint has no name filter); the
+		// k8s-api-audience row must be selected by name.
 		missing := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nabc-client-uuid"},
@@ -236,8 +236,8 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			ExpectWithOffset(1, err).To(HaveOccurred(), tc.name+" step failure must abort the reconcile")
 		}
 
-		// A wrong or misnamed script must be caught by the fake (review
-		// #2951 F3): an unexpected invocation is an error, not empty output.
+		// A wrong or misnamed script must be caught by the fake: an
+		// unexpected invocation is an error, not empty output.
 		unexpected := &fakeKeycloakExec{responses: []fakeExecResponse{}}
 		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, unexpected.asExecFunc())
 		Expect(err).To(HaveOccurred())
