@@ -210,6 +210,8 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 
 		var payload struct {
 			Name                   string  `json:"name"`
+			RARUid                 string  `json:"rarUid"`
+			ArmedAt                string  `json:"armedAt"`
 			Namespace              string  `json:"namespace"`
 			RemediationRequestName string  `json:"remediationRequestName"`
 			WorkflowConfidence     float64 `json:"workflowConfidence"`
@@ -229,6 +231,10 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 		Expect(payload.Namespace).To(Equal(rrNamespace))
 		Expect(payload.RemediationRequestName).To(Equal(rrName),
 			"AC-6: remediationRequestName provides breadcrumb context")
+		// BR-INTERACTIVE (#2953): the request event carries the approval-round
+		// identity so the console can bind the marker to the right round.
+		Expect(payload.RARUid).NotTo(BeEmpty(), "request event must carry rarUid")
+		Expect(payload.ArmedAt).NotTo(BeEmpty(), "request event must carry armedAt")
 		Expect(payload.WorkflowConfidence).To(BeNumerically(">", 0))
 		Expect(payload.ConfidenceLevel).NotTo(BeEmpty())
 		Expect(payload.Reason).NotTo(BeEmpty())
