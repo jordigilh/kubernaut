@@ -641,12 +641,34 @@ var _ = Describe("Persistent realm reconciliation wiring (UT-INFRA-2948-007)", f
 
 		readyIdx := strings.Index(fnBody, "waitForKeycloakReady(ctx")
 		Expect(readyIdx).To(BeNumerically(">=", 0))
-		reconcileIdx := strings.Index(fnBody, "reconcilePersistentDemoRealm(ctx")
-		Expect(reconcileIdx).To(BeNumerically(">", readyIdx),
-			"reconciliation must run after waitForKeycloakReady — before readiness it queries a realm that cannot answer")
 
-		persistentIdx := strings.LastIndex(fnBody[:reconcileIdx], "if persistent")
+		// The persistent gate must be STRUCTURAL, not a substring presence
+		// check: brace-match the if persistent block and require the
+		// reconcile call INSIDE it, with readiness awaited BEFORE it.
+		persistentIdx := strings.Index(fnBody, "if persistent {")
 		Expect(persistentIdx).To(BeNumerically(">=", 0),
 			"reconciliation must be gated on the persistent flag; the ephemeral FMC/Ginkgo lanes never reconcile")
+		depth, blockEnd := 1, -1
+		for i := persistentIdx + len("if persistent {"); i < len(fnBody) && blockEnd < 0; i++ {
+			switch fnBody[i] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					blockEnd = i
+				}
+			}
+		}
+		Expect(blockEnd).To(BeNumerically(">", persistentIdx),
+			"the if persistent block must close inside DeployKeycloakInfra")
+
+		reconcileIdx := strings.Index(fnBody, "reconcilePersistentDemoRealm(ctx")
+		Expect(reconcileIdx).To(BeNumerically(">", persistentIdx),
+			"the reconcile call must sit inside the if persistent block, not merely after its text appears")
+		Expect(reconcileIdx).To(BeNumerically("<", blockEnd),
+			"the reconcile call must sit inside the if persistent block — an ungated call would mutate ephemeral FMC/Ginkgo lanes")
+		Expect(readyIdx).To(BeNumerically("<", persistentIdx),
+			"readiness must be awaited before reconciliation — before readiness the reconciler queries a realm that cannot answer")
 	})
 })
