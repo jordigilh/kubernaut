@@ -357,7 +357,19 @@ func DeployKeycloakInfra(ctx context.Context, namespace, kubeconfigPath string, 
 	if err := deployKeycloakInNamespace(ctx, namespace, kubeconfigPath, persistent, writer); err != nil {
 		return err
 	}
-	return waitForKeycloakReady(ctx, kubeconfigPath, hostPort, writer)
+	if err := waitForKeycloakReady(ctx, kubeconfigPath, hostPort, writer); err != nil {
+		return err
+	}
+	// Issue #2948 [BR-PLATFORM-014]: --import-realm runs IGNORE_EXISTING on
+	// the persistent path, so a retained realm never sees fixture grant
+	// changes; converge the live realm to the fixture after readiness. The
+	// ephemeral lanes (persistent=false) always import fresh and skip this.
+	if persistent {
+		if err := reconcilePersistentDemoRealm(ctx, hostPort, kubeconfigPath, writer); err != nil {
+			return fmt.Errorf("persistent demo realm reconciliation failed: %w", err)
+		}
+	}
+	return nil
 }
 
 // deployKeycloakInNamespace deploys Keycloak as an OIDC provider + RFC 8693

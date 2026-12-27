@@ -99,8 +99,20 @@ services' cached JWKS go stale until they re-fetch (restart them or allow
 their JWKS refresh window), and any external references to the old realm
 state must be re-provisioned.
 
-Automated in-place reconciliation without state loss is tracked in #2948.
-Fresh installations are unaffected.
+**Automated in-place reconciliation (implemented, #2948)**: the persistent
+demo path (`DeployKeycloakInfra` with `persistent=true`) now reconciles the
+live realm to the authored fixture on every setup rerun, after Keycloak is
+ready, over the Keycloak Admin REST API (same TLS-aware NodePort lane as the
+readiness check). Reconciled state classes: `clientScopes` entries (created
+when missing), per-client `defaultClientScopes`/`optionalClientScopes` links,
+and per-user `realmRoles` — exact set equality in both directions, so both
+stale-forward (pre-#2945 realm missing `offline_access`) and stale-reverse
+(fixture revert) converge. All other retained state (signing keys, client
+secrets, user credentials, groups) is untouched; drift the reconciler cannot
+express (missing live client, user, or realm role) or a rejected mutation
+fails the setup run loudly rather than silently skipping. The ephemeral FMC
+and Ginkgo lanes never reconcile (fresh import every run). Fresh installations
+are unaffected.
 
 ---
 
