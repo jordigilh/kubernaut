@@ -72,12 +72,10 @@ func keycloakPodScriptOutput(ctx context.Context, kubeconfigPath, script string,
 // (SAN includes "keycloak") and authenticates kcadm with certificate
 // verification — no --insecure: an in-cluster interceptor must not be able
 // to capture the bootstrap credentials.
-// The truststore is rebuilt from the current cert on every setup run, so
-// cert-manager renewal self-heals. The flag is --trustpass (verified against
-// kcadm's --help in the pinned keycloak:26.6.4 image; --truststorepassword
-// is rejected and would fail every run).
+// keytool stderr flows to writer (not /dev/null): a wrong or missing cert
+// mount must be distinguishable from a rejected kcadm login in setup output.
 func kcadmAuthScript() string {
-	return `keytool -importcert -alias kcadm-keycloak -file /etc/keycloak-tls/tls.crt -keystore /tmp/kcadm-trust.p12 -storetype PKCS12 -storepass changeit -noprompt 2>/dev/null && ` +
+	return `keytool -importcert -alias kcadm-keycloak -file /etc/keycloak-tls/tls.crt -keystore /tmp/kcadm-trust.p12 -storetype PKCS12 -storepass changeit -noprompt && ` +
 		`/opt/keycloak/bin/kcadm.sh config credentials --server https://keycloak:8443 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" --truststore /tmp/kcadm-trust.p12 --trustpass changeit`
 }
 
@@ -96,7 +94,8 @@ func kcadmLookupClientScript(clientID string) string {
 // kcadmLookupScopeScript fetches id,name for ALL realm client scopes as CSV
 // rows: the client-scopes endpoint has no name filter, so the wanted scope
 // is selected from the rows in Go. Keycloak 26.6.4 prints data rows only —
-// no header (verified live; with or without --noquotes).
+// no header, id column first (verified live against the pinned image, with
+// and without --noquotes).
 func kcadmLookupScopeScript() string {
 	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get client-scopes -r %s --fields id,name --format csv --noquotes%s`, demoRealmName, kcadmTLSVerifyFlags)
 }

@@ -131,11 +131,15 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 
 		// Link missing: scope lookup returns the id,name CSV of ALL realm
 		// scopes (the client-scopes endpoint has no name filter); the
-		// k8s-api-audience row must be selected by name.
+		// k8s-api-audience row must be selected by name. The update call
+		// gets its own explicit empty answer: the real bodyless -n PUT
+		// returns nothing, and a mis-matched script must never inherit the
+		// list call's stdout.
 		missing := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
 			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
+			{match: "update clients", stdout: ""},
 			{match: "client-scopes", stdout: "scope-other,other-scope\nscope-uuid,k8s-api-audience"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, missing.asExecFunc())).To(Succeed())
@@ -145,11 +149,11 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 				linkCall = call
 			}
 		}
-		// The link command's full shape is pinned: the
-		// realm-scoped path, the bodyless no-merge PUT (-n), never -s.
+		// The link command's full shape is pinned structurally: the
+		// realm-scoped path, the bodyless no-merge PUT (-n) immediately
+		// followed by the per-call trust flags, never -s.
 		Expect(linkCall).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"))
-		Expect(linkCall).To(ContainSubstring("-r kubernaut-demo"))
-		Expect(linkCall).To(ContainSubstring(" -n"))
+		Expect(linkCall).To(ContainSubstring("-r kubernaut-demo -n --truststore /tmp/kcadm-trust.p12 --trustpass changeit"))
 		Expect(linkCall).NotTo(ContainSubstring(" -s "), "the link must be bodyless; -s NAME=VALUE is not valid for this endpoint")
 
 		// The wanted scope as the FIRST CSV row must be found: a header-
@@ -159,18 +163,53 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
 			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
+			{match: "update clients", stdout: ""},
 			{match: "client-scopes", stdout: "scope-uuid,k8s-api-audience\nscope-other,other-scope"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, firstRow.asExecFunc())).To(Succeed(),
 			"a first-row k8s-api-audience scope must not be eaten by header stripping")
 		Expect(strings.Join(firstRow.calls, "\n")).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"))
 
+		// A mis-named mid-flow script must fail loudly from that step, not
+		// inherit an earlier response: here the scope lookup matches nothing.
+		midFlow := &fakeKeycloakExec{responses: []fakeExecResponse{
+			{match: "config credentials", stdout: "Logging in..."},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
+		}}
+		err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, midFlow.asExecFunc())
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("unexpected script"))
+
+		// Unparseable scope-list output must fall through to the link path:
+		// the follow-up PUT on an existing mapping is an idempotent success,
+		// and a genuinely missing scope still fails at the lookup.
+		garbage := &fakeKeycloakExec{responses: []fakeExecResponse{
+			{match: "config credentials", stdout: "Logging in..."},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
+			{match: "default-client-scopes", stdout: "Warning: config deprecated\nnot json at all"},
+			{match: "update clients", stdout: ""},
+			{match: "client-scopes", stdout: "scope-uuid,k8s-api-audience"},
+		}}
+		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, garbage.asExecFunc())).To(Succeed(),
+			"unparseable list output must converge via the idempotent PUT, not abort")
+		Expect(strings.Join(garbage.calls, "\n")).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"))
+
+		// Whitespace-padded CSV (real kubectl-exec output ends with \n) must
+		// parse to the same single row.
+		padded := &fakeKeycloakExec{responses: []fakeExecResponse{
+			{match: "config credentials", stdout: "Logging in..."},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "\n abc-client-uuid \n\n"},
+			{match: "default-client-scopes", stdout: "[\n  {\n    \"name\": \"k8s-api-audience\"\n  }\n]"},
+		}}
+		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, padded.asExecFunc())).To(Succeed())
+
 		// Empty client lookup must fail the setup, not skip.
 		badUUID := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: ""},
 		}}
-		err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, badUUID.asExecFunc())
+		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, badUUID.asExecFunc())
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("kubernaut-apifrontend"))
 
@@ -228,15 +267,16 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		// wrapped errors (fail-closed observability).
 		for _, tc := range []struct {
 			name      string
+			wantErr   string
 			responses []fakeExecResponse
 		}{
-			{"auth", []fakeExecResponse{{match: "config credentials", execErr: true}}},
-			{"list", []fakeExecResponse{
+			{"auth", "keycloak admin authentication failed", []fakeExecResponse{{match: "config credentials", execErr: true}}},
+			{"list", "listing default client scopes", []fakeExecResponse{
 				{match: "config credentials", stdout: "Logging in..."},
 				{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
 				{match: "default-client-scopes", execErr: true},
 			}},
-			{"link", []fakeExecResponse{
+			{"link", "linking k8s-api-audience", []fakeExecResponse{
 				{match: "config credentials", stdout: "Logging in..."},
 				{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
 				// update must be matched before the list: the update script
@@ -249,6 +289,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 			fake := &fakeKeycloakExec{responses: tc.responses}
 			err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, fake.asExecFunc())
 			ExpectWithOffset(1, err).To(HaveOccurred(), tc.name+" step failure must abort the reconcile")
+			ExpectWithOffset(1, err.Error()).To(ContainSubstring(tc.wantErr), tc.name+" failure must name its step")
 		}
 
 		// A wrong or misnamed script must be caught by the fake: an
