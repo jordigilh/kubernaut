@@ -19,6 +19,7 @@ package infrastructure
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os/exec"
@@ -85,6 +86,35 @@ func kcadmLookupScopeScript() string {
 	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get client-scopes -r %s --fields id,name --format csv --noquotes`, demoRealmName)
 }
 
+// scopeListContainsScope answers whether kcadm's NDJSON list of a client's
+// default scopes contains the exact scope name — kcadm prints one JSON
+// object per line with all fields, so a substring check would false-positive
+// on a decoy name or a description mention (review R2 #3).
+func scopeListContainsScope(output, scopeName string) bool {
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var scope struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal([]byte(line), &scope) == nil && scope.Name == scopeName {
+			return true
+		}
+	}
+	return false
+}
+
+// truncateForError bounds raw kcadm output embedded in error messages.
+func truncateForError(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 200 {
+		return s[:200] + "...(truncated)"
+	}
+	return s
+}
+
 // parseKcadmCSVRows returns the data rows of kcadm's CSV output with the
 // header row stripped (review #2951 F1: kcadm always prints the header).
 func parseKcadmCSVRows(output string) [][]string {
@@ -142,16 +172,18 @@ func ensureApifrontendK8sAPIAudienceWith(ctx context.Context, kubeconfigPath str
 	clientRows := parseKcadmCSVRows(clientOut)
 	switch {
 	case len(clientRows) == 0:
-		return fmt.Errorf("keycloak realm has no %s client; the realm fixture is stale", apifrontendDemoClientID)
-	case len(clientRows) > 1 || len(clientRows[0]) == 0 || clientRows[0][0] == "":
-		return fmt.Errorf("lookup of client %s returned %d rows; expected exactly one", apifrontendDemoClientID, len(clientRows))
+		return fmt.Errorf("keycloak realm has no %s client; raw kcadm output: %q; the realm fixture may be stale", apifrontendDemoClientID, truncateForError(clientOut))
+	case len(clientRows) > 1:
+		return fmt.Errorf("lookup of client %s returned %d rows; expected exactly one; raw kcadm output: %q", apifrontendDemoClientID, len(clientRows), truncateForError(clientOut))
+	case len(clientRows[0]) == 0 || clientRows[0][0] == "":
+		return fmt.Errorf("lookup of client %s returned a client with an empty id; raw kcadm output: %q", apifrontendDemoClientID, truncateForError(clientOut))
 	}
 	clientUUID := clientRows[0][0]
 	scopesOut, err := execFn(ctx, kubeconfigPath, kcadmListClientScopesScript(clientUUID), io.Discard)
 	if err != nil {
 		return fmt.Errorf("listing default client scopes of %s failed: %w", apifrontendDemoClientID, err)
 	}
-	if strings.Contains(scopesOut, k8sAPIAudienceScope) {
+	if scopeListContainsScope(scopesOut, k8sAPIAudienceScope) {
 		return nil
 	}
 	scopeOut, err := execFn(ctx, kubeconfigPath, kcadmLookupScopeScript(), io.Discard)

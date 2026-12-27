@@ -117,7 +117,7 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		present := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nabc-client-uuid"},
-			{match: "default-client-scopes", stdout: `{"name":"profile"}{"name":"k8s-api-audience"}`},
+			{match: "default-client-scopes", stdout: "{\"name\":\"profile\"}\n{\"name\":\"k8s-api-audience\"}"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", present.asExecFunc())).To(Succeed())
 		Expect(present.calls).To(HaveLen(3))
@@ -145,6 +145,34 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		err := ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", badUUID.asExecFunc())
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("kubernaut-apifrontend"))
+
+		// Substring membership is not proof: a decoy scope whose name merely
+		// contains k8s-api-audience must NOT satisfy the check (review R2 #3)
+		// — the link must still be added.
+		decoy := &fakeKeycloakExec{responses: []fakeExecResponse{
+			{match: "config credentials", stdout: "Logging in..."},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\nabc-client-uuid"},
+			{match: "update clients", stdout: ""},
+			{match: "default-client-scopes", stdout: "{\"name\":\"k8s-api-audience-v2\"}\n{\"name\":\"profile\"}"},
+			{match: "client-scopes", stdout: "id,name\nscope-uuid,k8s-api-audience"},
+		}}
+		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", decoy.asExecFunc())).To(Succeed())
+		Expect(strings.Join(decoy.calls, "\n")).To(ContainSubstring("update clients/abc-client-uuid/default-client-scopes/scope-uuid"),
+			"a decoy k8s-api-audience-v2 scope must not satisfy the membership check")
+
+		// The scope lookup's script shape is pinned: all-scopes id,name CSV,
+		// never the undocumented -q name= filter (review R2 #2).
+		Expect(strings.Join(missing.calls, "\n")).To(ContainSubstring("--fields id,name"))
+		Expect(strings.Join(missing.calls, "\n")).NotTo(ContainSubstring("-q name="))
+
+		// A client row with an empty id must fail with its own message.
+		blankID := &fakeKeycloakExec{responses: []fakeExecResponse{
+			{match: "config credentials", stdout: "Logging in..."},
+			{match: "-q clientId=kubernaut-apifrontend", stdout: "id\n,"},
+		}}
+		err = ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", blankID.asExecFunc())
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("empty id"))
 
 		// Ambiguous client lookup (2 rows) must fail, never pick silently.
 		ambiguous := &fakeKeycloakExec{responses: []fakeExecResponse{
