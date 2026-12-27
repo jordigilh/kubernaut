@@ -154,8 +154,7 @@ var _ = Describe("Structured Approval Events E2E — #1398", Ordered, Label("e2e
 	}
 
 	// scanApprovalEvent returns the first event of metaType on the stream whose
-	// payload names this spec's approval round (DD-AF-026). With no wantRARUID,
-	// it returns the first matching event (pre-#2953 name-keyed behavior).
+	// payload names this spec's approval round (DD-AF-026).
 	scanApprovalEvent := func(resp *http.Response, metaType string, wantRARUID ...string) (string, map[string]any) {
 		sc := bufio.NewScanner(resp.Body)
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
