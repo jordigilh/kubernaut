@@ -563,8 +563,11 @@ func roleKind(add bool) string {
 // drift is an error (fail-closed, never weaken strictness).
 func reconcileLiveKeycloakRealm(ctx context.Context, cfg realmReconcileConfig) error {
 	// A fresh token per phase (fetch, apply, verify): the master realm's
-	// access-token lifespan is short (60s default) and a large plan's
-	// mutation round-trips can outlive a single token.
+	// access-token lifespan is short (60s default), so no token is reused
+	// across phases. Each phase still uses ONE token for its whole duration;
+	// a single very large phase could in principle outlive it, an accepted
+	// bound at this reconciler's plan sizes (bounded by the fixture's
+	// client/user count).
 	obtainToken := func() error {
 		token, err := GetKeycloakPasswordToken(ctx, KeycloakUserTokenConfig{
 			HTTPClient:    cfg.HTTPClient,
