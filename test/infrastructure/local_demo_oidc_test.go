@@ -138,8 +138,11 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		missing := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
-			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
+			// update BEFORE the list entry: the update script also contains
+			// "default-client-scopes", and first-match must hit the PUT's
+			// own empty answer (CodeRabbit follow-up on the fake's ordering).
 			{match: "update clients", stdout: ""},
+			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
 			{match: "client-scopes", stdout: "scope-other,other-scope\nscope-uuid,k8s-api-audience"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, missing.asExecFunc())).To(Succeed())
@@ -162,8 +165,8 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		firstRow := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
-			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
 			{match: "update clients", stdout: ""},
+			{match: "default-client-scopes", stdout: `[{"name":"profile"}]`},
 			{match: "client-scopes", stdout: "scope-uuid,k8s-api-audience\nscope-other,other-scope"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, firstRow.asExecFunc())).To(Succeed(),
@@ -187,8 +190,8 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		garbage := &fakeKeycloakExec{responses: []fakeExecResponse{
 			{match: "config credentials", stdout: "Logging in..."},
 			{match: "-q clientId=kubernaut-apifrontend", stdout: "abc-client-uuid"},
-			{match: "default-client-scopes", stdout: "Warning: config deprecated\nnot json at all"},
 			{match: "update clients", stdout: ""},
+			{match: "default-client-scopes", stdout: "Warning: config deprecated\nnot json at all"},
 			{match: "client-scopes", stdout: "scope-uuid,k8s-api-audience"},
 		}}
 		Expect(ensureApifrontendK8sAPIAudienceWith(context.Background(), "kubeconfig", io.Discard, garbage.asExecFunc())).To(Succeed(),
@@ -327,9 +330,15 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		source, err := os.ReadFile(filepath.Join(getProjectRoot(), "hack", "setup-demo-infra", "main.go"))
 		Expect(err).NotTo(HaveOccurred())
 		text := string(source)
-		oidcIndex := strings.Index(text, "infrastructure.SetupOIDCInfrastructure(")
-		patchIndex := strings.Index(text, "infrastructure.PatchLocalDemoAPIServerForOIDC(")
-		monitoringIndex := strings.Index(text, "infrastructure.SetupDemoMonitoringInfrastructure(")
+		// Ordering is asserted within setupLocalDemoInfrastructure's body only:
+		// file-wide strings.Index would flip on a comment or log line that
+		// merely names one of the calls (CodeRabbit/OCR follow-up).
+		fnStart := strings.Index(text, "func setupLocalDemoInfrastructure(")
+		Expect(fnStart).To(BeNumerically(">=", 0), "setupLocalDemoInfrastructure must exist")
+		body := text[fnStart:]
+		oidcIndex := strings.Index(body, "infrastructure.SetupOIDCInfrastructure(")
+		patchIndex := strings.Index(body, "infrastructure.PatchLocalDemoAPIServerForOIDC(")
+		monitoringIndex := strings.Index(body, "infrastructure.SetupDemoMonitoringInfrastructure(")
 		Expect(oidcIndex).To(BeNumerically(">=", 0), "local demo must configure OIDC infrastructure")
 		Expect(patchIndex).To(BeNumerically(">=", 0), "local demo must patch the apiserver for OIDC")
 		Expect(monitoringIndex).To(BeNumerically(">=", 0))

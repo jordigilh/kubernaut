@@ -175,8 +175,10 @@ const apifrontendDemoClientID = "kubernaut-apifrontend"
 
 // ensureApifrontendK8sAPIAudience links the k8s-api-audience scope to the
 // apifrontend client on retained demo realms, which never re-import the
-// realm fixture (BR-PLATFORM-014 drift hazard). Fresh realms get the link
-// from the fixture itself; this makes the state converge on both.
+// realm fixture. Fresh realms get the link from the fixture import. Realms
+// predating the scope itself cannot converge: the link requires the
+// k8s-api-audience scope to exist, and its absence fails the setup (a
+// realm that old must be recreated from the current fixture).
 func ensureApifrontendK8sAPIAudience(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
 	return ensureApifrontendK8sAPIAudienceWith(ctx, kubeconfigPath, writer, keycloakPodScriptOutput)
 }
