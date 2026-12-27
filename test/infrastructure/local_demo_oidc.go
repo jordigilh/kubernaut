@@ -71,7 +71,7 @@ func keycloakPodScriptOutput(ctx context.Context, kubeconfigPath, script string,
 // kcadmAuthScript builds a Java truststore from the pod's mounted TLS cert
 // (SAN includes "keycloak") and authenticates kcadm with certificate
 // verification — no --insecure: an in-cluster interceptor must not be able
-// to capture the bootstrap credentials 
+// to capture the bootstrap credentials.
 // The truststore is rebuilt from the current cert on every setup run, so
 // cert-manager renewal self-heals. The flag is --trustpass (verified against
 // kcadm's --help in the pinned keycloak:26.6.4 image; --truststorepassword
