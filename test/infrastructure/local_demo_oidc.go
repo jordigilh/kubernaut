@@ -81,16 +81,24 @@ func kcadmAuthScript() string {
 		`/opt/keycloak/bin/kcadm.sh config credentials --server https://keycloak:8443 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" --truststore /tmp/kcadm-trust.p12 --trustpass changeit`
 }
 
+// kcadmTLSVerifyFlags restores certificate verification on every kcadm
+// invocation: the truststore is NOT persisted into ~/.keycloak/kcadm.config
+// (verified live against keycloak:26.6.4 — the config stores only
+// serverUrl/realm/token), so without these flags every post-auth command
+// fails PKIX verification against the inter-service CA.
+const kcadmTLSVerifyFlags = ` --truststore /tmp/kcadm-trust.p12 --trustpass changeit`
+
 // kcadmLookupClientScript resolves a client's UUID by clientId.
 func kcadmLookupClientScript(clientID string) string {
-	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients -r %s -q clientId=%s --fields id --format csv --noquotes`, demoRealmName, clientID)
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients -r %s -q clientId=%s --fields id --format csv --noquotes%s`, demoRealmName, clientID, kcadmTLSVerifyFlags)
 }
 
 // kcadmLookupScopeScript fetches id,name for ALL realm client scopes as CSV
-// (header + rows): the client-scopes endpoint has no name filter, so the
-// wanted scope is selected from the rows in Go .
+// rows: the client-scopes endpoint has no name filter, so the wanted scope
+// is selected from the rows in Go. Keycloak 26.6.4 prints data rows only —
+// no header (verified live; with or without --noquotes).
 func kcadmLookupScopeScript() string {
-	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get client-scopes -r %s --fields id,name --format csv --noquotes`, demoRealmName)
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get client-scopes -r %s --fields id,name --format csv --noquotes%s`, demoRealmName, kcadmTLSVerifyFlags)
 }
 
 // scopeListContainsScope answers whether kcadm's JSON list of a client's
@@ -123,8 +131,9 @@ func truncateForError(s string) string {
 	return s
 }
 
-// parseKcadmCSVRows returns the data rows of kcadm's CSV output with the
-// header row stripped kcadm always prints the header.
+// parseKcadmCSVRows returns the data rows of kcadm's CSV output. Keycloak
+// 26.6.4 prints no header row (verified live in the pinned image), so every
+// line is a data row; the first row must never be dropped.
 func parseKcadmCSVRows(output string) [][]string {
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	rows := make([][]string, 0, len(lines))
@@ -136,22 +145,22 @@ func parseKcadmCSVRows(output string) [][]string {
 	if len(rows) == 0 {
 		return nil
 	}
-	return rows[1:]
+	return rows
 }
 
 // kcadmListClientScopesScript lists a client's default client scopes as a
 // JSON document (compact or pretty) — the format scopeListContainsScope
 // decodes as one array.
 func kcadmListClientScopesScript(clientUUID string) string {
-	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients/%s/default-client-scopes -r %s --format json`, clientUUID, demoRealmName)
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh get clients/%s/default-client-scopes -r %s --format json%s`, clientUUID, demoRealmName, kcadmTLSVerifyFlags)
 }
 
 // kcadmLinkScopeScript attaches a client scope to a client's default scopes
 // with a bodyless no-merge PUT: kcadm update defaults to GET+merge, but the
 // single-scope endpoint exposes only PUT/DELETE, so the merge form fails and
-// -s '{}' is not valid NAME=VALUE syntax .
+// -s '{}' is not valid NAME=VALUE syntax.
 func kcadmLinkScopeScript(clientUUID, scopeUUID string) string {
-	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh update clients/%s/default-client-scopes/%s -r %s -n`, clientUUID, scopeUUID, demoRealmName)
+	return fmt.Sprintf(`/opt/keycloak/bin/kcadm.sh update clients/%s/default-client-scopes/%s -r %s -n%s`, clientUUID, scopeUUID, demoRealmName, kcadmTLSVerifyFlags)
 }
 
 // k8sAPIAudienceScope is the realm client scope whose mapper adds the k8s-api

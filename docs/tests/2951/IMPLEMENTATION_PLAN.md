@@ -87,9 +87,16 @@ a password-grant token path and exchange would require console-repo changes; REU
    (`kcadm update .../default-client-scopes/{scopeId} -n`, the only verb the
    single-scope endpoint exposes; amended per CodeRabbit #2954) No-op when present; touches no realm keys,
    no clients, no secrets — BR-PLATFORM-014 discipline preserved.
-   - Fallback behavior: if the pod lookup fails because the scope is already present per
-     the GET, succeed; only a failed reconcile with a missing scope errors the setup
-     (fail-closed, no silent skip).
+   - Live-probe receipts against the pinned `quay.io/keycloak/keycloak:26.6.4` image
+     (fix-batch review, 2026-12-27): the truststore flag is `--trustpass`
+     (`--truststorepassword` is rejected); the truststore is NOT persisted into
+     `~/.keycloak/kcadm.config`, so every kcadm invocation carries
+     `--truststore/--trustpass` per call; `--format csv` output has NO header row
+     (with or without `--noquotes`), so the parser must not drop the first row;
+     `--format json` output is a pretty-printed array; the `-n` PUT links and
+     re-links idempotently.
+   - Fallback behavior: fail-closed — a failed lookup, a missing scope, or a failed
+     link errors the setup; a present link makes every step a verified no-op.
 
 ### 2.3 Alternatives considered
 
