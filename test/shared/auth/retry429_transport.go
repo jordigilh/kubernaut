@@ -59,7 +59,6 @@ func NewRetryOn429Transport(base http.RoundTripper) *RetryOn429Transport {
 // RoundTrip implements http.RoundTripper.
 func (t *RetryOn429Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	delay := t.baseDelay
-	const maxDelay = 4 * time.Second
 
 	// Snapshot the request body so POST/PUT/PATCH retries can replay it.
 	// Ogen-generated clients don't set GetBody, so the standard
@@ -98,8 +97,8 @@ func (t *RetryOn429Transport) RoundTrip(req *http.Request) (*http.Response, erro
 		}
 
 		delay *= 2
-		if delay > maxDelay {
-			delay = maxDelay
+		if delay > retry429MaxWait {
+			delay = retry429MaxWait
 		}
 	}
 }
