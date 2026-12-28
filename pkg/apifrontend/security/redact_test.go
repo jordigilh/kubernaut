@@ -482,6 +482,19 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(parsed).To(HaveKey("a"))
 	})
 
+	// The vocabulary derivation is coupled to credentialKeyAlternation: a
+	// regex metacharacter surviving the strip means the alternation evolved
+	// incompatibly and the vocabulary is garbage. Fail loudly in the suite.
+	It("UT-AF-2953-021: the derived credential vocabulary is compact-form only", func() {
+		keys := security.CredentialJSONKeysForTest()
+		Expect(keys).NotTo(BeEmpty())
+		for _, k := range keys {
+			Expect(k).To(MatchRegexp("^[a-z0-9]+$"),
+				"entry %q carries regex residue; update the derivation when credentialKeyAlternation changes", k)
+		}
+		Expect(keys).To(ContainElements("password", "apikey", "accesstoken", "clientsecret"))
+	})
+
 	// Renamed keys that collide with a sibling are disambiguated, never
 	// overwritten.
 	It("UT-AF-2953-017: a key-rename collision keeps both entries", func() {
