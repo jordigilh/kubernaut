@@ -136,7 +136,8 @@
         "roles",
         "web-origins",
         "groups",
-        "kubernaut-apifrontend-audience"
+        "kubernaut-apifrontend-audience",
+        "k8s-api-audience"
       ]
     }
   ],
