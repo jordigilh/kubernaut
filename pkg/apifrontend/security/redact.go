@@ -159,8 +159,10 @@ func RedactText(v string) string {
 // that fails the JSON guards — invalid UTF-8, a decode error, or trailing
 // tokens after the first value — falls back to the raw RedactText pass
 // unchanged. A duplicate-key scan runs only when the walk found nothing
-// redactable; payloads are bounded by the bridge's 8KiB budget and the token
-// scan costs the same order as the regex passes it complements.
+// redactable; on the live bridge path payloads are bounded by the 8KiB
+// budget, and the replay path serves the full durable text (its parity
+// goal), so the token scan costs the same order as the regex passes it
+// complements.
 // Residuals: a string leaf that itself contains double-encoded JSON is
 // redacted as raw text inside that leaf; a duplicate key decodes away its
 // earlier occurrence, and such payloads re-marshal so the hidden content is
@@ -354,14 +356,18 @@ func redactJSONArray(arr []any) bool {
 }
 
 func redactJSONLeaf(obj map[string]any, k string, val any) bool {
-	if s, ok := val.(string); ok {
-		if isSensitiveKey(k) {
+	if isSensitiveKey(k) {
+		if s, ok := val.(string); ok {
 			if s != "" {
 				obj[k] = redactedValue
 				return true
 			}
 			return false
 		}
+		obj[k] = redactedValue
+		return true
+	}
+	if s, ok := val.(string); ok {
 		if rv := redactValue(s); rv != s {
 			obj[k] = rv
 			return true

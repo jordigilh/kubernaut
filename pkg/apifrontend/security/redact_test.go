@@ -451,6 +451,15 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(parsed["api_key"]).To(Equal("[REDACTED]"))
 	})
 
+	// The masking holds for structured values too, not only strings.
+	It("UT-AF-2953-020: a credential-named key masks a nested value whole", func() {
+		out := security.RedactJSONPayload(`{"password":{"value":"hunter2","hint":"pw"}}`)
+		Expect(out).NotTo(ContainSubstring("hunter2"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed["password"]).To(Equal("[REDACTED]"))
+	})
+
 	// A secret hidden in a decoded-away duplicate key is removed by the
 	// re-marshal, never leaked.
 	It("UT-AF-2953-016: a secret in a discarded duplicate key is removed", func() {
