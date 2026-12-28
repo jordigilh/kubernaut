@@ -62,8 +62,8 @@ func parseMem(s string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if v < 0 {
-		return 0, fmt.Errorf("memory value %q must not be negative", s)
+	if v < 0 || v > 1<<31-1 {
+		return 0, fmt.Errorf("memory value %q out of range", s)
 	}
 	return v, nil
 }
