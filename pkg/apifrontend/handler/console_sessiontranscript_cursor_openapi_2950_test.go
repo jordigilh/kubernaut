@@ -46,7 +46,7 @@ var _ = Describe("IT-AF-2950-OPENAPI: cursor contract conformance", func() {
 				Expect(param.Value.In).To(Equal("query"))
 				Expect(param.Value.Required).To(BeFalse())
 				Expect(param.Value.Schema).NotTo(BeNil())
-				// The param must carry the named schema (DD-AF-024): the
+				// The param must carry the named schema (DD-AF-026): the
 				// wire shape lives on TranscriptCursor, never inline —
 				// message_id stays fully opaque.
 				Expect(param.Value.Schema.Ref).To(Equal("#/components/schemas/TranscriptCursor"),

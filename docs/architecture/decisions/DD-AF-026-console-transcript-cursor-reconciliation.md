@@ -1,4 +1,4 @@
-# DD-AF-024: Console Transcript Cursor Reconciliation
+# DD-AF-026: Console Transcript Cursor Reconciliation
 
 Status: Ratified on issue #2959 (2026-12-27). Supersedes the cursor prose this
 amends in `api/apifrontend/openapi/apifrontend-v1.yaml` (PR #2952 residue).
