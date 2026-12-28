@@ -86,15 +86,14 @@ var (
 	// colon and do not match. The password class is greedy and excludes
 	// '/', '?' and '#' but permits '@', ':' and quotes — backtracking then
 	// binds the LAST '@' before the host, so passwords containing '@' are
-	// fully consumed (CodeRabbit PR #2807 finding) and URL paths are not
-	// crossed. Whole-text JSON payloads must NOT take this raw pass: a
-	// bare-colon value before an email-shaped value binds across string
-	// boundaries — route them through RedactJSONPayload, which redacts
-	// each string value in isolation. The host accepts FQDN, bare IPv4,
-	// localhost, bracketed IPv6, and single-label names
-	// (user:pass@prometheus) — ipv4Pattern used to run first and rewrite
-	// the host out from under this pattern, leaking the password (review
-	// finding), so redactCredentialShapes now runs before it.
+	// fully consumed and URL paths are not crossed. Whole-text JSON
+	// payloads must NOT take this raw pass: a bare-colon value before an
+	// email-shaped value binds across string boundaries — route them
+	// through RedactJSONPayload, which redacts each string value in
+	// isolation. The host accepts FQDN, bare IPv4, localhost, bracketed
+	// IPv6, and single-label names (user:pass@prometheus) — ipv4Pattern
+	// used to run first and rewrite the host out from under this pattern,
+	// leaking the password, so redactCredentialShapes now runs before it.
 	basicCredentialPattern = regexp.MustCompile(`\b[a-zA-Z0-9._%+-]+:[^\s/?#]+@(?:[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9-]+)`)
 )
 
