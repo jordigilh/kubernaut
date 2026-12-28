@@ -445,8 +445,8 @@ var _ = Describe("Credential redaction (#2801)", func() {
 	// A credential-named key masks its value whole; usage counters that
 	// merely CONTAIN a credential word survive.
 	It("UT-AF-2953-019: a credential-named key masks its value", func() {
-		out := security.RedactJSONPayload(`{"api_key":"hunter2","access_token":"at-secret-1","db_password":"pw","user_token":"ut","x-api-key":"xk","note":"api_key mention in prose","total_tokens":1500,"prompt_tokens":42}`)
-		Expect(out).NotTo(ContainSubstring("hunter2"))
+		out := security.RedactJSONPayload(`{"api_key":"sample-key-1","access_token":"at-secret-1","db_password":"pw","user_token":"ut","x-api-key":"xk","note":"api_key mention in prose","total_tokens":1500,"prompt_tokens":42}`)
+		Expect(out).NotTo(ContainSubstring("sample-key-1"))
 		Expect(out).NotTo(ContainSubstring("at-secret-1"))
 		Expect(out).NotTo(ContainSubstring(`"pw"`))
 		Expect(out).NotTo(ContainSubstring(`"ut"`))
@@ -465,8 +465,8 @@ var _ = Describe("Credential redaction (#2801)", func() {
 
 	// The masking holds for structured values too, not only strings.
 	It("UT-AF-2953-020: a credential-named key masks a nested value whole", func() {
-		out := security.RedactJSONPayload(`{"password":{"value":"hunter2","hint":"pw"}}`)
-		Expect(out).NotTo(ContainSubstring("hunter2"))
+		out := security.RedactJSONPayload(`{"password":{"value":"sample-value-1","hint":"pw"}}`)
+		Expect(out).NotTo(ContainSubstring("sample-value-1"))
 		var parsed map[string]any
 		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
 		Expect(parsed["password"]).To(Equal("[REDACTED]"))
