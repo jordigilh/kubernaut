@@ -474,6 +474,44 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(parsed["password"]).To(Equal("[REDACTED]"))
 	})
 
+	// Numbered suffixes bound colliding-key output: 1600 collisions must
+	// stay proportional, and a legitimate sibling named target#1 survives.
+	It("UT-AF-2953-022: colliding redacted keys use bounded numbered suffixes", func() {
+		payload := `{"user:hunter0@db.example.com":"v0","[CREDENTIAL_REDACTED]":"original-value"`
+		for i := 1; i < 1600; i++ {
+			payload += fmt.Sprintf(`,"user:hunter%d@db.example.com":"v%d"`, i, i)
+		}
+		payload += "}"
+		out := security.RedactJSONPayload(payload)
+		Expect(len(out)).To(BeNumerically("<", len(payload)*3),
+			"colliding-key output must stay proportional, not quadratic")
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed).To(HaveKey("[CREDENTIAL_REDACTED]"))
+		Expect(parsed).To(HaveKey("[CREDENTIAL_REDACTED]#1"),
+			"a legitimate sibling named target#1 must survive")
+		Expect(parsed["[CREDENTIAL_REDACTED]"]).To(Equal("original-value"),
+			"the original sibling's value must not be silently dropped")
+		Expect(parsed).To(HaveLen(1601), "no entry may be lost to collisions")
+	})
+
+	// A credential carrying an escaped whitespace byte evades the decoded
+	// pass but matches in encoded form; the whole leaf masks.
+	It("UT-AF-2953-023: an escaped-whitespace credential in a JSON value masks", func() {
+		out := security.RedactJSONPayload(`{"url":"user:pa\nssword@db.example.com"}`)
+		Expect(out).NotTo(ContainSubstring("ssword@db.example.com"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed["url"]).To(Equal("[REDACTED]"))
+	})
+
+	// Top-level string with escaped whitespace masks too.
+	It("UT-AF-2953-024: an escaped-whitespace credential in a top-level string masks", func() {
+		out := security.RedactJSONPayload(`"user:pa\nssword@db.example.com"`)
+		Expect(out).NotTo(ContainSubstring("ssword@db.example.com"))
+		Expect(out).To(ContainSubstring("[REDACTED]"))
+	})
+
 	// A secret hidden in a decoded-away duplicate key is removed by the
 	// re-marshal, never leaked.
 	It("UT-AF-2953-016: a secret in a discarded duplicate key is removed", func() {

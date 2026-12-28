@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"sort"
@@ -184,8 +185,8 @@ func RedactJSONPayload(text string) string {
 		return redactValue(text)
 	}
 	if s, ok := doc.(string); ok {
-		if redacted := redactValue(s); redacted != s {
-			return marshalJSON(redacted, text)
+		if rv, hit := redactJSONString(s); hit {
+			return marshalJSON(rv, text)
 		}
 		return text
 	}
@@ -293,7 +294,8 @@ func adaptStack(stack []*objFrame, tok json.Token) []*objFrame {
 // string leaf and every map key through the raw value-level pass. It reports
 // whether any redaction occurred; secret-free documents are returned to the
 // caller byte-identical. Renamed keys that collide with a sibling are
-// disambiguated with a #dup suffix so no entry is silently dropped.
+// disambiguated with numbered suffixes (#1, #2, ...) so no entry is silently
+// dropped and colliding output stays bounded.
 // Residual: a redacted document re-marshals with Go's sorted map-key order.
 func redactJSONValue(v any) bool {
 	switch t := v.(type) {
@@ -319,35 +321,53 @@ func redactJSONObject(obj map[string]any) bool {
 		}
 	}
 	if redacted {
-		keys := make([]string, 0, len(obj))
-		for k := range obj {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		renamed := make(map[string]any, len(obj))
-		for _, k := range keys {
-			rk := redactedKeys[k]
-			for _, exists := renamed[rk]; exists; {
-				rk += "#dup"
-				_, exists = renamed[rk]
-			}
-			renamed[rk] = obj[k]
-		}
-		for k := range obj {
-			delete(obj, k)
-		}
-		for k, v := range renamed {
-			obj[k] = v
-		}
+		renameRedactedKeys(obj, redactedKeys)
 	}
 	return redacted
+}
+
+// renameRedactedKeys renames every key through its redacted form, applying
+// numbered suffixes (#1, #2, ...) when siblings collide so no entry drops.
+func renameRedactedKeys(obj map[string]any, redactedKeys map[string]string) {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	renamed := make(map[string]any, len(obj))
+	nextSuffix := make(map[string]int, len(obj))
+	for _, k := range keys {
+		candidate := suffixCandidate(redactedKeys[k], nextSuffix, renamed)
+		nextSuffix[redactedKeys[k]]++
+		renamed[candidate] = obj[k]
+	}
+	for k := range obj {
+		delete(obj, k)
+	}
+	for k, v := range renamed {
+		obj[k] = v
+	}
+}
+
+// suffixCandidate returns the first non-colliding name for a redacted key.
+func suffixCandidate(rk string, nextSuffix map[string]int, renamed map[string]any) string {
+	for {
+		candidate := rk
+		if n, seen := nextSuffix[rk]; seen {
+			candidate = fmt.Sprintf("%s#%d", rk, n)
+		}
+		if _, exists := renamed[candidate]; !exists {
+			return candidate
+		}
+		nextSuffix[rk]++
+	}
 }
 
 func redactJSONArray(arr []any) bool {
 	redacted := false
 	for i, val := range arr {
 		if s, ok := val.(string); ok {
-			if rv := redactValue(s); rv != s {
+			if rv, hit := redactJSONString(s); hit {
 				arr[i] = rv
 				redacted = true
 			}
@@ -371,13 +391,35 @@ func redactJSONLeaf(obj map[string]any, k string, val any) bool {
 		return true
 	}
 	if s, ok := val.(string); ok {
-		if rv := redactValue(s); rv != s {
+		if rv, hit := redactJSONString(s); hit {
 			obj[k] = rv
 			return true
 		}
 		return false
 	}
 	return redactJSONValue(val)
+}
+
+// redactJSONString redacts one decoded JSON string value. It checks both the
+// decoded form and the JSON-encoded form: a credential carrying an escaped
+// whitespace byte (pa\nssword@host) hides from the whitespace-excluding
+// patterns in decoded form but matches in encoded form. Whole-leaf masking
+// when only the encoded form matches: partial redaction cannot map encoded
+// spans back to decoded bytes, and over-redaction is the safe direction.
+// Accepted-risk false positives: benign multi-line values whose encoded form
+// accidentally matches (e.g. Bearer abc\ndefgh) mask whole.
+func redactJSONString(s string) (string, bool) {
+	if rv := redactValue(s); rv != s {
+		return rv, true
+	}
+	encoded, err := json.Marshal(s)
+	if err != nil {
+		return s, false
+	}
+	if rv := redactValue(string(encoded)); rv != string(encoded) {
+		return redactedValue, true
+	}
+	return s, false
 }
 
 // isCredentialJSONKey reports whether a JSON object key names a credential.

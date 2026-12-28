@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/a2aproject/a2a-go/a2a"
@@ -424,11 +425,15 @@ var _ = Describe("Structured Approval Events in HandleWatch — TP-1398 (#1398)"
 		wc := newWatchClient(rr, rar)
 
 		queue := &bridgeQueue{}
-		ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-001", "ctx-it-2953", nil)
+		wctx, wcancel := context.WithTimeout(ctx, 30*time.Second)
+		defer wcancel()
+		ctx = launcher.WithEventBridge(wctx, queue, "task-it-2953-001", "ctx-it-2953", nil)
 
 		go func() {
-			time.Sleep(50 * time.Millisecond)
-			updateRRPhase(ctx, wc, "rr-1", "AwaitingApproval")
+			if !waitForWatchReady(queue, 10*time.Second) {
+				return
+			}
+			updateRRPhase(wctx, wc, "rr-1", "AwaitingApproval")
 		}()
 
 		result, err := tools.HandleWatch(ctx, wc, tools.WatchArgs{Namespace: "payments", Name: "rr-1"})
@@ -467,6 +472,29 @@ var _ = Describe("Structured Approval Events in HandleWatch — TP-1398 (#1398)"
 })
 
 const roundBDecidedBy = "operator@acme.com"
+
+// waitForWatchReady polls the bridge queue for the initial status
+	// emission HandleWatch sends before its watch loop starts — proof both
+	// watchers are registered before any fixture mutation.
+func waitForWatchReady(queue *bridgeQueue, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, evt := range queue.Events() {
+		tsu, ok := evt.(*a2a.TaskStatusUpdateEvent)
+		if !ok || len(tsu.Status.Message.Parts) == 0 {
+			continue
+		}
+		if text, ok := tsu.Status.Message.Parts[0].(a2a.TextPart); ok {
+			if strings.Contains(text.Text, "Watching remediation progress") {
+			return true
+			}
+		}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+	}
+
 
 // waitForRoundResolution polls the bridge queue until a resolved event names
 // the given round, bounding the wait by timeout.
@@ -528,12 +556,13 @@ func collectResolvedEvents(queue *bridgeQueue) []tools.ApprovalResolvedEventPayl
 }
 
 // runReplacementRoundWatch drives one HandleWatch over a same-name RAR
-// replacement: the worker advances the rounds, waits for round B's resolution
-// while the RR stays Executing, then finishes the watch at a terminal phase so
-// the resolution can only come from the RAR watch path. The worker reports
-// only errors (no assertions); an error cancels the watch context so the spec
-// fails promptly instead of waiting out the deadline.
-func runReplacementRoundWatch(ctx context.Context, wc crclient.WithWatch, queue *bridgeQueue, rarB *remediationv1.RemediationApprovalRequest, decideB bool) (tools.WatchResult, error) {
+// replacement: the worker polls for watch readiness, pins round A's decision
+// baseline (waiting for A's own resolution before replacing it), advances to
+// round B, waits for B's resolution while the RR stays Executing, then
+// finishes the watch at a terminal phase so the resolution can only come
+// from the RAR watch path. The worker reports only errors (no assertions);
+// an error cancels the watch context so the spec fails promptly.
+func runReplacementRoundWatch(ctx context.Context, wc crclient.WithWatch, queue *bridgeQueue, rarA, rarB *remediationv1.RemediationApprovalRequest, decideB bool) (tools.WatchResult, error) {
 	wctx, wcancel := context.WithTimeout(ctx, 30*time.Second)
 	defer wcancel()
 	client := wc.(crclient.Client)
@@ -541,7 +570,9 @@ func runReplacementRoundWatch(ctx context.Context, wc crclient.WithWatch, queue 
 
 	go func() {
 		err := func() error {
-			time.Sleep(50 * time.Millisecond)
+			if !waitForWatchReady(queue, 10*time.Second) {
+				return fmt.Errorf("watch readiness not observed before fixture updates")
+			}
 			existing := &remediationv1.RemediationApprovalRequest{}
 			if err := client.Get(wctx, crclient.ObjectKey{Namespace: "payments", Name: "rar-rr-1"}, existing); err != nil {
 				return err
@@ -552,7 +583,14 @@ func runReplacementRoundWatch(ctx context.Context, wc crclient.WithWatch, queue 
 				return err
 			}
 
-			time.Sleep(50 * time.Millisecond)
+			// Pin round A's decision baseline: its resolution event must land
+			// before the replacement, so the UID-reset guard is load-bearing
+			// (without it, B's resolution alone cannot satisfy the assertions).
+			aDecision := string(rarA.Status.Decision)
+			if !waitForRoundResolution(queue, "uid-round-a", aDecision, 10*time.Second) {
+				return fmt.Errorf("round A resolution not observed before the replacement")
+			}
+
 			if err := client.Delete(wctx, existing); err != nil {
 				return err
 			}
@@ -561,7 +599,6 @@ func runReplacementRoundWatch(ctx context.Context, wc crclient.WithWatch, queue 
 			}
 
 			if decideB {
-				time.Sleep(50 * time.Millisecond)
 				freshB := &remediationv1.RemediationApprovalRequest{}
 				if err := client.Get(wctx, crclient.ObjectKey{Namespace: "payments", Name: "rar-rr-1"}, freshB); err != nil {
 					return err
@@ -661,7 +698,7 @@ var _ = Describe("Approval-round replacement in HandleWatch — TP-2953 (#2955)"
 		queue := &bridgeQueue{}
 		ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-002", "ctx-it-2953-002", nil)
 
-		result, err := runReplacementRoundWatch(ctx, wc, queue, rarB, true)
+		result, err := runReplacementRoundWatch(ctx, wc, queue, rarA, rarB, true)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Status).To(Equal("completed"))
 
@@ -690,7 +727,7 @@ var _ = Describe("Approval-round replacement in HandleWatch — TP-2953 (#2955)"
 		queue := &bridgeQueue{}
 		ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-003", "ctx-it-2953-003", nil)
 
-		result, err := runReplacementRoundWatch(ctx, wc, queue, rarB, false)
+		result, err := runReplacementRoundWatch(ctx, wc, queue, rarA, rarB, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Status).To(Equal("completed"))
 
@@ -715,7 +752,7 @@ var _ = Describe("Approval-round replacement in HandleWatch — TP-2953 (#2955)"
 		queue := &bridgeQueue{}
 		ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-004", "ctx-it-2953-004", nil)
 
-		result, err := runReplacementRoundWatch(ctx, wc, queue, rarB, false)
+		result, err := runReplacementRoundWatch(ctx, wc, queue, rarA, rarB, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Status).To(Equal("completed"))
 
@@ -749,7 +786,7 @@ var _ = Describe("Approval-round replacement in HandleWatch — TP-2953 (#2955)"
 		ctx = launcher.WithEventBridge(ctx, queue, "task-it-2953-005", "ctx-it-2953-005", nil)
 
 		started := time.Now()
-		_, err := runReplacementRoundWatch(ctx, wc, queue, rarB, true)
+		_, err := runReplacementRoundWatch(ctx, wc, queue, rarA, rarB, true)
 		Expect(err).To(MatchError(ContainSubstring("injected round-B create failure")))
 		Expect(time.Since(started)).To(BeNumerically("<", 20*time.Second),
 			"the spec must fail on the worker's error, not on the watch deadline")
