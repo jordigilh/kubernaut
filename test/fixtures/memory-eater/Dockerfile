@@ -12,9 +12,10 @@
 # (`sh -c 'cat /sys/fs/cgroup/memory.max ...'`) inside the memory-eater
 # container, so the image must carry a POSIX shell, cat, and test.
 #
-# Build and push (multi-arch, matching test/fixtures/job/build-and-push.sh):
-#   podman build --platform linux/amd64,linux/arm64 -t quay.io/kubernaut-cicd/memory-eater:1.0 .
-#   podman push quay.io/kubernaut-cicd/memory-eater:1.0
+# Build and push (multi-arch, via this directory's build-and-push.sh,
+# mirroring test/fixtures/job/build-and-push.sh):
+#   ./build-and-push.sh              # multi-arch + push
+#   ./build-and-push.sh --local      # current arch only, no push
 
 FROM golang:1.26-alpine AS build
 COPY main.go /src/main.go
