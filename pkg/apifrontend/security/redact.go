@@ -338,7 +338,6 @@ func renameRedactedKeys(obj map[string]any, redactedKeys map[string]string) {
 	nextSuffix := make(map[string]int, len(obj))
 	for _, k := range keys {
 		candidate := suffixCandidate(redactedKeys[k], nextSuffix, renamed)
-		nextSuffix[redactedKeys[k]]++
 		renamed[candidate] = obj[k]
 	}
 	for k := range obj {
@@ -356,10 +355,10 @@ func suffixCandidate(rk string, nextSuffix map[string]int, renamed map[string]an
 		if n, seen := nextSuffix[rk]; seen {
 			candidate = fmt.Sprintf("%s#%d", rk, n)
 		}
+		nextSuffix[rk]++
 		if _, exists := renamed[candidate]; !exists {
 			return candidate
 		}
-		nextSuffix[rk]++
 	}
 }
 
@@ -409,17 +408,19 @@ func redactJSONLeaf(obj map[string]any, k string, val any) bool {
 // Accepted-risk false positives: benign multi-line values whose encoded form
 // accidentally matches (e.g. Bearer abc\ndefgh) mask whole.
 func redactJSONString(s string) (string, bool) {
+	decodedHit := false
 	if rv := redactValue(s); rv != s {
-		return rv, true
+		s = rv
+		decodedHit = true
 	}
 	encoded, err := json.Marshal(s)
 	if err != nil {
-		return s, false
+		return s, decodedHit
 	}
 	if rv := redactValue(string(encoded)); rv != string(encoded) {
 		return redactedValue, true
 	}
-	return s, false
+	return s, decodedHit
 }
 
 // isCredentialJSONKey reports whether a JSON object key names a credential.
