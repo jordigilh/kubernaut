@@ -148,10 +148,11 @@ func (f *fakeKeycloakAdmin) handleScopeBodyPUT(w http.ResponseWriter, path, body
 	}
 	for i, scope := range f.state.scopes {
 		if scope["id"] == scopeID {
-			// Reject BEFORE mutating state: a rejected PUT must leave the
-			// stored scope untouched so the failure is unambiguous.
+			// Reject BEFORE mutating state or recording the wire body: a
+			// rejected PUT must leave both the stored scope and the
+			// executor-asserted PUT log untouched so the failure is
+			// unambiguous.
 			if _, carriedMappers := updated["protocolMappers"]; carriedMappers {
-				f.scopePUTBodies = append(f.scopePUTBodies, body)
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"error":"protocolMappers are ignored on scope PUT"}`))
 				return
