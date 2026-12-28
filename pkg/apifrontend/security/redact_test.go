@@ -442,8 +442,8 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
 	})
 
-	// A credential-named key masks its value whole, mirroring RedactMap;
-	// usage counters that merely CONTAIN a credential word survive.
+	// A credential-named key masks its value whole; usage counters that
+	// merely CONTAIN a credential word survive.
 	It("UT-AF-2953-019: a credential-named key masks its value", func() {
 		out := security.RedactJSONPayload(`{"api_key":"hunter2","access_token":"at-secret-1","db_password":"pw","user_token":"ut","x-api-key":"xk","note":"api_key mention in prose","total_tokens":1500,"prompt_tokens":42}`)
 		Expect(out).NotTo(ContainSubstring("hunter2"))

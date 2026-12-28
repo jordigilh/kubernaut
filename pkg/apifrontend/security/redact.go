@@ -153,9 +153,12 @@ func RedactText(v string) string {
 // RedactJSONPayload redacts a JSON document value-by-value: every string leaf
 // is redacted in isolation, so a credential shape cannot bind across string
 // boundaries (a bare-colon timestamp value before an email-shaped value stays
-// two distinct values). A value under a credential-named key (suffix match on
-// the compact vocabulary — usage counters like total_tokens survive) masks
-// whole, mirroring RedactMap; other non-string leaves pass through untouched. Text
+// two distinct values). A value under a credential-named key masks whole:
+// suffix match on the compact vocabulary — a deliberate narrowing of
+// RedactMap's substring containment that keeps usage counters
+// (total_tokens/prompt_tokens) intact; leading-component compound keys
+// (password_hash) are a documented residual covered only when their value is
+// credential-shaped. Other non-string leaves pass through untouched. Text
 // that fails the JSON guards — invalid UTF-8, a decode error, or trailing
 // tokens after the first value — falls back to the raw RedactText pass
 // unchanged. A duplicate-key scan runs only when the walk found nothing
