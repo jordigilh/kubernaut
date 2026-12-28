@@ -333,6 +333,9 @@ type GetApprovalRequestResult struct {
 	TimeRemaining          string                                               `json:"time_remaining,omitempty"`
 	Expired                bool                                                 `json:"expired"`
 	ParentEvidence         *ParentEvidence                                      `json:"parent_evidence,omitempty"`
+	// RARUid + ArmedAt identify the approval round (DD-AF-027).
+	RARUid  string `json:"rar_uid,omitempty"`
+	ArmedAt string `json:"armed_at,omitempty"`
 	// ReviewToken binds a later decision to exactly this RAR instance and
 	// reviewed spec content (#2760, DD-AF-018). kubernaut_approve requires it.
 	ReviewToken string `json:"review_token"`
@@ -444,6 +447,8 @@ func HandleGetApprovalRequest(ctx context.Context, client crclient.Client, args 
 		DecidedAt:              display.decidedAt,
 		TimeRemaining:          snapshot.Status.TimeRemaining,
 		Expired:                snapshot.Status.Expired,
+		RARUid:                 string(snapshot.UID),
+		ArmedAt:                approvalArmedAt(snapshot.Status.CreatedAt),
 		ReviewToken:            reviewToken,
 	}
 	if args.IncludeParentEvidence {

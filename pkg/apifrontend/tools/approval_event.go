@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
@@ -28,7 +30,10 @@ import (
 // kubernaut_watch detects AwaitingApproval. The console uses this to
 // render a rich approval card with Approve/Decline buttons.
 type ApprovalRequestEventPayload struct {
-	Name                   string                       `json:"name"`
+	Name string `json:"name"`
+	// RARUid + ArmedAt identify the approval round (DD-AF-027).
+	RARUid                 string                       `json:"rarUid,omitempty"`
+	ArmedAt                string                       `json:"armedAt,omitempty"`
 	Namespace              string                       `json:"namespace"`
 	RemediationRequestName string                       `json:"remediationRequestName"`
 	RCAConfidence          *float64                     `json:"rcaConfidence,omitempty"`
@@ -80,7 +85,10 @@ type ApprovalPolicyPayload struct {
 // TaskStatusUpdateEvent with metadata.type="approval_request_resolved"
 // when the RAR decision is made or expires.
 type ApprovalResolvedEventPayload struct {
-	Name             string                           `json:"name"`
+	Name string `json:"name"`
+	// RARUid + ArmedAt identify the approval round (DD-AF-027).
+	RARUid           string                           `json:"rarUid,omitempty"`
+	ArmedAt          string                           `json:"armedAt,omitempty"`
 	Decision         string                           `json:"decision"`
 	DecidedBy        string                           `json:"decidedBy,omitempty"`
 	DecidedAt        string                           `json:"decidedAt,omitempty"`
@@ -95,12 +103,23 @@ type ApprovalWorkflowOverridePayload struct {
 	Rationale    string                        `json:"rationale,omitempty"`
 }
 
+// approvalArmedAt renders the RAR status.createdAt arming timestamp in the
+// canonical UTC wire form; empty when the arming timestamp is unset.
+func approvalArmedAt(createdAt *metav1.Time) string {
+	if createdAt == nil {
+		return ""
+	}
+	return createdAt.UTC().Format(time.RFC3339)
+}
+
 // MarshalApprovalRequestPayload extracts RAR spec fields from a typed
 // RemediationApprovalRequest and returns a JSON string suitable for
 // EmitStructuredMeta emission.
 func MarshalApprovalRequestPayload(rar *remediationv1.RemediationApprovalRequest) (string, error) {
 	payload := ApprovalRequestEventPayload{
 		Name:                   rar.Name,
+		RARUid:                 string(rar.UID),
+		ArmedAt:                approvalArmedAt(rar.Status.CreatedAt),
 		Namespace:              rar.Namespace,
 		RemediationRequestName: rar.Spec.RemediationRequestRef.Name,
 		RCAConfidence:          rar.Spec.RCAConfidence,
@@ -159,6 +178,8 @@ func MarshalApprovalRequestPayload(rar *remediationv1.RemediationApprovalRequest
 func MarshalApprovalResolvedPayload(rar *remediationv1.RemediationApprovalRequest) (string, error) {
 	payload := ApprovalResolvedEventPayload{
 		Name:            rar.Name,
+		RARUid:          string(rar.UID),
+		ArmedAt:         approvalArmedAt(rar.Status.CreatedAt),
 		Decision:        string(rar.Status.Decision),
 		DecidedBy:       rar.Status.DecidedBy,
 		DecisionMessage: rar.Status.DecisionMessage,
