@@ -1430,7 +1430,9 @@ spec:
 // trigger an OOMKill event. The event-exporter picks up this event and forwards
 // it to Gateway, starting the full remediation pipeline.
 //
-// Image: us-central1-docker.pkg.dev/genuine-flight-317411/devel/memory-eater:1.0
+// Image: quay.io/kubernaut-cicd/memory-eater:1.0 (source: test/fixtures/memory-eater;
+// the original us-central1-docker.pkg.dev image was deleted from its registry
+// with no surviving source, so the fixture is now repo-owned and reproducible)
 //
 // Parameters:
 //   - targetNamespace: Namespace with kubernaut.ai/managed=true label
@@ -1478,17 +1480,22 @@ spec:
       automountServiceAccountToken: false
       containers:
       - name: %[1]s
-        image: us-central1-docker.pkg.dev/genuine-flight-317411/devel/memory-eater:1.0
+        image: quay.io/kubernaut-cicd/memory-eater:1.0
         imagePullPolicy: IfNotPresent
         # Positional args: initial_memory initial_duration target_memory target_duration hold_duration
-        # Consumes 40Mi for 1s, then grows to 60Mi over 1s. With memLimit < 60Mi
-        # (the default 50Mi caller), the OOM-kill happens during the growth
-        # phase, before hold_duration is ever reached, so hold_duration has no
-        # effect on triggering the initial OOMKill.
+        # Consumes 40Mi for 1s, then grows to 60Mi over 1s. The OOMKill
+        # boundary is target_memory plus the binary's Go runtime RSS
+        # overhead (probe-verified ~4-5Mi on linux/amd64; same runtime on
+        # arm64 with comparable overhead): memLimit < ~65Mi (the default
+        # 50Mi caller) OOM-kills during the growth phase, before
+        # hold_duration is ever reached, so hold_duration has no effect on
+        # triggering the initial OOMKill. CONTRACT for callers that need
+        # the pod HEALTHY: keep memLimit >= target_memory + 8Mi of margin.
         #
         # Issue #1542 follow-up (E2E-FP-118-001): hold_duration was previously
         # "0", which -- once a real fix (e.g. oomkill-increase-memory-v1) lifts
-        # memLimit above 60Mi -- makes the process exit successfully right
+        # memLimit above ~65Mi (60Mi target + runtime overhead) -- makes the
+        # process exit successfully right
         # after reaching target memory (~2s lifecycle), so the container
         # perpetually restart-loops even though the underlying OOM is fixed.
         # EM's one-shot post-remediation health check then samples the pod at
@@ -1515,8 +1522,12 @@ spec:
 // usage (>=90% of limit) WITHOUT triggering OOMKill. This is used by the AlertManager
 // E2E test where the signal source is a Prometheus MemoryExceedsLimit alert, not a K8s event.
 //
-// The pod consumes 92Mi with a 100Mi limit (92% usage), staying above the 90% threshold
-// in the Prometheus alert rule while remaining within the OOMKill boundary.
+// The pod consumes 88Mi of data with a 100Mi limit. The fixture binary is a Go
+// program with ~5Mi runtime RSS overhead (probe-verified on Linux: 88Mi target ->
+// ~93Mi working set), so 88Mi of data lands at ~93% working-set usage — above the
+// 90% threshold in the Prometheus alert rule while keeping a real OOMKill margin.
+// (The original C-era image assumed near-zero overhead at 92Mi; the Go replica
+// recalibrates the target so the safety margin is preserved.)
 // Hold duration is 300s, giving Prometheus ample time to scrape and alert to fire.
 func DeployMemoryEaterHighUsage(ctx context.Context, targetNamespace, kubeconfigPath string, writer io.Writer) error {
 	_, _ = fmt.Fprintf(writer, "  🐛 Deploying memory-eater (high usage, no OOMKill) in namespace %s...\n", targetNamespace)
@@ -1543,13 +1554,14 @@ spec:
       automountServiceAccountToken: false
       containers:
       - name: memory-eater
-        image: us-central1-docker.pkg.dev/genuine-flight-317411/devel/memory-eater:1.0
+        image: quay.io/kubernaut-cicd/memory-eater:1.0
         imagePullPolicy: IfNotPresent
         # Positional args: initial_memory initial_duration target_memory target_duration hold_duration
-        # Consumes 50Mi initially for 2s, then grows to 92Mi over 5s, then holds for 300s.
-        # With 100Mi limit, 92Mi = 92%% usage — above the 90%% Prometheus alert threshold
-        # but safely below OOMKill. This gives Prometheus time to scrape and fire the alert.
-        args: ["50Mi", "2", "92Mi", "5", "300"]
+        # Consumes 50Mi initially for 2s, then grows to 88Mi over 5s, then holds for 300s.
+        # With 100Mi limit and the binary's ~5Mi Go runtime overhead, 88Mi of data is
+        # ~93%% working-set usage — above the 90%% Prometheus alert threshold with a
+        # real OOMKill margin. This gives Prometheus time to scrape and fire the alert.
+        args: ["50Mi", "2", "88Mi", "5", "300"]
         resources:
           limits:
             memory: "100Mi"

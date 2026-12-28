@@ -34,7 +34,11 @@ import (
 var _ = Describe("E2E-FLEET-004 [AC-6]: RO creates RR with clusterID and routes to fleet-aware workflow (BR-INTEGRATION-054)", Label("fleet"), func() {
 	It("should route alert with cluster_id to a workflow that respects cluster scope", func() {
 		targetNS := fleetWorkloadNamespace("fleet-routing")
-		deployFleetMemoryEater("memory-eater", targetNS, remoteKubeconfigPath, remoteK8sClient, "64Mi", "20Mi")
+		// 96Mi keeps a healthy-pod margin above the 60Mi target + the
+		// fixture binary's ~4-5Mi runtime overhead (DeployMemoryEaterNamed's
+		// boundary contract); the pre-replica 64Mi sat inside the overhead
+		// band and crash-looped the alert target.
+		deployFleetMemoryEater("memory-eater", targetNS, remoteKubeconfigPath, remoteK8sClient, "96Mi", "20Mi")
 		payload := buildPrometheusAlertWithClusterInNamespace("FleetRouting", "critical",
 			"memory-eater", targetNS, "remote-cluster")
 

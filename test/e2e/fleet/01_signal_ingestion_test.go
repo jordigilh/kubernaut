@@ -125,8 +125,12 @@ var _ = Describe("E2E-FLEET-001 [AC-4]: Signal ingestion with cluster_id creates
 var _ = Describe("E2E-FLEET-002 [AC-3]: Cluster-scoped dedup produces distinct fingerprints (BR-INTEGRATION-054)", Label("fleet"), func() {
 	It("should produce different RRs for same resource on different clusters", func() {
 		targetNS := fleetWorkloadNamespace("fleet-dedup")
+		// 96Mi keeps a healthy-pod margin above the 60Mi target + the
+		// fixture binary's ~4-5Mi runtime overhead (DeployMemoryEaterNamed's
+		// boundary contract); the pre-replica 64Mi sat inside the overhead
+		// band and crash-looped the alert target.
 		Expect(infrastructure.DeployMemoryEaterNamed(ctx, "memory-eater", targetNS,
-			remoteKubeconfigPath, "64Mi", "20Mi", GinkgoWriter)).To(Succeed())
+			remoteKubeconfigPath, "96Mi", "20Mi", GinkgoWriter)).To(Succeed())
 		DeferCleanup(func() {
 			dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "memory-eater", Namespace: targetNS}}
 			_ = remoteK8sClient.Delete(context.Background(), dep)
