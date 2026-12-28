@@ -52,7 +52,10 @@ func parseMem(s string) (int, error) {
 			if err != nil {
 				return 0, err
 			}
-			if v < 0 || v > (1<<31-1)/suffix.m {
+			// Compare in int64 so the check is 32-bit-portable: the product
+			// v * suffix.m must fit the platform int (strconv already bounds
+			// v to int range; the multiplication is the remaining hazard).
+			if v < 0 || int64(v) > int64((1<<31-1))/int64(suffix.m) {
 				return 0, fmt.Errorf("memory value %q out of range", s)
 			}
 			return v * suffix.m, nil

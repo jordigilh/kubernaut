@@ -434,8 +434,8 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 		}
 		// Every group in the filter is a genuine rule+path+value conjunction;
 		// the exact count is a tripwire: any retriage change must consciously
-		// update it. 11 named groups + 146 retriaged live-configuration groups
-		// (the Keycloak bootstrap-credential history group added one).
+		// update it. 11 named groups + 145 retriaged live-configuration groups
+		// + 1 history-scoped group (the Keycloak bootstrap-credential entry).
 		allGroups := splitFilterGroups(config.Filter)
 		Expect(allGroups).To(HaveLen(157), "scoped allowance group count changed; retriage consciously and update")
 		for _, group := range allGroups {
