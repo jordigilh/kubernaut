@@ -419,7 +419,8 @@ var _ = Describe("Realm body reconciliation malformed-shape fail-closed (UT-INFR
 			"a malformed fixture protocolMappers must error, never silently skip mapper convergence")
 	})
 
-	It("errors when the live realm holds duplicate mapper names", func() {		fixture, err := parseRealmReconcileFixture([]byte(`{"clientScopes":[{
+	It("errors when the live realm holds duplicate mapper names", func() {
+		fixture, err := parseRealmReconcileFixture([]byte(`{"clientScopes":[{
 			"name": "s", "protocolMappers": [
 				{"name": "m", "protocol": "openid-connect", "protocolMapper": "x", "config": {}}
 			]}]}`))

@@ -318,7 +318,10 @@ func (p *realmReconcilePlan) convergeScopeMappers(scopeName string, fxMappers, l
 		fixtureNames[name] = struct{}{}
 		liveMapper, ok := liveByName[name]
 		if !ok {
-			body, err := json.Marshal(fxMapper)
+			// Strip any fixture-declared id: Keycloak assigns the mapper id on
+			// create, same server-ownership rule the update path enforces.
+			createBody := mergeObjects(nil, fxMapper, "id")
+			body, err := json.Marshal(createBody)
 			if err != nil {
 				return fmt.Errorf("marshaling fixture mapper %q on client scope %q: %w", name, scopeName, err)
 			}
