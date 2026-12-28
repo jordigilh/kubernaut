@@ -153,8 +153,9 @@ func RedactText(v string) string {
 // RedactJSONPayload redacts a JSON document value-by-value: every string leaf
 // is redacted in isolation, so a credential shape cannot bind across string
 // boundaries (a bare-colon timestamp value before an email-shaped value stays
-// two distinct values). Non-string leaves pass through untouched. A string
-// value under a credential-named key masks whole, mirroring RedactMap. Text
+// two distinct values). A value under a credential-named key (exact
+// separator-stripped match — usage counters like total_tokens survive) masks
+// whole, mirroring RedactMap; other non-string leaves pass through untouched. Text
 // that fails the JSON guards — invalid UTF-8, a decode error, or trailing
 // tokens after the first value — falls back to the raw RedactText pass
 // unchanged. A duplicate-key scan runs only when the walk found nothing
@@ -355,7 +356,7 @@ func redactJSONArray(arr []any) bool {
 }
 
 func redactJSONLeaf(obj map[string]any, k string, val any) bool {
-	if isSensitiveKey(k) {
+	if isCredentialJSONKey(k) {
 		if s, ok := val.(string); ok {
 			if s != "" {
 				obj[k] = redactedValue
@@ -375,6 +376,27 @@ func redactJSONLeaf(obj map[string]any, k string, val any) bool {
 	}
 	return redactJSONValue(val)
 }
+
+// isCredentialJSONKey reports whether a JSON object key names a credential.
+// Exact match on the separator-stripped key, NOT the substring containment
+// isSensitiveKey uses: usage counters like total_tokens must survive the
+// walk even though they contain "token".
+func isCredentialJSONKey(k string) bool {
+	normalized := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(k))
+	_, ok := credentialJSONKeys[normalized]
+	return ok
+}
+
+// credentialJSONKeys is the walk's exact-match vocabulary, derived from
+// credentialKeyAlternation with separators stripped so api_key and api-key
+// both match.
+var credentialJSONKeys = func() map[string]struct{} {
+	m := map[string]struct{}{}
+	for _, alt := range strings.Split(credentialKeyAlternation, "|") {
+		m[strings.NewReplacer("-", "", "_", "").Replace(alt)] = struct{}{}
+	}
+	return m
+}()
 
 // redactValue applies value-level pattern matching to detect and redact
 // embedded secrets regardless of the map key.

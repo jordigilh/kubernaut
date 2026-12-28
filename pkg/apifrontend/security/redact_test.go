@@ -442,13 +442,16 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
 	})
 
-	// A credential-named key masks its value whole, mirroring RedactMap.
+	// A credential-named key masks its value whole, mirroring RedactMap;
+	// usage counters that merely CONTAIN a credential word survive.
 	It("UT-AF-2953-019: a credential-named key masks its value", func() {
-		out := security.RedactJSONPayload(`{"api_key":"hunter2","note":"api_key mention in prose"}`)
+		out := security.RedactJSONPayload(`{"api_key":"hunter2","note":"api_key mention in prose","total_tokens":1500}`)
 		Expect(out).NotTo(ContainSubstring("hunter2"))
 		var parsed map[string]any
 		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
 		Expect(parsed["api_key"]).To(Equal("[REDACTED]"))
+		Expect(parsed["total_tokens"]).To(Equal(float64(1500)),
+			"a usage counter that contains 'token' must survive the walk")
 	})
 
 	// The masking holds for structured values too, not only strings.
