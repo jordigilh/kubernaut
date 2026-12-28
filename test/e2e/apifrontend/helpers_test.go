@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -449,6 +450,19 @@ type retryOn429Transport struct {
 	baseDelay  time.Duration
 }
 
+// retryAfterWait converts a Retry-After header to a wait duration. Values
+// whose seconds-to-nanoseconds conversion overflows time.Duration are
+// rejected: the multiplication wraps negative, time.After fires
+// immediately, and the retry pacing is defeated. Mirrors the bound in
+// kubernaut/test/shared/auth.retryDelay (UT-AUTH-RETRY-001).
+func retryAfterWait(ra string, fallback time.Duration) time.Duration {
+	secs, err := strconv.Atoi(ra)
+	if ra != "" && err == nil && secs > 0 && int64(secs) <= math.MaxInt64/int64(time.Second) {
+		return time.Duration(secs) * time.Second
+	}
+	return fallback
+}
+
 func (t *retryOn429Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	delay := t.baseDelay
 	const maxDelay = 4 * time.Second
@@ -466,9 +480,7 @@ func (t *retryOn429Transport) RoundTrip(req *http.Request) (*http.Response, erro
 
 		wait := delay
 		if ra := resp.Header.Get("Retry-After"); ra != "" {
-			if secs, parseErr := strconv.Atoi(ra); parseErr == nil && secs > 0 {
-				wait = time.Duration(secs) * time.Second
-			}
+			wait = retryAfterWait(ra, delay)
 		}
 		select {
 		case <-req.Context().Done():

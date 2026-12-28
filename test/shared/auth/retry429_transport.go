@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -119,10 +120,16 @@ func installReplayableRequestBody(req *http.Request) error {
 	return nil
 }
 
+// maxRetryAfterSeconds is the largest whole-second Retry-After whose
+// nanosecond conversion fits time.Duration; above it the multiplication
+// wraps negative and time.After would fire immediately, defeating the
+// retry pacing. Overflow values fall back to the caller's delay.
+const maxRetryAfterSeconds = math.MaxInt64 / int64(time.Second)
+
 func retryDelay(resp *http.Response, defaultDelay time.Duration) time.Duration {
 	ra := resp.Header.Get("Retry-After")
 	secs, err := strconv.Atoi(ra)
-	if ra != "" && err == nil && secs > 0 {
+	if ra != "" && err == nil && secs > 0 && int64(secs) <= maxRetryAfterSeconds {
 		return time.Duration(secs) * time.Second
 	}
 	return defaultDelay
