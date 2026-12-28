@@ -459,6 +459,13 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(parsed).To(HaveLen(2), "no sibling entry may be silently dropped")
 		Expect(parsed).To(HaveKey("[CREDENTIAL_REDACTED]"))
 	})
+
+	// Duplicate detection survives container-valued entries.
+	It("UT-AF-2953-018: a duplicate after a nested-object value is detected", func() {
+		out := security.RedactJSONPayload(`{"data":{"x":1},"key":"user:pass@db.example.com","key":"ok"}`)
+		Expect(out).NotTo(ContainSubstring("pass@db.example.com"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
 })
 
 var _ = Describe("RedactError", func() {

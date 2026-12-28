@@ -256,7 +256,9 @@ func trackToken(stack []*objFrame, tok json.Token) bool {
 	return false
 }
 
-// adaptStack pushes or pops a frame per structural delimiter.
+// adaptStack pushes or pops a frame per structural delimiter. Popping back
+// to a parent object frame ends a value (scalar or container), so the parent
+// expects a key again.
 func adaptStack(stack []*objFrame, tok json.Token) []*objFrame {
 	d, ok := tok.(json.Delim)
 	if !ok {
@@ -269,7 +271,12 @@ func adaptStack(stack []*objFrame, tok json.Token) []*objFrame {
 		return append(stack, &objFrame{isArray: true})
 	case '}', ']':
 		if len(stack) > 0 {
-			return stack[:len(stack)-1]
+			stack = stack[:len(stack)-1]
+		}
+		if len(stack) > 0 {
+			if parent := stack[len(stack)-1]; !parent.isArray {
+				parent.expectK = true
+			}
 		}
 	}
 	return stack
