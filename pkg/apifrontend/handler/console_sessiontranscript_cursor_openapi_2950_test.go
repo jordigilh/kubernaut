@@ -46,7 +46,11 @@ var _ = Describe("IT-AF-2950-OPENAPI: cursor contract conformance", func() {
 				Expect(param.Value.In).To(Equal("query"))
 				Expect(param.Value.Required).To(BeFalse())
 				Expect(param.Value.Schema).NotTo(BeNil())
-				Expect(param.Value.Schema.Value).NotTo(BeNil())
+				// The param must carry the named schema (DD-AF-026): the
+				// wire shape lives on TranscriptCursor, never inline —
+				// message_id stays fully opaque.
+				Expect(param.Value.Schema.Ref).To(Equal("#/components/schemas/TranscriptCursor"),
+					"the cursor param must reference the named TranscriptCursor schema")
 				// The pinned SI-10 shape: dropping or loosening the
 				// pattern must fail here, not surface to the console
 				// adapter as an unbounded string.
