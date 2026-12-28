@@ -330,8 +330,8 @@ var _ = Describe("Realm body reconciliation plan stale-forward (UT-INFRA-2956-00
 
 // UT-INFRA-2956-002 [BR-PLATFORM-014][DD-TEST-021]: representation noise —
 // server ids, server-added mapper config defaults, and mapper reordering —
-// must yield an empty plan; a naive body diff false-positives on every setup
-// rerun (the #2948 decline rationale this issue exists to answer).
+// must yield an empty plan; a naive body diff false-positives on every
+// setup rerun and fails the demo bring-up for drift that does not exist.
 var _ = Describe("Realm body reconciliation noise immunity (UT-INFRA-2956-002)", func() {
 	It("returns an empty plan when live differs only by server-populated fields", func() {
 		fixture := bodyDriftFixture()
