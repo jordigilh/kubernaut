@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -58,7 +59,6 @@ func NewRetryOn429Transport(base http.RoundTripper) *RetryOn429Transport {
 // RoundTrip implements http.RoundTripper.
 func (t *RetryOn429Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	delay := t.baseDelay
-	const maxDelay = 4 * time.Second
 
 	// Snapshot the request body so POST/PUT/PATCH retries can replay it.
 	// Ogen-generated clients don't set GetBody, so the standard
@@ -97,8 +97,8 @@ func (t *RetryOn429Transport) RoundTrip(req *http.Request) (*http.Response, erro
 		}
 
 		delay *= 2
-		if delay > maxDelay {
-			delay = maxDelay
+		if delay > retry429MaxWait {
+			delay = retry429MaxWait
 		}
 	}
 }
@@ -119,11 +119,27 @@ func installReplayableRequestBody(req *http.Request) error {
 	return nil
 }
 
+// retry429MaxWait bounds both the doubling backoff and any honored
+// Retry-After header: this transport absorbs transient rate-limiter
+// rejections, it must never park a test on a multi-year time.After no
+// matter what the server claims.
+const retry429MaxWait = 4 * time.Second
+
 func retryDelay(resp *http.Response, defaultDelay time.Duration) time.Duration {
-	ra := resp.Header.Get("Retry-After")
-	secs, err := strconv.Atoi(ra)
-	if ra != "" && err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
+	// ParseInt (not Atoi): the parse must behave identically on 32- and
+	// 64-bit hosts so the boundary contract is platform-independent.
+	secs, err := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64)
+	if err != nil || secs <= 0 {
+		return defaultDelay
 	}
-	return defaultDelay
+	// Above MaxInt64/1e9 the nanosecond conversion wraps negative and
+	// time.After fires immediately; fall back instead.
+	if secs > math.MaxInt64/int64(time.Second) {
+		return defaultDelay
+	}
+	wait := time.Duration(secs) * time.Second
+	if wait > retry429MaxWait {
+		wait = retry429MaxWait
+	}
+	return wait
 }
