@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -309,14 +310,19 @@ func redactJSONObject(obj map[string]any) bool {
 		}
 	}
 	if redacted {
+		keys := make([]string, 0, len(obj))
+		for k := range obj {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
 		renamed := make(map[string]any, len(obj))
-		for k, val := range obj {
+		for _, k := range keys {
 			rk := redactValue(k)
 			for _, exists := renamed[rk]; exists; {
 				rk += "#dup"
 				_, exists = renamed[rk]
 			}
-			renamed[rk] = val
+			renamed[rk] = obj[k]
 		}
 		for k := range obj {
 			delete(obj, k)
