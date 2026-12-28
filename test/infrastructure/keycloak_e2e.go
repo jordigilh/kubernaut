@@ -337,6 +337,18 @@ func ExchangeKeycloakToken(kubeconfigPath, tokenEndpoint, requesterClientID, req
 	return tokenResp.AccessToken, nil
 }
 
+// keycloakBootstrapAdminUsername/Password feed both the Keycloak pod's
+// KC_BOOTSTRAP_ADMIN_* env values and the persistent-path reconciler's
+// master-realm password grant. Keycloak honors these env values only when
+// bootstrapping a fresh database; on a retained PVC the effective password
+// is whatever the FIRST bootstrap wrote, so if these constants ever change,
+// re-bootstrap the realm (delete the keycloak-data PVC) or the reconciler
+// must keep using the original password.
+const (
+	keycloakBootstrapAdminUsername = "admin"
+	keycloakBootstrapAdminPassword = "admin"
+)
+
 // DeployKeycloakInfra deploys Keycloak (with the kubernaut-demo realm
 // pre-imported) and waits for it to be ready. This is the exported entry
 // point for the FMC E2E lane, replacing DeployDexInfra so that kube-mcp-server
@@ -357,7 +369,19 @@ func DeployKeycloakInfra(ctx context.Context, namespace, kubeconfigPath string, 
 	if err := deployKeycloakInNamespace(ctx, namespace, kubeconfigPath, persistent, writer); err != nil {
 		return err
 	}
-	return waitForKeycloakReady(ctx, kubeconfigPath, hostPort, writer)
+	if err := waitForKeycloakReady(ctx, kubeconfigPath, hostPort, writer); err != nil {
+		return err
+	}
+	// [BR-PLATFORM-014]: --import-realm runs IGNORE_EXISTING on
+	// the persistent path, so a retained realm never sees fixture grant
+	// changes; converge the live realm to the fixture after readiness. The
+	// ephemeral lanes (persistent=false) always import fresh and skip this.
+	if persistent {
+		if err := reconcilePersistentDemoRealm(ctx, hostPort, kubeconfigPath, writer); err != nil {
+			return fmt.Errorf("persistent demo realm reconciliation failed: %w", err)
+		}
+	}
+	return nil
 }
 
 // deployKeycloakInNamespace deploys Keycloak as an OIDC provider + RFC 8693
@@ -456,9 +480,9 @@ metadata:
         args: ["start-dev", "--import-realm"]
         env:
         - name: KC_BOOTSTRAP_ADMIN_USERNAME
-          value: "admin"
+          value: "%[8]s"
         - name: KC_BOOTSTRAP_ADMIN_PASSWORD
-          value: "admin"
+          value: "%[9]s"
         - name: KC_HTTPS_CERTIFICATE_FILE
           value: /etc/keycloak-tls/tls.crt
         - name: KC_HTTPS_CERTIFICATE_KEY_FILE
@@ -522,7 +546,7 @@ spec:
     nodePort: 30557
   selector:
     app: keycloak
-`, pvcBlock, namespace, indentPEM(keycloakRealmDemoJSON), annotationsBlock, keycloakImage, dataVolumeMount, dataVolume)
+`, pvcBlock, namespace, indentPEM(keycloakRealmDemoJSON), annotationsBlock, keycloakImage, dataVolumeMount, dataVolume, keycloakBootstrapAdminUsername, keycloakBootstrapAdminPassword)
 
 	cmd := exec.CommandContext(ctx, "kubectl", "apply", "--kubeconfig", kubeconfigPath, "-f", "-")
 	cmd.Stdin = strings.NewReader(manifest)

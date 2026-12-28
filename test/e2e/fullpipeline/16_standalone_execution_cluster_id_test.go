@@ -48,8 +48,12 @@ var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "e2e-2390-snapshot-secret", Namespace: infrastructure.ExecutionNamespace},
 			StringData: map[string]string{"marker": "metadata-only"},
 		})).To(Succeed())
+		// 96Mi keeps a healthy-pod margin above the 60Mi target + the
+		// fixture binary's ~4-5Mi runtime overhead (DeployMemoryEaterNamed's
+		// boundary contract); the pre-replica 64Mi sat inside the overhead
+		// band and crash-looped the target pod.
 		Expect(infrastructure.DeployMemoryEaterNamed(ctx, "memory-eater", targetNamespace, kubeconfigPath,
-			"64Mi", "20Mi", GinkgoWriter)).To(Succeed())
+			"96Mi", "20Mi", GinkgoWriter)).To(Succeed())
 
 		var targetPodName string
 		Eventually(func() string {
