@@ -17,9 +17,7 @@ limitations under the License.
 package auth
 
 import (
-	"math"
 	"net/http"
-	"strconv"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -39,26 +37,20 @@ var _ = Describe("retryDelay", func() {
 		return resp
 	}
 
-	// Largest whole-second value this platform can parse whose conversion
-	// also fits time.Duration; 32-bit hosts cap at MaxInt32 (the portability
-	// contract OCR sig 5b2d001ec311024c).
-	boundarySeconds := int64(math.MaxInt64 / int64(time.Second))
-	if strconv.IntSize == 32 {
-		boundarySeconds = math.MaxInt32
-	}
-
 	It("UT-AUTH-RETRY-001 [BR-E2E-001]: rejects a Retry-After that overflows time.Duration", func() {
-		// 9223372037 seconds * time.Second wraps negative on 64-bit; a
-		// negative wait makes time.After fire immediately, defeating the
-		// retry pacing. On 32-bit hosts Atoi rejects it out of int range.
-		// Both paths must fall back to the caller's delay.
+		// 9223372037 seconds * time.Second wraps negative; a negative wait
+		// makes time.After fire immediately, defeating the retry pacing.
+		// The overflow value must fall back to the caller's delay.
 		Expect(retryDelay(respWith("9223372037"), fallback)).To(Equal(fallback))
 	})
 
-	It("UT-AUTH-RETRY-002 [BR-E2E-001]: honors the platform boundary and normal Retry-After values", func() {
-		Expect(retryDelay(respWith(strconv.FormatInt(boundarySeconds, 10)), fallback)).
-			To(Equal(time.Duration(boundarySeconds) * time.Second))
+	It("UT-AUTH-RETRY-002 [BR-E2E-001]: honors a sane Retry-After verbatim, caps the rest at the transport ceiling", func() {
 		Expect(retryDelay(respWith("1"), fallback)).To(Equal(time.Second))
+		// In-range but absurd values never park the transport on a
+		// multi-decade time.After: the wait is capped at the same 4s
+		// ceiling the doubling backoff uses.
+		Expect(retryDelay(respWith("3600"), fallback)).To(Equal(4 * time.Second))
+		Expect(retryDelay(respWith("9223372036"), fallback)).To(Equal(4 * time.Second))
 	})
 
 	It("UT-AUTH-RETRY-003 [BR-E2E-001]: absent, garbage, and non-positive headers fall back to the caller's delay", func() {

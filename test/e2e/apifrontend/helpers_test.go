@@ -453,14 +453,22 @@ type retryOn429Transport struct {
 // retryAfterWait converts a Retry-After header to a wait duration. Values
 // whose seconds-to-nanoseconds conversion overflows time.Duration are
 // rejected: the multiplication wraps negative, time.After fires
-// immediately, and the retry pacing is defeated. Mirrors the bound in
+// immediately, and the retry pacing is defeated. In-range but absurd
+// values are capped at the transport's 4s ceiling. Mirrors
 // kubernaut/test/shared/auth.retryDelay (UT-AUTH-RETRY-001).
 func retryAfterWait(ra string, fallback time.Duration) time.Duration {
-	secs, err := strconv.Atoi(ra)
-	if ra != "" && err == nil && secs > 0 && int64(secs) <= math.MaxInt64/int64(time.Second) {
-		return time.Duration(secs) * time.Second
+	secs, err := strconv.ParseInt(ra, 10, 64)
+	if err != nil || secs <= 0 {
+		return fallback
 	}
-	return fallback
+	if secs > math.MaxInt64/int64(time.Second) {
+		return fallback
+	}
+	wait := time.Duration(secs) * time.Second
+	if wait > 4*time.Second {
+		wait = 4 * time.Second
+	}
+	return wait
 }
 
 func (t *retryOn429Transport) RoundTrip(req *http.Request) (*http.Response, error) {
