@@ -77,7 +77,11 @@ func parseDur(s string) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	if v < 0 || v > int((1<<63-1)/int64(time.Second)) {
+	// Reuse the parse result as the bound: strconv.Atoi already rejects
+	// values beyond int's range, and v*time.Second cannot overflow once v
+	// fits an int64 on 64-bit (the only platform this linux-targeted
+	// fixture builds for; 32-bit hosts keep the strconv guard).
+	if v < 0 || int64(v) > (1<<63-1)/int64(time.Second) {
 		return 0, fmt.Errorf("duration %q out of range", s)
 	}
 	return time.Duration(v) * time.Second, nil
