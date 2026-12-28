@@ -311,7 +311,7 @@ func redactJSONObject(obj map[string]any) bool {
 	redacted := false
 	redactedKeys := make(map[string]string, len(obj))
 	for k, val := range obj {
-		rk := redactValue(k)
+		rk, _ := redactJSONString(k)
 		redactedKeys[k] = rk
 		if rk != k {
 			redacted = true

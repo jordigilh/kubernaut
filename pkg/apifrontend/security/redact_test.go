@@ -474,6 +474,14 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(parsed["password"]).To(Equal("[REDACTED]"))
 	})
 
+	// A key carrying an escaped-whitespace credential masks too, matching
+	// the string-leaf check.
+	It("UT-AF-2953-025: an escaped-whitespace credential in a JSON key masks", func() {
+		out := security.RedactJSONPayload(`{"user:pa\nssword@db.example.com":"x"}`)
+		Expect(out).NotTo(ContainSubstring("ssword@db.example.com"))
+		Expect(out).To(ContainSubstring("[REDACTED]"))
+	})
+
 	// Numbered suffixes bound colliding-key output: 1600 collisions must
 	// stay proportional, and a legitimate sibling named target#1 survives.
 	It("UT-AF-2953-022: colliding redacted keys use bounded numbered suffixes", func() {
