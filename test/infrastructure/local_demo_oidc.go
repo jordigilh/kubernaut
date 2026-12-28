@@ -186,10 +186,12 @@ const apifrontendDemoClientID = "kubernaut-apifrontend"
 
 // ensureApifrontendK8sAPIAudience links the k8s-api-audience scope to the
 // apifrontend client on retained demo realms, which never re-import the
-// realm fixture. Fresh realms get the link from the fixture import. Realms
-// predating the scope itself cannot converge: the link requires the
-// k8s-api-audience scope to exist, and its absence fails the setup (a
-// realm that old must be recreated from the current fixture).
+// realm fixture. Fresh realms get the link from the fixture import. The
+// k8s-api-audience scope must exist when this runs: the persistent realm
+// reconciler (reconcilePersistentDemoRealm, run inside DeployKeycloakInfra
+// before this helper) creates missing scopes and their links from the
+// fixture, so this check-then-add is the fail-closed verification of that
+// convergence and never requires recreating the realm.
 func ensureApifrontendK8sAPIAudience(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
 	return ensureApifrontendK8sAPIAudienceWith(ctx, kubeconfigPath, writer, keycloakPodScriptOutput)
 }
