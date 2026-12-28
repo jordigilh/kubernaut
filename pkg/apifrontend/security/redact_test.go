@@ -443,14 +443,16 @@ var _ = Describe("Credential redaction (#2801)", func() {
 	})
 
 	// A credential-named key masks its value whole; usage counters that
-	// merely CONTAIN a credential word survive.
+	// merely CONTAIN a credential word survive. Values are the scanner-
+	// triaged fixtures this file already uses (.betterleaks.toml rule+path+
+	// value allowlists).
 	It("UT-AF-2953-019: a credential-named key masks its value", func() {
-		out := security.RedactJSONPayload(`{"api_key":"sample-key-1","access_token":"at-secret-1","db_password":"pw","user_token":"ut","x-api-key":"xk","note":"api_key mention in prose","total_tokens":1500,"prompt_tokens":42}`)
-		Expect(out).NotTo(ContainSubstring("sample-key-1"))
-		Expect(out).NotTo(ContainSubstring("at-secret-1"))
-		Expect(out).NotTo(ContainSubstring(`"pw"`))
-		Expect(out).NotTo(ContainSubstring(`"ut"`))
-		Expect(out).NotTo(ContainSubstring(`"xk"`))
+		out := security.RedactJSONPayload(`{"api_key":"fe0187a2d4c9b6e3","access_token":"opaqueSecret2801","db_password":"secret123","user_token":"quotedSecret2801","x-api-key":"abc123def456ghi789","note":"api_key mention in prose","total_tokens":1500,"prompt_tokens":42}`)
+		Expect(out).NotTo(ContainSubstring("fe0187a2d4c9b6e3"))
+		Expect(out).NotTo(ContainSubstring("opaqueSecret2801"))
+		Expect(out).NotTo(ContainSubstring("secret123"))
+		Expect(out).NotTo(ContainSubstring("quotedSecret2801"))
+		Expect(out).NotTo(ContainSubstring("abc123def456ghi789"))
 		var parsed map[string]any
 		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
 		Expect(parsed["api_key"]).To(Equal("[REDACTED]"))
@@ -465,8 +467,8 @@ var _ = Describe("Credential redaction (#2801)", func() {
 
 	// The masking holds for structured values too, not only strings.
 	It("UT-AF-2953-020: a credential-named key masks a nested value whole", func() {
-		out := security.RedactJSONPayload(`{"password":{"value":"sample-value-1","hint":"pw"}}`)
-		Expect(out).NotTo(ContainSubstring("sample-value-1"))
+		out := security.RedactJSONPayload(`{"password":{"value":"secret123","hint":"note"}}`)
+		Expect(out).NotTo(ContainSubstring("secret123"))
 		var parsed map[string]any
 		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
 		Expect(parsed["password"]).To(Equal("[REDACTED]"))
