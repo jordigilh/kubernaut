@@ -148,18 +148,20 @@ func (f *fakeKeycloakAdmin) handleScopeBodyPUT(w http.ResponseWriter, path, body
 	}
 	for i, scope := range f.state.scopes {
 		if scope["id"] == scopeID {
+			// Reject BEFORE mutating state: a rejected PUT must leave the
+			// stored scope untouched so the failure is unambiguous.
+			if _, carriedMappers := updated["protocolMappers"]; carriedMappers {
+				f.scopePUTBodies = append(f.scopePUTBodies, body)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"protocolMappers are ignored on scope PUT"}`))
+				return
+			}
 			f.scopePUTBodies = append(f.scopePUTBodies, body)
-			_, carriedMappers := updated["protocolMappers"]
 			delete(updated, "protocolMappers")
 			if mappers, ok := scope["protocolMappers"]; ok {
 				updated["protocolMappers"] = mappers
 			}
 			f.state.scopes[i] = updated
-			if carriedMappers {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"error":"protocolMappers are ignored on scope PUT"}`))
-				return
-			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -193,7 +195,13 @@ func (f *fakeKeycloakAdmin) handleMapperModel(w http.ResponseWriter, r *http.Req
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		mapper["id"] = "id-m-" + mapper["name"].(string)
+		name, ok := mapper["name"].(string)
+		if !ok || name == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"mapper body has no name"}`))
+			return
+		}
+		mapper["id"] = "id-m-" + name
 		scope["protocolMappers"] = append(mappers, mapper)
 		f.mapperPOSTTargets = append(f.mapperPOSTTargets, scopeID)
 		w.WriteHeader(http.StatusCreated)
@@ -378,6 +386,54 @@ var _ = Describe("Realm body reconciliation declared-only (UT-INFRA-2956-004)", 
 		Expect(mapperMutationNames(plan)).To(BeEmpty(),
 			"a live mapper absent from the fixture keeps Keycloak's default; got %+v", plan.ScopeMappers)
 		Expect(bodyMutationNames(plan)).To(BeEmpty())
+	})
+})
+
+// UT-INFRA-2956-007 [BR-PLATFORM-014][DD-TEST-021]: malformed shapes are
+// errors on BOTH sides — fixture config that is not a JSON object, fixture
+// protocolMappers that is not a list, and duplicate-name live mappers all
+// fail closed; coercing any of them to "no drift" would silently skip or
+// duplicate convergence.
+var _ = Describe("Realm body reconciliation malformed-shape fail-closed (UT-INFRA-2956-007)", func() {
+	It("errors when a fixture mapper declares a non-object config", func() {
+		fixture, err := parseRealmReconcileFixture([]byte(`{"clientScopes":[{
+			"name": "s", "protocolMappers": [
+				{"name": "m", "protocol": "openid-connect", "protocolMapper": "x", "config": "not-an-object"}
+			]}]}`))
+		Expect(err).NotTo(HaveOccurred())
+		live := liveStateWithScopeBody(`{"id":"id-s","name":"s","protocolMappers":[
+			{"id":"id-m","name":"m","protocol":"openid-connect","protocolMapper":"x","config":{}}]}`)
+
+		_, err = planRealmReconciliation(fixture, live)
+		Expect(err).To(MatchError(ContainSubstring(`mapper "m"`)),
+			"a malformed fixture config must be named in the error, never coerced to no-config")
+	})
+
+	It("errors when fixture protocolMappers is not a JSON list", func() {
+		fixture, err := parseRealmReconcileFixture([]byte(`{"clientScopes":[{
+			"name": "s", "protocolMappers": {"not": "a list"}}]}`))
+		Expect(err).NotTo(HaveOccurred())
+		live := liveStateWithScopeBody(`{"id":"id-s","name":"s","protocolMappers":[]}`)
+
+		_, err = planRealmReconciliation(fixture, live)
+		Expect(err).To(MatchError(ContainSubstring("protocolMappers")),
+			"a malformed fixture protocolMappers must error, never silently skip mapper convergence")
+	})
+
+	It("errors when the live realm holds duplicate mapper names", func() {
+		fixture, err := parseRealmReconcileFixture([]byte(`{"clientScopes":[{
+			"name": "s", "protocolMappers": [
+				{"name": "m", "protocol": "openid-connect", "protocolMapper": "x", "config": {}}
+			]}]}`))
+		Expect(err).NotTo(HaveOccurred())
+		dup := `{"id":"id-s","name":"s","protocolMappers":[
+			{"id":"id-m1","name":"m","protocol":"openid-connect","protocolMapper":"x","config":{}},
+			{"id":"id-m2","name":"m","protocol":"openid-connect","protocolMapper":"x","config":{}}]}`
+		live := liveStateWithScopeBody(dup)
+
+		_, err = planRealmReconciliation(fixture, live)
+		Expect(err).To(MatchError(ContainSubstring(`mapper "m"`)),
+			"duplicate live mappers must error like duplicate scope names do; last-wins would PUT against the wrong mapper id")
 	})
 })
 

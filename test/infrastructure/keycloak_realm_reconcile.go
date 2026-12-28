@@ -256,7 +256,7 @@ func (p *realmReconcilePlan) convergeScopeBody(scopeName string, fixtureRaw, liv
 		// wire (DD-TEST-021), and mappers converge via their own
 		// sub-resource — carrying them is dead weight the fake would wrongly
 		// apply.
-		merged := mergeObjects(lv, fx, "protocolMappers")
+		merged := mergeObjects(lv, fx, "protocolMappers", "id")
 		delete(merged, "protocolMappers")
 		body, err := json.Marshal(merged)
 		if err != nil {
@@ -269,10 +269,11 @@ func (p *realmReconcilePlan) convergeScopeBody(scopeName string, fixtureRaw, liv
 
 // scopeFieldsDrift reports whether any fixture-declared non-mapper field
 // differs from live (the fixture-declared subset rule: live-only fields are
-// never drift).
+// never drift). "id" is server-owned and skipped, mirroring mapper-level
+// convergence.
 func scopeFieldsDrift(fx, lv map[string]any) bool {
 	for key, want := range fx {
-		if key == "protocolMappers" {
+		if key == "protocolMappers" || key == "id" {
 			continue
 		}
 		if !reflect.DeepEqual(want, lv[key]) {
@@ -292,6 +293,14 @@ func (p *realmReconcilePlan) convergeScopeMappers(scopeName string, fxMappers, l
 	liveByName, err := mappersByName(scopeName, liveMappers)
 	if err != nil {
 		return err
+	}
+	// Fixture-side shape validation, symmetric with the live side: a
+	// malformed fixture protocolMappers value is an error, never a silent
+	// "no mappers" coercion that would skip convergence.
+	switch fxMappers.(type) {
+	case nil, []any:
+	default:
+		return fmt.Errorf("fixture protocolMappers on client scope %q is not a JSON list", scopeName)
 	}
 	for _, rawMapper := range mapperList(fxMappers) {
 		fxMapper, ok := rawMapper.(map[string]any)
@@ -338,11 +347,22 @@ func mapperMutation(scopeName, mapperName string, fxMapper, liveMapper map[strin
 			drift = true
 		}
 	}
-	fxConfig, fxOK := fxMapper["config"].(map[string]any)
-	if fxOK {
+	fxConfigRaw, fxHas := fxMapper["config"]
+	if fxHas {
+		fxConfig, ok := fxConfigRaw.(map[string]any)
+		if !ok {
+			return scopeMapperMutation{}, false, fmt.Errorf(
+				"fixture mapper %q on client scope %q declares config that is not a JSON object", mapperName, scopeName)
+		}
+		liveConfigRaw, liveHas := liveMapper["config"]
+		if liveHas {
+			if _, ok := liveConfigRaw.(map[string]any); !ok {
+				return scopeMapperMutation{}, false, fmt.Errorf(
+					"live mapper %q on client scope %q has config that is not a JSON object", mapperName, scopeName)
+			}
+		}
 		liveConfig, _ := liveMapper["config"].(map[string]any)
-		mergedConfig := mergeObjects(liveConfig, fxConfig)
-		merged["config"] = mergedConfig
+		merged["config"] = mergeObjects(liveConfig, fxConfig)
 		for key, want := range fxConfig {
 			if !reflect.DeepEqual(want, liveConfig[key]) {
 				drift = true
@@ -406,6 +426,9 @@ func mappersByName(scopeName string, v any) (map[string]map[string]any, error) {
 			name, _ := mapper["name"].(string)
 			if name == "" {
 				return nil, fmt.Errorf("live protocol mapper on client scope %q has no name", scopeName)
+			}
+			if _, dup := out[name]; dup {
+				return nil, fmt.Errorf("live protocol mapper %q appears more than once on client scope %q", name, scopeName)
 			}
 			out[name] = mapper
 		}
