@@ -153,8 +153,8 @@ func RedactText(v string) string {
 // RedactJSONPayload redacts a JSON document value-by-value: every string leaf
 // is redacted in isolation, so a credential shape cannot bind across string
 // boundaries (a bare-colon timestamp value before an email-shaped value stays
-// two distinct values). A value under a credential-named key (exact
-// separator-stripped match — usage counters like total_tokens survive) masks
+// two distinct values). A value under a credential-named key (suffix match on
+// the compact vocabulary — usage counters like total_tokens survive) masks
 // whole, mirroring RedactMap; other non-string leaves pass through untouched. Text
 // that fails the JSON guards — invalid UTF-8, a decode error, or trailing
 // tokens after the first value — falls back to the raw RedactText pass
@@ -378,13 +378,19 @@ func redactJSONLeaf(obj map[string]any, k string, val any) bool {
 }
 
 // isCredentialJSONKey reports whether a JSON object key names a credential.
-// Exact match on the separator-stripped key, NOT the substring containment
-// isSensitiveKey uses: usage counters like total_tokens must survive the
-// walk even though they contain "token".
+// Suffix match on the separator-stripped key against the compact credential
+// vocabulary: db_password, user_token and x-api-key mask (the credential
+// word is a trailing whole component), while usage counters like
+// total_tokens and prompt_tokens survive (their trailing component is the
+// plural "tokens", absent from the vocabulary).
 func isCredentialJSONKey(k string) bool {
 	normalized := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(k))
-	_, ok := credentialJSONKeys[normalized]
-	return ok
+	for entry := range credentialJSONKeys {
+		if strings.HasSuffix(normalized, entry) {
+			return true
+		}
+	}
+	return false
 }
 
 // credentialJSONKeys is the walk's exact-match vocabulary, derived from
