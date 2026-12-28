@@ -157,7 +157,6 @@ func (f *fakeKeycloakAdmin) handleScopeBodyPUT(w http.ResponseWriter, path, body
 				return
 			}
 			f.scopePUTBodies = append(f.scopePUTBodies, body)
-			delete(updated, "protocolMappers")
 			if mappers, ok := scope["protocolMappers"]; ok {
 				updated["protocolMappers"] = mappers
 			}
@@ -420,8 +419,7 @@ var _ = Describe("Realm body reconciliation malformed-shape fail-closed (UT-INFR
 			"a malformed fixture protocolMappers must error, never silently skip mapper convergence")
 	})
 
-	It("errors when the live realm holds duplicate mapper names", func() {
-		fixture, err := parseRealmReconcileFixture([]byte(`{"clientScopes":[{
+	It("errors when the live realm holds duplicate mapper names", func() {		fixture, err := parseRealmReconcileFixture([]byte(`{"clientScopes":[{
 			"name": "s", "protocolMappers": [
 				{"name": "m", "protocol": "openid-connect", "protocolMapper": "x", "config": {}}
 			]}]}`))
@@ -434,6 +432,21 @@ var _ = Describe("Realm body reconciliation malformed-shape fail-closed (UT-INFR
 		_, err = planRealmReconciliation(fixture, live)
 		Expect(err).To(MatchError(ContainSubstring(`mapper "m"`)),
 			"duplicate live mappers must error like duplicate scope names do; last-wins would PUT against the wrong mapper id")
+	})
+
+	It("errors when a fixture scope declares the same mapper name twice", func() {
+		fixture, err := parseRealmReconcileFixture([]byte(`{"clientScopes":[{
+			"name": "s", "protocolMappers": [
+				{"name": "m", "protocol": "openid-connect", "protocolMapper": "x", "config": {}},
+				{"name": "m", "protocol": "openid-connect", "protocolMapper": "y", "config": {}}
+			]}]}`))
+		Expect(err).NotTo(HaveOccurred())
+		live := liveStateWithScopeBody(`{"id":"id-s","name":"s","protocolMappers":[
+			{"id":"id-m","name":"m","protocol":"openid-connect","protocolMapper":"x","config":{}}]}`)
+
+		_, err = planRealmReconciliation(fixture, live)
+		Expect(err).To(MatchError(ContainSubstring("more than once")),
+			"duplicate fixture mappers would emit two conflicting PUTs against one live mapper id; the plan must reject them")
 	})
 })
 
@@ -524,9 +537,9 @@ var _ = Describe("Realm body reconciliation executor fail-closed (IT-INFRA-2956-
 
 		err := reconcileLiveKeycloakRealm(context.Background(), executorConfig(server.URL, fixture))
 		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("roles"),
-			"the error must name the drifted scope")
-		Expect(err.Error()).To(ContainSubstring("realm roles"),
+		Expect(err.Error()).To(ContainSubstring(`on client scope "roles"`),
+			"the error must name the drifted scope, not merely the mapper whose name contains it")
+		Expect(err.Error()).To(ContainSubstring(`mapper "realm roles"`),
 			"the error must name the drifted mapper")
 	})
 })

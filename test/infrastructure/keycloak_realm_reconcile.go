@@ -302,6 +302,7 @@ func (p *realmReconcilePlan) convergeScopeMappers(scopeName string, fxMappers, l
 	default:
 		return fmt.Errorf("fixture protocolMappers on client scope %q is not a JSON list", scopeName)
 	}
+	fixtureNames := make(map[string]struct{}, len(mapperList(fxMappers)))
 	for _, rawMapper := range mapperList(fxMappers) {
 		fxMapper, ok := rawMapper.(map[string]any)
 		if !ok {
@@ -311,6 +312,10 @@ func (p *realmReconcilePlan) convergeScopeMappers(scopeName string, fxMappers, l
 		if name == "" {
 			return fmt.Errorf("client scope %q has a protocol mapper without a name", scopeName)
 		}
+		if _, dup := fixtureNames[name]; dup {
+			return fmt.Errorf("fixture client scope %q declares protocol mapper %q more than once", scopeName, name)
+		}
+		fixtureNames[name] = struct{}{}
 		liveMapper, ok := liveByName[name]
 		if !ok {
 			body, err := json.Marshal(fxMapper)
