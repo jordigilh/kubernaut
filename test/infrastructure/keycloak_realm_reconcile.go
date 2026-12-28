@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 )
 
@@ -37,11 +38,12 @@ import (
 // fail-closed: drift it cannot express (missing live client/user/role) or a
 // rejected mutation is an error, never a silent skip.
 //
-// Convergence scope, precisely: (1) clientScope entries converge by NAME —
-// a fixture scope missing from the live realm is created from its fixture
-// JSON; the BODY of a scope that already exists live is not diffed or
-// updated (body drift is out of scope for this reconciler; tracked in the
-// follow-up registered on the issue). (2) per-client scope
+// Convergence scope, precisely: (1) clientScope entries converge by NAME and,
+// for scopes present live with a declared fixture body, by BODY over the
+// stable comparison key set — fixture-declared fields compare exactly,
+// mappers compare name-keyed per declared field/config key, and
+// server-populated noise (ids, server-added config defaults, mapper order)
+// is ignored (DD-TEST-021). (2) per-client scope
 // links and (3) per-user realm roles converge to exact set equality for
 // fields the fixture DECLARES; undeclared fields keep Keycloak's
 // import-time defaults.
@@ -87,10 +89,11 @@ type liveRealmUser struct {
 }
 
 type liveRealmState struct {
-	ClientScopeIDs map[string]string
-	Clients        map[string]liveRealmClient
-	Users          map[string]liveRealmUser
-	RealmRoleIDs   map[string]string
+	ClientScopeIDs    map[string]string
+	ClientScopeBodies map[string]json.RawMessage
+	Clients           map[string]liveRealmClient
+	Users             map[string]liveRealmUser
+	RealmRoleIDs      map[string]string
 }
 
 type scopeLinkMutation struct {
@@ -106,14 +109,36 @@ type userRoleMutation struct {
 	Add      bool
 }
 
+// scopeBodyMutation PUTs a merged scope body (live base, fixture-declared
+// overlay) to /client-scopes/{id} — the write path for non-mapper fields;
+// scope-level PUT ignores protocolMappers (DD-TEST-021).
+type scopeBodyMutation struct {
+	Scope string
+	Body  json.RawMessage
+}
+
+// scopeMapperMutation converges one mapper: Create=false PUTs to the
+// protocol-mappers sub-resource with the live mapper id; Create=true POSTs
+// the fixture mapper body and Keycloak assigns the id.
+type scopeMapperMutation struct {
+	Scope    string
+	Mapper   string
+	MapperID string
+	Body     json.RawMessage
+	Create   bool
+}
+
 type realmReconcilePlan struct {
 	CreateClientScopes []realmReconcileScope
+	UpdateScopeBodies  []scopeBodyMutation
+	ScopeMappers       []scopeMapperMutation
 	ScopeLinks         []scopeLinkMutation
 	UserRoles          []userRoleMutation
 }
 
 func (p realmReconcilePlan) isEmpty() bool {
-	return len(p.CreateClientScopes) == 0 && len(p.ScopeLinks) == 0 && len(p.UserRoles) == 0
+	return len(p.CreateClientScopes) == 0 && len(p.UpdateScopeBodies) == 0 && len(p.ScopeMappers) == 0 &&
+		len(p.ScopeLinks) == 0 && len(p.UserRoles) == 0
 }
 
 func createScopeNames(plan realmReconcilePlan) []string {
@@ -167,6 +192,17 @@ func planRealmReconciliation(fixture realmReconcileFixture, live liveRealmState)
 	for _, scope := range fixture.ClientScopes {
 		if _, ok := live.ClientScopeIDs[scope.Name]; !ok {
 			plan.CreateClientScopes = append(plan.CreateClientScopes, scope)
+		} else if len(scope.Raw) > 0 {
+			// Present live with a declared fixture body: converge the body
+			// (DD-TEST-021). A missing fetched body is fail-closed — the
+			// plan cannot diff what it did not read.
+			liveBody, ok := live.ClientScopeBodies[scope.Name]
+			if !ok {
+				return plan, fmt.Errorf("client scope %q exists live but its body was not fetched", scope.Name)
+			}
+			if err := plan.convergeScopeBody(scope.Name, scope.Raw, liveBody); err != nil {
+				return plan, err
+			}
 		}
 		resolvable[scope.Name] = true
 	}
@@ -194,6 +230,165 @@ func planRealmReconciliation(fixture realmReconcileFixture, live liveRealmState)
 		plan.convergeUserRoles(user, liveUser)
 	}
 	return plan, nil
+}
+
+// convergeScopeBody diffs one fixture scope body against its live body over
+// the stable comparison key set (DD-TEST-021) and appends mutations: every
+// fixture-declared top-level field except protocolMappers compares exactly;
+// mappers compare name-keyed, per fixture-declared field, with config
+// compared per fixture-declared key. Server-populated noise (ids,
+// server-added config keys, mapper order) is neither drift nor merged away —
+// merged bodies keep the live base and overlay only fixture-declared values.
+func (p *realmReconcilePlan) convergeScopeBody(scopeName string, fixtureRaw, liveRaw json.RawMessage) error {
+	var fx, lv map[string]any
+	if err := json.Unmarshal(fixtureRaw, &fx); err != nil {
+		return fmt.Errorf("parsing fixture body for client scope %q: %w", scopeName, err)
+	}
+	if err := json.Unmarshal(liveRaw, &lv); err != nil {
+		return fmt.Errorf("parsing live body for client scope %q: %w", scopeName, err)
+	}
+	if fx == nil || lv == nil {
+		return fmt.Errorf("client scope %q body is not a JSON object", scopeName)
+	}
+
+	if scopeFieldsDrift(fx, lv) {
+		body, err := json.Marshal(mergeObjects(lv, fx, "protocolMappers"))
+		if err != nil {
+			return fmt.Errorf("merging body for client scope %q: %w", scopeName, err)
+		}
+		p.UpdateScopeBodies = append(p.UpdateScopeBodies, scopeBodyMutation{Scope: scopeName, Body: body})
+	}
+	return p.convergeScopeMappers(scopeName, fx["protocolMappers"], lv["protocolMappers"])
+}
+
+// scopeFieldsDrift reports whether any fixture-declared non-mapper field
+// differs from live (the fixture-declared subset rule: live-only fields are
+// never drift).
+func scopeFieldsDrift(fx, lv map[string]any) bool {
+	for key, want := range fx {
+		if key == "protocolMappers" {
+			continue
+		}
+		if !reflect.DeepEqual(want, lv[key]) {
+			return true
+		}
+	}
+	return false
+}
+
+// convergeScopeMappers plans one scope's mapper mutations: name-keyed
+// comparison over fixture-declared fields and config keys; a fixture mapper
+// missing live is created from its fixture body.
+func (p *realmReconcilePlan) convergeScopeMappers(scopeName string, fxMappers, liveMappers any) error {
+	liveByName := mappersByName(liveMappers)
+	for _, rawMapper := range mapperList(fxMappers) {
+		fxMapper, ok := rawMapper.(map[string]any)
+		if !ok {
+			return fmt.Errorf("client scope %q has a protocol mapper that is not a JSON object", scopeName)
+		}
+		name, _ := fxMapper["name"].(string)
+		if name == "" {
+			return fmt.Errorf("client scope %q has a protocol mapper without a name", scopeName)
+		}
+		liveMapper, ok := liveByName[name]
+		if !ok {
+			body, err := json.Marshal(fxMapper)
+			if err != nil {
+				return fmt.Errorf("marshaling fixture mapper %q on client scope %q: %w", name, scopeName, err)
+			}
+			p.ScopeMappers = append(p.ScopeMappers, scopeMapperMutation{
+				Scope: scopeName, Mapper: name, Body: body, Create: true,
+			})
+			continue
+		}
+		mutation, drift, err := mapperMutation(scopeName, name, fxMapper, liveMapper)
+		if err != nil {
+			return err
+		}
+		if drift {
+			p.ScopeMappers = append(p.ScopeMappers, mutation)
+		}
+	}
+	return nil
+}
+
+// mapperMutation compares one fixture mapper against its live counterpart and
+// returns the merged-body update mutation when any fixture-declared field or
+// config key drifted. Per-mapper "id" is server-owned and never compared.
+func mapperMutation(scopeName, mapperName string, fxMapper, liveMapper map[string]any) (scopeMapperMutation, bool, error) {
+	drift := false
+	merged := mergeObjects(liveMapper, fxMapper, "id")
+	for key, want := range fxMapper {
+		if key == "id" || key == "config" {
+			continue
+		}
+		if !reflect.DeepEqual(want, liveMapper[key]) {
+			drift = true
+		}
+	}
+	fxConfig, fxOK := fxMapper["config"].(map[string]any)
+	if fxOK {
+		liveConfig, _ := liveMapper["config"].(map[string]any)
+		mergedConfig := mergeObjects(liveConfig, fxConfig)
+		merged["config"] = mergedConfig
+		for key, want := range fxConfig {
+			if !reflect.DeepEqual(want, liveConfig[key]) {
+				drift = true
+			}
+		}
+	}
+	if !drift {
+		return scopeMapperMutation{}, false, nil
+	}
+	body, err := json.Marshal(merged)
+	if err != nil {
+		return scopeMapperMutation{}, false, fmt.Errorf("merging mapper %q on client scope %q: %w", mapperName, scopeName, err)
+	}
+	mapperID, _ := liveMapper["id"].(string)
+	if mapperID == "" {
+		return scopeMapperMutation{}, false, fmt.Errorf("live mapper %q on client scope %q has no id; cannot update it", mapperName, scopeName)
+	}
+	return scopeMapperMutation{Scope: scopeName, Mapper: mapperName, MapperID: mapperID, Body: body}, true, nil
+}
+
+// mergeObjects copies base and overlays every key except the skipped ones,
+// returning a fresh map: the merged-body semantics (live base preserved,
+// fixture-declared values overlaid).
+func mergeObjects(base, overlay map[string]any, skip ...string) map[string]any {
+	skipSet := make(map[string]struct{}, len(skip))
+	for _, key := range skip {
+		skipSet[key] = struct{}{}
+	}
+	out := make(map[string]any, len(base)+len(overlay))
+	for key, value := range base {
+		out[key] = value
+	}
+	for key, value := range overlay {
+		if _, skipped := skipSet[key]; skipped {
+			continue
+		}
+		out[key] = value
+	}
+	return out
+}
+
+// mapperList normalizes a protocolMappers value into per-mapper objects.
+func mapperList(v any) []any {
+	list, _ := v.([]any)
+	return list
+}
+
+// mappersByName indexes a protocolMappers list by mapper name.
+func mappersByName(v any) map[string]map[string]any {
+	out := make(map[string]map[string]any)
+	for _, raw := range mapperList(v) {
+		if mapper, ok := raw.(map[string]any); ok {
+			if name, _ := mapper["name"].(string); name != "" {
+				out[name] = mapper
+			}
+		}
+	}
+	return out
 }
 
 // convergeClientLinks adds link/unlink mutations for one client's default
@@ -258,6 +453,16 @@ func describePlan(plan realmReconcilePlan) string {
 	parts := make([]string, 0, len(plan.CreateClientScopes)+len(plan.ScopeLinks)+len(plan.UserRoles))
 	for _, scope := range plan.CreateClientScopes {
 		parts = append(parts, "create client scope "+scope.Name)
+	}
+	for _, body := range plan.UpdateScopeBodies {
+		parts = append(parts, "update client scope "+body.Scope+" body")
+	}
+	for _, mapper := range plan.ScopeMappers {
+		verb := "update mapper"
+		if mapper.Create {
+			verb = "create mapper"
+		}
+		parts = append(parts, fmt.Sprintf("%s %s on client scope %s", verb, mapper.Mapper, mapper.Scope))
 	}
 	for _, link := range plan.ScopeLinks {
 		parts = append(parts, fmt.Sprintf("%s %s client scope %s:%s",
@@ -329,21 +534,21 @@ func (cfg realmReconcileConfig) adminAPI(ctx context.Context, method, path, cont
 // realm roles, and the fixture's users with their realm role mappings.
 func (cfg realmReconcileConfig) fetchLiveRealmState(ctx context.Context) (liveRealmState, error) {
 	live := liveRealmState{
-		ClientScopeIDs: make(map[string]string),
-		Clients:        make(map[string]liveRealmClient, len(cfg.Fixture.Clients)),
-		Users:          make(map[string]liveRealmUser, len(cfg.Fixture.Users)),
-		RealmRoleIDs:   make(map[string]string),
+		ClientScopeIDs:    make(map[string]string),
+		ClientScopeBodies: make(map[string]json.RawMessage),
+		Clients:           make(map[string]liveRealmClient, len(cfg.Fixture.Clients)),
+		Users:             make(map[string]liveRealmUser, len(cfg.Fixture.Users)),
+		RealmRoleIDs:      make(map[string]string),
 	}
 
-	var scopes []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
+	// The list endpoint returns complete representations: capture the raw
+	// bodies for scope-body convergence alongside the id index.
+	var scopes []json.RawMessage
 	if err := cfg.adminAPI(ctx, http.MethodGet, "/client-scopes", "", nil, &scopes); err != nil {
 		return live, fmt.Errorf("listing live client scopes: %w", err)
 	}
-	for _, scope := range scopes {
-		live.ClientScopeIDs[scope.Name] = scope.ID
+	if err := indexScopeEntries(scopes, live.ClientScopeIDs, live.ClientScopeBodies); err != nil {
+		return live, fmt.Errorf("parsing live client scopes: %w", err)
 	}
 
 	var clients []struct {
@@ -453,6 +658,12 @@ func (cfg realmReconcileConfig) apply(ctx context.Context, plan realmReconcilePl
 	if err := cfg.applyScopeCreations(ctx, plan, &live); err != nil {
 		return err
 	}
+	if err := cfg.applyScopeBodyUpdates(ctx, plan, live); err != nil {
+		return err
+	}
+	if err := cfg.applyScopeMappers(ctx, plan, live); err != nil {
+		return err
+	}
 	if err := cfg.applyScopeLinks(ctx, plan, live); err != nil {
 		return err
 	}
@@ -471,17 +682,81 @@ func (cfg realmReconcileConfig) applyScopeCreations(ctx context.Context, plan re
 	if len(plan.CreateClientScopes) == 0 {
 		return nil
 	}
-	var scopes []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
+	var scopes []json.RawMessage
 	if err := cfg.adminAPI(ctx, http.MethodGet, "/client-scopes", "", nil, &scopes); err != nil {
 		return fmt.Errorf("re-listing live client scopes after creation: %w", err)
 	}
-	for _, scope := range scopes {
-		live.ClientScopeIDs[scope.Name] = scope.ID
+	if err := indexScopeEntries(scopes, live.ClientScopeIDs, live.ClientScopeBodies); err != nil {
+		return fmt.Errorf("parsing live client scopes after creation: %w", err)
 	}
 	return nil
+}
+
+// indexScopeEntries folds a /client-scopes listing into the id index and the
+// body map, keeping the raw representation so body convergence never depends
+// on a lossy re-encode.
+func indexScopeEntries(entries []json.RawMessage, ids map[string]string, bodies map[string]json.RawMessage) error {
+	for _, raw := range entries {
+		var scope struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(raw, &scope); err != nil {
+			return fmt.Errorf("parsing client scope entry: %w", err)
+		}
+		ids[scope.Name] = scope.ID
+		bodies[scope.Name] = raw
+	}
+	return nil
+}
+
+// applyScopeBodyUpdates PUTs merged scope bodies (non-mapper fields; the
+// mapper sub-resource handles mappers — DD-TEST-021).
+func (cfg realmReconcileConfig) applyScopeBodyUpdates(ctx context.Context, plan realmReconcilePlan, live liveRealmState) error {
+	for _, update := range plan.UpdateScopeBodies {
+		scopeID, ok := live.ClientScopeIDs[update.Scope]
+		if !ok {
+			return fmt.Errorf("client scope %q has no live id; cannot update its body", update.Scope)
+		}
+		if err := cfg.adminAPI(ctx, http.MethodPut, "/client-scopes/"+scopeID, "application/json",
+			strings.NewReader(string(update.Body)), nil); err != nil {
+			return fmt.Errorf("updating client scope %q body: %w", update.Scope, err)
+		}
+		cfg.logf("  ✅ updated client scope %s body", update.Scope)
+	}
+	return nil
+}
+
+// applyScopeMappers converges protocol mappers over the protocol-mappers
+// sub-resource: PUT updates a matched mapper, POST creates a missing one.
+func (cfg realmReconcileConfig) applyScopeMappers(ctx context.Context, plan realmReconcilePlan, live liveRealmState) error {
+	for _, m := range plan.ScopeMappers {
+		scopeID, ok := live.ClientScopeIDs[m.Scope]
+		if !ok {
+			return fmt.Errorf("client scope %q has no live id; cannot %s mapper %q", m.Scope, mapperVerb(m.Create), m.Mapper)
+		}
+		if m.Create {
+			if err := cfg.adminAPI(ctx, http.MethodPost, "/client-scopes/"+scopeID+"/protocol-mappers/models",
+				"application/json", strings.NewReader(string(m.Body)), nil); err != nil {
+				return fmt.Errorf("creating mapper %q on client scope %q: %w", m.Mapper, m.Scope, err)
+			}
+			cfg.logf("  ✅ created mapper %s on client scope %s", m.Mapper, m.Scope)
+			continue
+		}
+		if err := cfg.adminAPI(ctx, http.MethodPut, "/client-scopes/"+scopeID+"/protocol-mappers/models/"+m.MapperID,
+			"application/json", strings.NewReader(string(m.Body)), nil); err != nil {
+			return fmt.Errorf("updating mapper %q on client scope %q: %w", m.Mapper, m.Scope, err)
+		}
+		cfg.logf("  ✅ updated mapper %s on client scope %s", m.Mapper, m.Scope)
+	}
+	return nil
+}
+
+func mapperVerb(create bool) string {
+	if create {
+		return "create"
+	}
+	return "update"
 }
 
 // applyScopeLinks links and unlinks client scope mappings.
