@@ -435,11 +435,20 @@ var _ = Describe("Credential redaction (#2801)", func() {
 			"a clean top-level string stays unquoted-verbatim")
 	})
 
-	// Credential shapes embedded in map keys redact too.
+	// Credential-shaped keys and credential-named keys both mask.
 	It("UT-AF-2953-015: a credential-shaped JSON key redacts", func() {
 		out := security.RedactJSONPayload(`{"user:hunter2@db.example.com":"x"}`)
 		Expect(out).NotTo(ContainSubstring("hunter2"))
 		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// A credential-named key masks its value whole, mirroring RedactMap.
+	It("UT-AF-2953-019: a credential-named key masks its value", func() {
+		out := security.RedactJSONPayload(`{"api_key":"hunter2","note":"api_key mention in prose"}`)
+		Expect(out).NotTo(ContainSubstring("hunter2"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed["api_key"]).To(Equal("[REDACTED]"))
 	})
 
 	// A secret hidden in a decoded-away duplicate key is removed by the

@@ -154,12 +154,17 @@ func RedactText(v string) string {
 // RedactJSONPayload redacts a JSON document value-by-value: every string leaf
 // is redacted in isolation, so a credential shape cannot bind across string
 // boundaries (a bare-colon timestamp value before an email-shaped value stays
-// two distinct values). Non-string leaves pass through untouched. Text that
-// fails the JSON guards — invalid UTF-8, a decode error, or trailing tokens
-// after the first value — falls back to the raw RedactText pass unchanged.
+// two distinct values). Non-string leaves pass through untouched. A string
+// value under a credential-named key masks whole, mirroring RedactMap. Text
+// that fails the JSON guards — invalid UTF-8, a decode error, or trailing
+// tokens after the first value — falls back to the raw RedactText pass
+// unchanged. A duplicate-key scan runs only when the walk found nothing
+// redactable; payloads are bounded by the bridge's 8KiB budget and the token
+// scan costs the same order as the regex passes it complements.
 // Residuals: a string leaf that itself contains double-encoded JSON is
-// redacted as raw text inside that leaf; key-based masking is NOT applied
-// here (RedactMap covers that).
+// redacted as raw text inside that leaf; a duplicate key decodes away its
+// earlier occurrence, and such payloads re-marshal so the hidden content is
+// removed rather than leaked.
 func RedactJSONPayload(text string) string {
 	if !utf8.ValidString(text) {
 		return redactValue(text)
@@ -350,6 +355,13 @@ func redactJSONArray(arr []any) bool {
 
 func redactJSONLeaf(obj map[string]any, k string, val any) bool {
 	if s, ok := val.(string); ok {
+		if isSensitiveKey(k) {
+			if s != "" {
+				obj[k] = redactedValue
+				return true
+			}
+			return false
+		}
 		if rv := redactValue(s); rv != s {
 			obj[k] = rv
 			return true
