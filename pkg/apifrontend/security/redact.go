@@ -388,12 +388,12 @@ func isCredentialJSONKey(k string) bool {
 }
 
 // credentialJSONKeys is the walk's exact-match vocabulary, derived from
-// credentialKeyAlternation with separators stripped so api_key and api-key
-// both match.
+// credentialKeyAlternation with the [-_]? optional-separator construct
+// removed, so api_key, api-key and apikey all match their compact form.
 var credentialJSONKeys = func() map[string]struct{} {
 	m := map[string]struct{}{}
 	for _, alt := range strings.Split(credentialKeyAlternation, "|") {
-		m[strings.NewReplacer("-", "", "_", "").Replace(alt)] = struct{}{}
+		m[strings.ReplaceAll(alt, "[-_]?", "")] = struct{}{}
 	}
 	return m
 }()
