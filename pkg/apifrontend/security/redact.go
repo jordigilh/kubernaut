@@ -181,6 +181,13 @@ func RedactJSONPayload(text string) string {
 	}
 	redacted := redactJSONValue(doc)
 	if !redacted {
+		// A secret in a decoded-away duplicate key is invisible to the
+		// walk; only such payloads take the raw fallback net.
+		if hasDuplicateKeys(text) {
+			if raw := redactValue(text); raw != text {
+				return raw
+			}
+		}
 		return text
 	}
 	return marshalJSON(doc)
@@ -197,11 +204,83 @@ func marshalJSON(v any) string {
 	return strings.TrimRight(sb.String(), "\n")
 }
 
+// hasDuplicateKeys reports whether any JSON object in the text repeats a key,
+// which decoding silently collapses (keeping the last occurrence only).
+func hasDuplicateKeys(text string) bool {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var stack []*objFrame
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if done := trackToken(stack, tok); done {
+			return true
+		}
+		stack = adaptStack(stack, tok)
+	}
+}
+
+// objFrame tracks one object's seen keys and the key/value parity.
+type objFrame struct {
+	keys    map[string]struct{}
+	expectK bool
+	// isArray distinguishes array frames (no key tracking).
+	isArray bool
+}
+
+// trackToken records a key sighting; it reports a duplicate when found.
+func trackToken(stack []*objFrame, tok json.Token) bool {
+	if len(stack) == 0 {
+		return false
+	}
+	f := stack[len(stack)-1]
+	if f.isArray || f.keys == nil {
+		return false
+	}
+	switch t := tok.(type) {
+	case string:
+		if f.expectK {
+			if _, dup := f.keys[t]; dup {
+				return true
+			}
+			f.keys[t] = struct{}{}
+		}
+		f.expectK = !f.expectK
+	default:
+		if _, isDelim := tok.(json.Delim); !isDelim {
+			f.expectK = !f.expectK
+		}
+	}
+	return false
+}
+
+// adaptStack pushes or pops a frame per structural delimiter.
+func adaptStack(stack []*objFrame, tok json.Token) []*objFrame {
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return stack
+	}
+	switch d {
+	case '{':
+		return append(stack, &objFrame{keys: map[string]struct{}{}, expectK: true})
+	case '[':
+		return append(stack, &objFrame{isArray: true})
+	case '}', ']':
+		if len(stack) > 0 {
+			return stack[:len(stack)-1]
+		}
+	}
+	return stack
+}
+
 // redactJSONValue walks a decoded JSON document in place, redacting every
 // string leaf and every map key through the raw value-level pass. It reports
 // whether any redaction occurred; secret-free documents are returned to the
-// caller byte-identical. Residual: a redacted document re-marshals with Go's
-// sorted map-key order, and duplicate keys collapse to the last occurrence.
+// caller byte-identical. Renamed keys that collide with a sibling are
+// disambiguated with a #dup suffix so no entry is silently dropped.
+// Residual: a redacted document re-marshals with Go's sorted map-key order.
 func redactJSONValue(v any) bool {
 	switch t := v.(type) {
 	case map[string]any:
@@ -223,11 +302,20 @@ func redactJSONObject(obj map[string]any) bool {
 		}
 	}
 	if redacted {
+		renamed := make(map[string]any, len(obj))
 		for k, val := range obj {
-			if rk := redactValue(k); rk != k {
-				delete(obj, k)
-				obj[rk] = val
+			rk := redactValue(k)
+			for _, exists := renamed[rk]; exists; {
+				rk += "#dup"
+				_, exists = renamed[rk]
 			}
+			renamed[rk] = val
+		}
+		for k := range obj {
+			delete(obj, k)
+		}
+		for k, v := range renamed {
+			obj[k] = v
 		}
 	}
 	return redacted

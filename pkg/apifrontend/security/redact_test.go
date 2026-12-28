@@ -441,6 +441,24 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(out).NotTo(ContainSubstring("hunter2"))
 		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
 	})
+
+	// A secret hidden in a decoded-away duplicate key still redacts via the
+	// raw fallback net.
+	It("UT-AF-2953-016: a secret in a discarded duplicate key redacts", func() {
+		out := security.RedactJSONPayload(`{"a":"x","a":"token=opaqueSecret2801"}`)
+		Expect(out).NotTo(ContainSubstring("opaqueSecret2801"))
+		Expect(out).To(ContainSubstring("[REDACTED]"))
+	})
+
+	// Renamed keys that collide with a sibling are disambiguated, never
+	// overwritten.
+	It("UT-AF-2953-017: a key-rename collision keeps both entries", func() {
+		out := security.RedactJSONPayload(`{"user:hunter2@db.example.com":"v1","[CREDENTIAL_REDACTED]":"v2"}`)
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed).To(HaveLen(2), "no sibling entry may be silently dropped")
+		Expect(parsed).To(HaveKey("[CREDENTIAL_REDACTED]"))
+	})
 })
 
 var _ = Describe("RedactError", func() {

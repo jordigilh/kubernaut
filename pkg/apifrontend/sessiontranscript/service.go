@@ -442,14 +442,14 @@ func redactFastPath(raw any) (any, bool) {
 	return nil, false
 }
 
-// redactPayloadText applies the replay redaction pass to one text payload:
-// control-character stripping, secret redaction, and the base64 check (a
-// base64 string whose DECODED text carries a redactable pattern — e.g. a
-// Marshal-encoded byte secret riding a fast-path string — is replaced by
-// the redacted decoded text; secret-free base64 survives verbatim, so
-// plain base64-shaped identifiers are untouched). Whole payloads take
-// RedactJSONPayload: value-by-value redaction for JSON-shaped text, raw
-// fallback for plain text.
+// redactPayloadText applies the replay redaction pass to one text payload or
+// string value: control-character stripping, secret redaction, and the base64
+// check (a base64 string whose DECODED text carries a redactable pattern —
+// e.g. a Marshal-encoded byte secret riding a fast-path string — is replaced
+// by the redacted decoded text; secret-free base64 survives verbatim, so
+// plain base64-shaped identifiers are untouched). RedactJSONPayload gives
+// JSON-shaped text value-by-value redaction; plain text falls back to the raw
+// pass inside it.
 func redactPayloadText(text string) string {
 	stripped := stripControlChars(text)
 	if redacted, replaced := redactBase64EncodedText(stripped); replaced {
