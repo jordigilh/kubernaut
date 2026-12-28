@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"regexp"
 	"sort"
@@ -176,31 +175,28 @@ func RedactJSONPayload(text string) string {
 	}
 	if s, ok := doc.(string); ok {
 		if redacted := redactValue(s); redacted != s {
-			return marshalJSON(redacted)
+			return marshalJSON(redacted, text)
 		}
 		return text
 	}
-	redacted := redactJSONValue(doc)
+	// A duplicate key decodes away its earlier occurrence, hiding content
+	// from the walk; such payloads always re-marshal so the hidden content
+	// is removed rather than leaked back verbatim.
+	redacted := redactJSONValue(doc) || hasDuplicateKeys(text)
 	if !redacted {
-		// A secret in a decoded-away duplicate key is invisible to the
-		// walk; only such payloads take the raw fallback net.
-		if hasDuplicateKeys(text) {
-			if raw := redactValue(text); raw != text {
-				return raw
-			}
-		}
 		return text
 	}
-	return marshalJSON(doc)
+	return marshalJSON(doc, text)
 }
 
-// marshalJSON encodes a redacted document compactly without HTML escaping.
-func marshalJSON(v any) string {
+// marshalJSON encodes a redacted document compactly without HTML escaping,
+// falling back to the redacted original text if encoding fails.
+func marshalJSON(v any, original string) string {
 	var sb strings.Builder
 	enc := json.NewEncoder(&sb)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
-		return redactValue(fmt.Sprint(v))
+		return redactValue(original)
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
@@ -301,8 +297,11 @@ func redactJSONValue(v any) bool {
 
 func redactJSONObject(obj map[string]any) bool {
 	redacted := false
+	redactedKeys := make(map[string]string, len(obj))
 	for k, val := range obj {
-		if redactValue(k) != k {
+		rk := redactValue(k)
+		redactedKeys[k] = rk
+		if rk != k {
 			redacted = true
 		}
 		if redactJSONLeaf(obj, k, val) {
@@ -317,7 +316,7 @@ func redactJSONObject(obj map[string]any) bool {
 		sort.Strings(keys)
 		renamed := make(map[string]any, len(obj))
 		for _, k := range keys {
-			rk := redactValue(k)
+			rk := redactedKeys[k]
 			for _, exists := renamed[rk]; exists; {
 				rk += "#dup"
 				_, exists = renamed[rk]

@@ -442,12 +442,14 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
 	})
 
-	// A secret hidden in a decoded-away duplicate key still redacts via the
-	// raw fallback net.
-	It("UT-AF-2953-016: a secret in a discarded duplicate key redacts", func() {
+	// A secret hidden in a decoded-away duplicate key is removed by the
+	// re-marshal, never leaked.
+	It("UT-AF-2953-016: a secret in a discarded duplicate key is removed", func() {
 		out := security.RedactJSONPayload(`{"a":"x","a":"token=opaqueSecret2801"}`)
 		Expect(out).NotTo(ContainSubstring("opaqueSecret2801"))
-		Expect(out).To(ContainSubstring("[REDACTED]"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed).To(HaveKey("a"))
 	})
 
 	// Renamed keys that collide with a sibling are disambiguated, never
@@ -461,10 +463,12 @@ var _ = Describe("Credential redaction (#2801)", func() {
 	})
 
 	// Duplicate detection survives container-valued entries.
-	It("UT-AF-2953-018: a duplicate after a nested-object value is detected", func() {
+	It("UT-AF-2953-018: a duplicate after a nested-object value is removed", func() {
 		out := security.RedactJSONPayload(`{"data":{"x":1},"key":"user:pass@db.example.com","key":"ok"}`)
 		Expect(out).NotTo(ContainSubstring("pass@db.example.com"))
-		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed).To(HaveKey("key"))
 	})
 })
 
