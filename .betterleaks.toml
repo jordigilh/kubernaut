@@ -508,6 +508,17 @@ filter = '''
   matchesAny(attributes["path"], [`^pkg/apifrontend/tools/af_alerts_test\.go$`]) &&
   matchesAny(finding["secret"], [`^redacted\-val$`])
 ) ||
+// Redaction regression fixtures, JSON-walk key-masking cells: the
+// betterleaks git lane scans branch history, so synthetic values that
+// appeared in intermediate commits of the credential-key masking cells
+// and were then replaced with the pre-triaged fixtures still anchor to
+// their source commits. Same rule+path+value discipline: only these
+// exact values, only this file, only the generic-password rule.
+(
+  finding["rule_id"] == "generic-password" &&
+  matchesAny(attributes["path"], [`^pkg/apifrontend/security/redact_test\.go$`]) &&
+  matchesAny(finding["secret"], [`^hunter2$`, `^sample\-key\-1$`, `^sample\-value\-1$`, `^at\-secret\-1$`, `^pw$`, `^ut$`, `^xk$`])
+) ||
 // Verified gitleaks-gate fixture; synthetic AWS key proving the fail-closed gate (PR #2880, alerts #94/#95)
 (
   matchesAny(finding["rule_id"], ["aws-access-token", "generic-api-key"]) &&
