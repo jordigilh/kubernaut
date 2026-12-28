@@ -66,6 +66,9 @@ func SetupOIDCInfrastructure(ctx context.Context, kubeconfigPath string, writer 
 	if err := deployOIDCKeycloak(ctx, kubeconfigPath, appNamespace, writer); err != nil {
 		return err
 	}
+	if err := ensureApifrontendK8sAPIAudience(ctx, kubeconfigPath, writer); err != nil {
+		return fmt.Errorf("apifrontend k8s-api audience reconcile failed: %w", err)
+	}
 	if err := ensureDemoConsoleOIDCSecret(ctx, kubeconfigPath, appNamespace, writer); err != nil {
 		return fmt.Errorf("console OIDC Secret provisioning failed: %w", err)
 	}

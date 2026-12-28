@@ -94,12 +94,7 @@ func SetupFMCHubOnlyInfrastructure(ctx context.Context, clusterName, kubeconfigP
 	}
 	_, _ = fmt.Fprintln(writer, "🚀 Provisioning hub-only Fleet core from the FMC E2E setup...")
 
-	oidcConfig := OIDCPatchConfig{
-		IssuerURL:      "https://keycloak:8443/realms/kubernaut-demo",
-		ClientID:       "k8s-api",
-		UsernameClaim:  "preferred_username",
-		UsernamePrefix: "keycloak:",
-	}
+	oidcConfig := keycloakK8sAPIOIDCPatchConfig()
 	keycloakStarted := startAFInfraSetupStep(writer, "deploy Fleet-lane Keycloak")
 	if err := DeployKeycloakInfra(ctx, namespace, kubeconfigPath, keycloakHostPortFMC, false, writer); err != nil {
 		finishAFInfraSetupStep(writer, "deploy Fleet-lane Keycloak", keycloakStarted)
@@ -289,12 +284,7 @@ func setupFMCE2EInfrastructure(ctx context.Context, clusterName, kubeconfigPath 
 	// UsernameClaim=preferred_username: Spike S18 proved this claim survives
 	// the exchange unchanged, preserving FMC's identity for RBAC purposes.
 	_, _ = fmt.Fprintln(writer, "\n🔑 PHASE 6: Patching API server for OIDC (Keycloak issuer, k8s-api audience)...")
-	oidcCfg := OIDCPatchConfig{
-		IssuerURL:      "https://keycloak:8443/realms/kubernaut-demo",
-		ClientID:       "k8s-api",
-		UsernameClaim:  "preferred_username",
-		UsernamePrefix: "keycloak:",
-	}
+	oidcCfg := keycloakK8sAPIOIDCPatchConfig()
 	if oidcErr := patchAPIServerForOIDCConfig(ctx, clusterName, kubeconfigPath, oidcCfg, namespace, writer); oidcErr != nil {
 		return "", "", fmt.Errorf("API server OIDC patching failed: %w", oidcErr)
 	}

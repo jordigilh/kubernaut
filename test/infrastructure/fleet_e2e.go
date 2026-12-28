@@ -1195,12 +1195,7 @@ func provisionFleetCoreInfra(ctx context.Context, opts FleetCoreInfraOptions, wr
 		return nil, "", err
 	}
 
-	oidcCfg := OIDCPatchConfig{
-		IssuerURL:      "https://keycloak:8443/realms/kubernaut-demo",
-		ClientID:       "k8s-api",
-		UsernameClaim:  "preferred_username",
-		UsernamePrefix: "keycloak:",
-	}
+	oidcCfg := keycloakK8sAPIOIDCPatchConfig()
 	if oidcErr := patchAPIServerForOIDCConfig(ctx, clusterName, kubeconfigPath, oidcCfg, keycloakNamespace, writer); oidcErr != nil {
 		return nil, "", fmt.Errorf("API server OIDC patching failed: %w", oidcErr)
 	}
@@ -1528,7 +1523,7 @@ func provisionFleetRemoteCluster(ctx context.Context, opts FleetCoreInfraOptions
 	clusterName := opts.ClusterName
 	kubeconfigPath := opts.KubeconfigPath
 	spokeWorkers := opts.SpokeWorkers
-	oidcCfg := OIDCPatchConfig{IssuerURL: "https://keycloak:8443/realms/kubernaut-demo", ClientID: "k8s-api", UsernameClaim: "preferred_username", UsernamePrefix: "keycloak:"}
+	oidcCfg := keycloakK8sAPIOIDCPatchConfig()
 	var remoteKubeconfigPath string
 	var remoteBridge *RemoteClusterBridgeConfig
 	// ── Remote cluster (DD-TEST-013, Spike S19) ──────────────────────────
