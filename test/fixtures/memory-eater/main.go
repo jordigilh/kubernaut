@@ -68,15 +68,17 @@ func parseMem(s string) (int, error) {
 	return v, nil
 }
 
-// parseDur parses a whole number of seconds. Negative values are rejected:
-// they would silently no-op the hold or ramp phases.
+// parseDur parses a whole number of seconds. Negative and overflowing
+// values are rejected: they would silently no-op the hold or ramp phases,
+// and time.Duration(v) * time.Second silently wraps for v beyond ~292
+// billion (MaxInt64 nanoseconds).
 func parseDur(s string) (time.Duration, error) {
 	v, err := strconv.Atoi(strings.TrimSpace(s))
 	if err != nil {
 		return 0, err
 	}
-	if v < 0 {
-		return 0, fmt.Errorf("duration %q must not be negative", s)
+	if v < 0 || v > int((1<<63-1)/int64(time.Second)) {
+		return 0, fmt.Errorf("duration %q out of range", s)
 	}
 	return time.Duration(v) * time.Second, nil
 }

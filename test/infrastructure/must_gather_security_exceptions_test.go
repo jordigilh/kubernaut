@@ -417,7 +417,7 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 			`^pkg/shared/sanitization/mustgather/structural_test\.go$`,
 			`^docs/services/stateless/notification-service/security-configuration\.md$`,
 		} {
-			Expect(config.Prefilter).To(ContainSubstring("`" + path + "`"), "global path triage must cover %s", path)
+			Expect(config.Prefilter).To(ContainSubstring("`"+path+"`"), "global path triage must cover %s", path)
 		}
 		// ...while live configuration, credential, script, workflow and
 		// source files triaged in the retriage are value-scoped in the
@@ -429,8 +429,8 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 			`^\.github/workflows/ci-pipeline\.yml$`,
 			`^README\.md$`,
 		} {
-			Expect(config.Prefilter).NotTo(ContainSubstring("`" + path + "`"), "live path %s must not be path-excluded", path)
-			Expect(config.Filter).To(ContainSubstring("`" + path + "`"), "live path %s must be value-scoped in the filter", path)
+			Expect(config.Prefilter).NotTo(ContainSubstring("`"+path+"`"), "live path %s must not be path-excluded", path)
+			Expect(config.Filter).To(ContainSubstring("`"+path+"`"), "live path %s must be value-scoped in the filter", path)
 		}
 		// Every group in the filter is a genuine rule+path+value conjunction;
 		// the exact count is a tripwire: any retriage change must consciously
@@ -476,7 +476,7 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 			"the 3rd-party config must carry the coexistence header naming the lane split")
 		Expect(gitleaks).To(ContainSubstring(`condition = "and"`),
 			"every 3rd-party allowlist must be a path AND value conjunction")
-		// Tripwire mirroring the 156-group filter count: any change to the
+		// Tripwire mirroring the 157-group filter count: any change to the
 		// 3rd-party suppressions must consciously update it.
 		Expect(strings.Count(gitleaks, "[[allowlists]]")).To(Equal(2),
 			"3rd-party allowance count changed; retriage consciously and update")
