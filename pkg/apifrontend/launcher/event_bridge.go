@@ -656,6 +656,9 @@ func sanitizeBridgeText(ctx context.Context, text string) string {
 // sanitizeTextWithLimit applies SI-10 control-char stripping, SC-7 secret
 // redaction, and length truncation at the specified rune limit. Logs when
 // truncation occurs so operators can monitor payload sizing (#1435).
+// Redaction is value-aware (security.RedactJSONPayload): plain text takes
+// the raw pass inside it, and JSON-shaped text redacts per value so live
+// plain-text emissions match the replay projection's redaction.
 func sanitizeTextWithLimit(ctx context.Context, text string, maxLen int) string {
 	text = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
@@ -664,7 +667,7 @@ func sanitizeTextWithLimit(ctx context.Context, text string, maxLen int) string 
 		return r
 	}, text)
 
-	text = security.RedactText(text)
+	text = security.RedactJSONPayload(text)
 
 	runeCount := len([]rune(text))
 	if runeCount > maxLen {
