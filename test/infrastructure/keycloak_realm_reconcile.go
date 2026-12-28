@@ -252,9 +252,15 @@ func (p *realmReconcilePlan) convergeScopeBody(scopeName string, fixtureRaw, liv
 	}
 
 	if scopeFieldsDrift(fx, lv) {
-		body, err := json.Marshal(mergeObjects(lv, fx, "protocolMappers"))
+		// Strip protocolMappers: scope-level PUT ignores them on the live
+		// wire (DD-TEST-021), and mappers converge via their own
+		// sub-resource — carrying them is dead weight the fake would wrongly
+		// apply.
+		merged := mergeObjects(lv, fx, "protocolMappers")
+		delete(merged, "protocolMappers")
+		body, err := json.Marshal(merged)
 		if err != nil {
-			return fmt.Errorf("merging body for client scope %q: %w", scopeName, err)
+			return fmt.Errorf("marshaling merged body for client scope %q: %w", scopeName, err)
 		}
 		p.UpdateScopeBodies = append(p.UpdateScopeBodies, scopeBodyMutation{Scope: scopeName, Body: body})
 	}
@@ -278,9 +284,15 @@ func scopeFieldsDrift(fx, lv map[string]any) bool {
 
 // convergeScopeMappers plans one scope's mapper mutations: name-keyed
 // comparison over fixture-declared fields and config keys; a fixture mapper
-// missing live is created from its fixture body.
+// missing live is created from its fixture body. Malformed LIVE mapper
+// shapes error (fail-closed symmetry with the fixture side: silently
+// coercing them to "no mappers" would plan mass-creates and report
+// convergence on a duplicated realm).
 func (p *realmReconcilePlan) convergeScopeMappers(scopeName string, fxMappers, liveMappers any) error {
-	liveByName := mappersByName(liveMappers)
+	liveByName, err := mappersByName(scopeName, liveMappers)
+	if err != nil {
+		return err
+	}
 	for _, rawMapper := range mapperList(fxMappers) {
 		fxMapper, ok := rawMapper.(map[string]any)
 		if !ok {
@@ -378,17 +390,29 @@ func mapperList(v any) []any {
 	return list
 }
 
-// mappersByName indexes a protocolMappers list by mapper name.
-func mappersByName(v any) map[string]map[string]any {
+// mappersByName indexes a protocolMappers list by mapper name; a malformed
+// or nameless live mapper entry is an error, never a silent skip.
+func mappersByName(scopeName string, v any) (map[string]map[string]any, error) {
 	out := make(map[string]map[string]any)
-	for _, raw := range mapperList(v) {
-		if mapper, ok := raw.(map[string]any); ok {
-			if name, _ := mapper["name"].(string); name != "" {
-				out[name] = mapper
+	switch mappers := v.(type) {
+	case nil:
+		return out, nil
+	case []any:
+		for _, raw := range mappers {
+			mapper, ok := raw.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("live protocol mapper on client scope %q is not a JSON object", scopeName)
 			}
+			name, _ := mapper["name"].(string)
+			if name == "" {
+				return nil, fmt.Errorf("live protocol mapper on client scope %q has no name", scopeName)
+			}
+			out[name] = mapper
 		}
+	default:
+		return nil, fmt.Errorf("live protocolMappers on client scope %q is not a JSON list", scopeName)
 	}
-	return out
+	return out, nil
 }
 
 // convergeClientLinks adds link/unlink mutations for one client's default
@@ -450,7 +474,9 @@ func (p *realmReconcilePlan) convergeUserRoles(user realmReconcileUser, liveUser
 
 // describePlan renders a plan's mutations for error messages and setup logs.
 func describePlan(plan realmReconcilePlan) string {
-	parts := make([]string, 0, len(plan.CreateClientScopes)+len(plan.ScopeLinks)+len(plan.UserRoles))
+	parts := make([]string, 0,
+		len(plan.CreateClientScopes)+len(plan.UpdateScopeBodies)+len(plan.ScopeMappers)+
+			len(plan.ScopeLinks)+len(plan.UserRoles))
 	for _, scope := range plan.CreateClientScopes {
 		parts = append(parts, "create client scope "+scope.Name)
 	}
@@ -694,8 +720,11 @@ func (cfg realmReconcileConfig) applyScopeCreations(ctx context.Context, plan re
 
 // indexScopeEntries folds a /client-scopes listing into the id index and the
 // body map, keeping the raw representation so body convergence never depends
-// on a lossy re-encode.
+// on a lossy re-encode. Nameless or duplicate-name entries error: last-wins
+// indexing could pair one entry's id with another's body and PUT against the
+// wrong resource.
 func indexScopeEntries(entries []json.RawMessage, ids map[string]string, bodies map[string]json.RawMessage) error {
+	seen := make(map[string]struct{}, len(entries))
 	for _, raw := range entries {
 		var scope struct {
 			ID   string `json:"id"`
@@ -704,6 +733,13 @@ func indexScopeEntries(entries []json.RawMessage, ids map[string]string, bodies 
 		if err := json.Unmarshal(raw, &scope); err != nil {
 			return fmt.Errorf("parsing client scope entry: %w", err)
 		}
+		if scope.Name == "" {
+			return fmt.Errorf("live client scope entry %q has no name", scope.ID)
+		}
+		if _, dup := seen[scope.Name]; dup {
+			return fmt.Errorf("live client scope %q appears more than once in the listing", scope.Name)
+		}
+		seen[scope.Name] = struct{}{}
 		ids[scope.Name] = scope.ID
 		bodies[scope.Name] = raw
 	}

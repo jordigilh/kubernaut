@@ -131,10 +131,14 @@ func mapperMutationNames(plan realmReconcilePlan) []string {
 }
 
 // handleScopeBodyPUT serves PUT /client-scopes/{id}: record the body, replace
-// the stored scope. The live server returns 204 and stores the body's
-// non-mapper fields while ignoring protocolMappers (DD-TEST-021) — the fake
-// stores the body verbatim because the reconciler never sends mappers in the
-// scope-level PUT body (mappers converge via the mapper sub-resource).
+// the stored scope. Mirrors the live wire (DD-TEST-021) on storage — returns
+// 204, stores the body's non-mapper fields, IGNORES protocolMappers (the
+// stored mappers are preserved) — but is deliberately STRICTER than live on
+// the request shape: a body carrying protocolMappers is rejected with 400,
+// where live would silently ignore them. The reconciler strips mappers from
+// the PUT body, so this path is unreachable in correct operation; reaching
+// it means a regression routed mapper convergence through the scope PUT, and
+// failing loudly beats live's silent non-convergence.
 func (f *fakeKeycloakAdmin) handleScopeBodyPUT(w http.ResponseWriter, path, body string) {
 	scopeID := strings.TrimPrefix(path, "/admin/realms/kubernaut-demo/client-scopes/")
 	var updated map[string]any
@@ -145,7 +149,17 @@ func (f *fakeKeycloakAdmin) handleScopeBodyPUT(w http.ResponseWriter, path, body
 	for i, scope := range f.state.scopes {
 		if scope["id"] == scopeID {
 			f.scopePUTBodies = append(f.scopePUTBodies, body)
+			_, carriedMappers := updated["protocolMappers"]
+			delete(updated, "protocolMappers")
+			if mappers, ok := scope["protocolMappers"]; ok {
+				updated["protocolMappers"] = mappers
+			}
 			f.state.scopes[i] = updated
+			if carriedMappers {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"protocolMappers are ignored on scope PUT"}`))
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -285,6 +299,8 @@ var _ = Describe("Realm body reconciliation plan stale-forward (UT-INFRA-2956-00
 			"the merged body preserves the live scope id — PUTting a body without it would be a different resource")
 		Expect(merged).To(HaveKeyWithValue("name", "roles"),
 			"the merged body preserves the scope name")
+		Expect(merged).NotTo(HaveKey("protocolMappers"),
+			"the scope-level PUT body must not carry protocolMappers — live Keycloak ignores them there (DD-TEST-021); mappers converge via their own sub-resource")
 
 		var update scopeMapperMutation
 		var create scopeMapperMutation
@@ -390,6 +406,12 @@ var _ = Describe("Realm body reconciliation executor (IT-INFRA-2956-005)", func(
 				"the scope-body PUT must have converged the description")
 			Expect(fake.scopePUTBodies).To(HaveLen(1),
 				"exactly one scope-body PUT must have been sent")
+			var putBody map[string]any
+			Expect(json.Unmarshal([]byte(fake.scopePUTBodies[0]), &putBody)).To(Succeed())
+			Expect(putBody).NotTo(HaveKey("protocolMappers"),
+				"the wire PUT body must not carry protocolMappers; carrying them would be dead weight live silently ignores and the fake rejects")
+			Expect(putBody).To(HaveKeyWithValue("id", "id-roles"),
+				"the wire PUT body must address the live scope by its id")
 			Expect(fake.mapperPUTTargets).To(ConsistOf("id-roles/id-m-realm-roles"),
 				"the mapper update must target the protocol-mappers sub-resource with the live mapper id")
 			Expect(fake.mapperPOSTTargets).To(ConsistOf("id-roles"),
