@@ -449,7 +449,7 @@ paths:
         change detection, not an assigned version.
 
         Policy source text is returned read-only by explicit design-owner
-        decision . No secrets, GitOps drift claims or
+        decision. No secrets, GitOps drift claims or
         mutation surface are exposed. The endpoint is GET-only, accepts no query
         parameters, and requires the verified interactive user identity.
 
@@ -1744,7 +1744,7 @@ paths:
           in: query
           required: false
           description: |
-            Optional fleet-scoping filter : only audit events
+            Optional fleet-scoping filter: only audit events
             recorded on the named cluster contribute to rows. A
             clusterId-filtered read is cluster-qualified in its audit
             event.
@@ -2400,7 +2400,7 @@ components:
           type: string
           description: >-
             The follow-up MCP session linking records for an authorized
-            transcript projection .
+            transcript projection.
         terminal_phase:
           type: string
           description: >-
@@ -2409,22 +2409,22 @@ components:
         bound_principal:
           type: string
           description: >-
-            The principal a follow-up refusal addressed .
+            The principal a follow-up refusal addressed.
         requested_rr_id:
           type: string
           description: >-
             The caller-supplied rr_id refused verification on a follow-up
-            binding-mismatch refusal .
+            binding-mismatch refusal.
         refusal_correlation:
           type: string
           description: >-
             Request-scoped correlation id a follow-up denial row is
-            queryable under .
+            queryable under.
         followup_exchange_id:
           type: string
           description: >-
             Per-exchange correlation id pairing one follow-up
-            query_received with its at-most-one outcome .
+            query_received with its at-most-one outcome.
             Non-redactable opaque server-generated metadata; empty on
             lifecycle events, pre-acceptance refusals and pre-upgrade rows
             (legacy shape, never corruption).
@@ -2451,7 +2451,7 @@ components:
       description: |
         Opaque server-issued forward continuation token — the bare decimal
         next-page offset (e.g. "50"). Pass a previous page's next_cursor
-        back unchanged; tokens are never prefixed .
+        back unchanged; tokens are never prefixed.
 
     AuditLifecyclePaging:
       type: object
