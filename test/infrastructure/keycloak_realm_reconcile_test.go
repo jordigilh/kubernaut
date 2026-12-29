@@ -58,16 +58,22 @@ func realRealmFixture() realmReconcileFixture {
 // are resolved at apply time.
 func liveStateFromFixture(fixture realmReconcileFixture, dropScope string) liveRealmState {
 	live := liveRealmState{
-		ClientScopeIDs: make(map[string]string, len(fixture.ClientScopes)),
-		Clients:        make(map[string]liveRealmClient, len(fixture.Clients)),
-		Users:          make(map[string]liveRealmUser, len(fixture.Users)),
-		RealmRoleIDs:   map[string]string{"offline_access": "role-offline", "default-roles-kubernaut-demo": "role-default"},
+		ClientScopeIDs:    make(map[string]string, len(fixture.ClientScopes)),
+		ClientScopeBodies: make(map[string]json.RawMessage, len(fixture.ClientScopes)),
+		Clients:           make(map[string]liveRealmClient, len(fixture.Clients)),
+		Users:             make(map[string]liveRealmUser, len(fixture.Users)),
+		RealmRoleIDs:      map[string]string{"offline_access": "role-offline", "default-roles-kubernaut-demo": "role-default"},
 	}
 	for _, scope := range fixture.ClientScopes {
 		if scope.Name == dropScope {
 			continue
 		}
 		live.ClientScopeIDs[scope.Name] = "scope-" + scope.Name
+		if len(scope.Raw) > 0 {
+			// A converged realm's live body equals the fixture body: seed
+			// the body map so body convergence sees a matching realm.
+			live.ClientScopeBodies[scope.Name] = scope.Raw
+		}
 	}
 	for _, client := range fixture.Clients {
 		def, opt := make(map[string]struct{}), make(map[string]struct{})
@@ -272,6 +278,13 @@ type fakeKeycloakAdmin struct {
 		userRoles  map[string][]string // user id -> role names
 		linkMethod string              // records the HTTP verb used for links
 	}
+	// Body-convergence wire records (IT-INFRA-2956-005/006): the PUT bodies
+	// sent to /client-scopes/{id} and the sub-resource targets hit for
+	// mapper updates/creates; rejectMapperUpdate forces the fail-closed path.
+	scopePUTBodies     []string
+	mapperPUTTargets   []string
+	mapperPOSTTargets  []string
+	rejectMapperUpdate bool
 }
 
 func newFakeKeycloakAdmin() *fakeKeycloakAdmin {
@@ -330,6 +343,10 @@ func (f *fakeKeycloakAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			scope["id"] = "id-" + scope["name"].(string)
 			f.state.scopes = append(f.state.scopes, scope)
 			w.WriteHeader(http.StatusCreated)
+		case strings.HasPrefix(path, "/admin/realms/kubernaut-demo/client-scopes/") && strings.Contains(path, "/protocol-mappers/models"):
+			f.handleMapperModel(w, r, path, body)
+		case strings.HasPrefix(path, "/admin/realms/kubernaut-demo/client-scopes/") && r.Method == http.MethodPut:
+			f.handleScopeBodyPUT(w, path, body)
 		case path == "/admin/realms/kubernaut-demo/clients" && r.Method == http.MethodGet:
 			writeJSON(f.state.clients)
 		case strings.Contains(path, "/default-client-scopes") || strings.Contains(path, "/optional-client-scopes"):
