@@ -100,6 +100,21 @@ var _ = Describe("Local demo apiserver OIDC", func() {
 		Expect(cfg.GroupsPrefix).To(BeEmpty())
 	})
 
+	It("UT-INFRA-DEMO-OIDC-006 [BR-PLATFORM-014]: local demo patch config maps the groups claim", func() {
+		// The demo lane's tool RBAC binds by Group (e.g.
+		// kubernaut-tool-sre-binding -> Group sre), so the apiserver must map
+		// the JWT's groups claim or every Group-bound role is unreachable for
+		// token-authenticated users. Prefix stays empty: the demo fixtures
+		// bind the bare group names (sre, l3-audit, ...). Fleet/FMC lanes
+		// keep the username-bound base contract (keycloakK8sAPIOIDCPatchConfig)
+		// unchanged.
+		cfg := localDemoOIDCPatchConfig()
+		Expect(cfg.GroupsClaim).To(Equal("groups"),
+			"the local demo lane must set --oidc-groups-claim so Group-bound tool RBAC works for token auth")
+		Expect(cfg.GroupsPrefix).To(BeEmpty(),
+			"the demo fixtures bind bare group names; a prefix would break Group sre et al.")
+	})
+
 	It("UT-INFRA-DEMO-OIDC-002 [BR-PLATFORM-014]: apifrontend tokens carry the k8s-api audience scope", func() {
 		realm := realmFixture()
 		client := realmClient(realm, "kubernaut-apifrontend")

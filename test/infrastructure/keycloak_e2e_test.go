@@ -92,6 +92,33 @@ var _ = Describe("Retry-safe API server OIDC configuration", func() {
 		Expect(apiServerOIDCManifestMatches(manifest, cfg, "keycloak", "10.96.241.125")).To(BeFalse())
 	})
 
+	It("UT-INFRA-FLEET-OIDC-006 [BR-PLATFORM-014]: the restart wait requires the groups-claim flag in the running process", func() {
+		// Retained-cluster upgrade guard: the pre-restart apiserver already
+		// carries oidc-issuer-url and keeps answering readyz, so when cfg
+		// requests a groups claim the predicate must require it in the
+		// process command line before readiness is accepted. grep -F matches
+		// the claim literally (never a BRE pattern); single quotes keep it
+		// one shell word.
+		base := OIDCPatchConfig{
+			IssuerURL:      "https://keycloak:8443/realms/kubernaut-demo",
+			ClientID:       "k8s-api",
+			UsernameClaim:  "preferred_username",
+			UsernamePrefix: "keycloak:",
+		}
+		// Lanes without a groups claim keep the predicate byte-for-byte.
+		Expect(apiServerProcessFlagCheckCommand(base)).To(Equal("pgrep -a kube-apiserver | grep -q oidc-issuer-url"))
+
+		withGroups := base
+		withGroups.GroupsClaim = "groups"
+		Expect(apiServerProcessFlagCheckCommand(withGroups)).To(Equal("pgrep -a kube-apiserver | grep oidc-issuer-url | grep -qF -- --oidc-groups-claim='groups'"))
+
+		// A claim containing a single quote must not terminate the quoted
+		// shell word.
+		quoted := base
+		quoted.GroupsClaim = "gro'ups"
+		Expect(apiServerProcessFlagCheckCommand(quoted)).To(ContainSubstring(`--oidc-groups-claim='gro'\''ups'`))
+	})
+
 	It("UT-INFRA-FLEET-OIDC-005 [BR-REL-006]: builds a validated in-cluster API probe", func() {
 		command, err := buildInClusterAPIServerProbeCommand(" 10.96.0.1 ")
 

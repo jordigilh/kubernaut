@@ -44,12 +44,26 @@ func keycloakK8sAPIOIDCPatchConfig() OIDCPatchConfig {
 	}
 }
 
+// localDemoOIDCPatchConfig is the local demo hub's apiserver OIDC contract:
+// the shared Keycloak base plus the groups-claim mapping, because the demo
+// lane's tool RBAC binds by Group (kubernaut-tool-*-binding -> Group sre,
+// l3-audit, ...; test/fixtures/demo/rbac). Without --oidc-groups-claim the
+// apiserver drops the JWT's groups and every Group-bound role is unreachable
+// for token-authenticated users. Prefix stays empty: the demo fixtures bind
+// bare group names. The fleet/FMC lanes keep the username-bound base
+// contract unchanged.
+func localDemoOIDCPatchConfig() OIDCPatchConfig {
+	cfg := keycloakK8sAPIOIDCPatchConfig()
+	cfg.GroupsClaim = "groups"
+	return cfg
+}
+
 // PatchLocalDemoAPIServerForOIDC patches the local demo hub's apiserver to
 // authenticate Keycloak-issued JWTs. The issuer Service lives in
 // idpNamespace; the kubernaut-system alias is ExternalName (no ClusterIP) and
 // must not be used as the issuer namespace.
 func PatchLocalDemoAPIServerForOIDC(ctx context.Context, clusterName, kubeconfigPath string, writer io.Writer) error {
-	return patchAPIServerForOIDCConfig(ctx, clusterName, kubeconfigPath, keycloakK8sAPIOIDCPatchConfig(), idpNamespace, writer)
+	return patchAPIServerForOIDCConfig(ctx, clusterName, kubeconfigPath, localDemoOIDCPatchConfig(), idpNamespace, writer)
 }
 
 // keycloakExecFunc runs one bash script inside the demo Keycloak pod and
