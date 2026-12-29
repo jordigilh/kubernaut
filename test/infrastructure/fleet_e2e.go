@@ -3694,6 +3694,24 @@ type OIDCPatchConfig struct {
 	GroupsPrefix string
 }
 
+// apiServerProcessFlagCheckCommand is the Phase-1 restart-wait predicate:
+// the RUNNING kube-apiserver process must carry the flags this run requires.
+// On a retained cluster the pre-restart process already carries
+// --oidc-issuer-url and keeps answering readyz, so when a groups claim is
+// requested it must also appear in the process command line before readiness
+// is accepted — otherwise setup returns while the old flags are still active.
+// grep -F matches the claim literally; single quotes keep it one shell word,
+// with embedded quotes escaped so the value cannot terminate the word.
+// The intermediate grep must not be -q: -q exits after the first match and
+// truncates the pipe, losing later flags to SIGPIPE.
+func apiServerProcessFlagCheckCommand(cfg OIDCPatchConfig) string {
+	if cfg.GroupsClaim == "" {
+		return "pgrep -a kube-apiserver | grep -q oidc-issuer-url"
+	}
+	escaped := strings.ReplaceAll(cfg.GroupsClaim, "'", `'\''`)
+	return fmt.Sprintf("pgrep -a kube-apiserver | grep oidc-issuer-url | grep -qF -- --oidc-groups-claim='%s'", escaped)
+}
+
 // The static API-server restart can make host-facing readyz stable before
 // kube-proxy repopulates the well-known in-cluster Service VIP. Keep this
 // bounded, but allow the Kind control plane enough time to converge on CI.
@@ -3802,10 +3820,10 @@ func patchAPIServerForOIDCConfig(ctx context.Context, clusterName, kubeconfigPat
 
 	deadline := time.Now().Add(120 * time.Second)
 
-	// Phase 1: Wait until the OIDC flag appears in the running kube-apiserver process
+	// Phase 1: Wait until the OIDC flags appear in the running kube-apiserver process
 	for time.Now().Before(deadline) {
 		checkCmd := exec.CommandContext(ctx, "podman", "exec", nodeName, "bash", "-c",
-			"pgrep -a kube-apiserver | grep -q oidc-issuer-url")
+			apiServerProcessFlagCheckCommand(cfg))
 		if err := checkCmd.Run(); err == nil {
 			_, _ = fmt.Fprintln(writer, "  OIDC flags detected in running API server process")
 			break
