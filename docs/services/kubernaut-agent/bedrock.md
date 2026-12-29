@@ -39,8 +39,17 @@ model: "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 Omit `apiKeyFile`. Remove `AWS_BEARER_TOKEN_BEDROCK` from the agent
 environment because the Anthropic SDK gives it precedence over signed
 requests. To enable reasoning, set `ai.llm.reasoning` to
-`{enabled: true, budgetTokens: 1024}` and keep the output token cap above
-the reasoning budget.
+`{enabled: true, budgetTokens: 1024}`. With `enabled: true` alone, the
+default high effort requests 10,000 thinking tokens. An explicit budget
+overrides the effort tier. It must leave room for a reply and be at least
+1,024 tokens.
+
+[Bedrock extended thinking](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-extended-thinking.html)
+counts thinking and reply tokens together. By default the agent allows
+up to 4,096 reply tokens in addition to the thinking budget, within the
+21,333-token limit for regular calls or 64,000 for streamed Haiku calls.
+An explicit total cap must exceed the budget. The agent omits temperature
+while thinking is active. With thinking off it retains a configured zero.
 
 ## GPT OSS using a Bedrock API key
 

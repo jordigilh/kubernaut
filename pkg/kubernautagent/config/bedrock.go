@@ -32,6 +32,18 @@ type BedrockRoute struct {
 	ChatEndpoint string
 }
 
+// BedrockClaudeOutputLimit is the Haiku 4.5 total for thinking and reply.
+const BedrockClaudeOutputLimit = 64000
+
+// ValidateBedrockThinkingBudget leaves zero for the configured effort tier.
+// An explicit budget must leave at least one token for the answer.
+func ValidateBedrockThinkingBudget(tokens int) error {
+	if tokens != 0 && (tokens < 1024 || tokens >= BedrockClaudeOutputLimit) {
+		return fmt.Errorf("bedrock Claude reasoning.budgetTokens must be between 1024 and %d", BedrockClaudeOutputLimit-1)
+	}
+	return nil
+}
+
 var bedrockRegion = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[1-9][0-9]*$`)
 
 // ValidateBedrockRegion keeps the region a single DNS label before either
@@ -75,6 +87,11 @@ func ResolveBedrockRoute(cfg types.LLMConfig) (BedrockRoute, error) {
 	case "us.anthropic.claude-haiku-4-5-20251001-v1:0":
 		if cfg.BedrockAuth != "iam" || cfg.APIKey != "" || cfg.APIKeyFile != "" {
 			return BedrockRoute{}, fmt.Errorf("bedrock Claude requires bedrockAuth: iam with no apiKeyFile")
+		}
+		if cfg.Reasoning != nil && cfg.Reasoning.Enabled {
+			if err := ValidateBedrockThinkingBudget(cfg.Reasoning.BudgetTokens); err != nil {
+				return BedrockRoute{}, err
+			}
 		}
 		return BedrockRoute{Claude: true}, nil
 	case "openai.gpt-oss-20b-1:0":
