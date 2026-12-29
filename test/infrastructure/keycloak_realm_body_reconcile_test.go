@@ -482,6 +482,14 @@ var _ = Describe("Realm body reconciliation malformed-shape fail-closed (UT-INFR
 			{"username": "u"}, {"username": "u"}]}`))
 		Expect(err).To(MatchError(ContainSubstring(`user "u" more than once`)),
 			"duplicate users oscillate role convergence the same way duplicate scopes oscillate bodies")
+
+		_, err = parseRealmReconcileFixture([]byte(`{"clients":[{"clientId": ""}]}`))
+		Expect(err).To(MatchError(ContainSubstring("without a clientId")),
+			"an empty clientId must fail at parse like an empty scope name does, not surface as a vague missing-client error at plan time")
+
+		_, err = parseRealmReconcileFixture([]byte(`{"users":[{"username": ""}]}`))
+		Expect(err).To(MatchError(ContainSubstring("without a username")),
+			"an empty username must fail at parse like an empty scope name does, not surface as a vague missing-user error at plan time")
 	})
 })
 

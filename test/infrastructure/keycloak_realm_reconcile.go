@@ -185,6 +185,9 @@ func parseRealmReconcileFixture(data []byte) (realmReconcileFixture, error) {
 	}
 	seenClients := make(map[string]struct{}, len(raw.Clients))
 	for _, client := range raw.Clients {
+		if client.ClientID == "" {
+			return realmReconcileFixture{}, fmt.Errorf("realm fixture contains a client without a clientId")
+		}
 		if _, dup := seenClients[client.ClientID]; dup {
 			return realmReconcileFixture{}, fmt.Errorf("realm fixture declares client %q more than once", client.ClientID)
 		}
@@ -192,6 +195,9 @@ func parseRealmReconcileFixture(data []byte) (realmReconcileFixture, error) {
 	}
 	seenUsers := make(map[string]struct{}, len(raw.Users))
 	for _, user := range raw.Users {
+		if user.Username == "" {
+			return realmReconcileFixture{}, fmt.Errorf("realm fixture contains a user without a username")
+		}
 		if _, dup := seenUsers[user.Username]; dup {
 			return realmReconcileFixture{}, fmt.Errorf("realm fixture declares user %q more than once", user.Username)
 		}
