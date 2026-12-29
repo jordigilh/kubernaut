@@ -70,9 +70,14 @@ new control plane.** Findings, in order of importance:
    `http_error_rate`, `http_throughput_rps` plus cluster-scoped Node/PV queries —
    `assess_components.go:333-362`), so TTFT/queue-depth comparison requires new
    query-spec code. That is a bounded platform change, and the only one Wave 1
-   strictly needs beyond config — and the inference-playbooks triage (finding 8)
-   supplies the baseline *data* that query-spec code would compare against,
-   plus a verify-by-measurement path that alert-clearing alone cannot provide.
+   strictly needs beyond config. Scope note: the query-spec work adds
+   **pre/post comparison** (the scorer compares the first and last Prometheus
+   samples of the window — `assess_components.go:516-539` — and takes no
+   baseline input, `scorer.go:26-36`); verifying against a recipe's measured
+   envelope is separate work, assigned to the EA agent (finding 9, sub-spikes
+   P3-A/P3-B), not delivered by the query-spec change. The
+   inference-playbooks triage (finding 8) supplies the baseline *data* that
+   EA-agent comparison consumes.
 
 5. **MCP management is native territory.** Kubernaut already operates MCP
    infrastructure end to end: the fleet K8s MCP Server behind the MCP Gateway
@@ -173,9 +178,17 @@ Prometheus alerts.
 **B. Domain pack on the existing alert-remediation pillar (recommended for
 Wave 1).**
 Wave-1 signals are plain Prometheus alerts: `signalType` stays `alert`,
-`signalSource` stays `prometheus`, and the AI domain lives entirely in the
-already-matching surfaces — workflow catalog categories/labels, investigation
-prompt selection, Rego severity mapping, EffectivenessMonitor alert-resolution.
+`signalSource` stays `prometheus`, and the AI domain lives in the
+already-matching surfaces — workflow catalog categories/labels, Rego severity
+mapping, EffectivenessMonitor alert-resolution.
+**One surface is NOT already-matching**: investigation prompt selection.
+The prompt builder loads a single embedded investigation template
+(`builder.go:168-181`); there is no per-domain prompt selection mechanism
+today, and the prompt-bundle proposal (#711) that would provide one is open.
+Wave 1 interim: AI signals use the existing embedded template as-is, with
+AI-specific guidance carried by workflow-catalog metadata (categories,
+labels, parameters) rather than prompts; a dedicated AI prompt bundle is new
+work riding #711.
 Pros: zero platform change to prove the domain end to end; no dependency on the
 multi-pillar contract timeline; reversible.
 Cons: no discriminator means AI and non-AI remediations are indistinguishable
@@ -255,8 +268,9 @@ consume each:
 **What this changes in the spike's assessment:**
 
 1. The EffectivenessMonitor metrics gap (finding 4) now has a *data source*, not
-   just a code gap: the query-spec work needs baseline values, and measured
-   sweeps per (model, hardware, config, harness, concurrency) are exactly that.
+   just a code gap: the measured sweeps per (model, hardware, config, harness,
+   concurrency) are the baseline values the EA-agent comparison consumes —
+   the query-spec work itself only adds pre/post sample comparison.
 2. Remediation workflows gain an evidence-grounded "restore to validated
    configuration" action — stronger and more auditable than parameter tweaks,
    and a natural fit for the GitOps-aware revert precedent. Its drift-detection
@@ -295,7 +309,14 @@ pillar field (see Alternatives). Examples of alert families:
 `GPUMemoryPressure` (DCGM), and predictive variants
 (`predict_linear` on cache/queue trends — `PVRunwayShort` precedent).
 Prerequisite: severity labels mapped in Rego or an operator catch-all
-(DD-SEVERITY-001 v1.3).
+(DD-SEVERITY-001 v1.3). Second prerequisite: **alert rules must preserve a
+resource-identifying label** (e.g. `pod`, `deployment`) including through
+aggregation. Target extraction is label-driven
+(`extractTargetResource`, BR-GATEWAY-184 priority order) and denylists
+Prometheus scrape-metadata labels (`job`, `service`, `instance`, `endpoint`,
+`container`, per #1045); an alert carrying only `namespace`/`job`/`service`
+resolves to `Unknown/unknown` and RemediationRequest creation rejects the
+unknown target. With the prerequisite held, no adapter change is needed.
 
 **Wave 2 (new adapters, following DD-GATEWAY-010 naming):**
 - MCP gateway telemetry adapter (tool error/timeout counters, schema-drift
@@ -467,13 +488,15 @@ technical claim),
 2. Wave 1 demo scenario in `kubernaut-demo-scenarios`: vLLM TTFT degradation
    deployed from an inference-playbooks recipe (pure Prometheus alerts —
    proves the **generic alert pipeline** handles AI runtime signals end to end
-   with zero platform change; the *domain* pack adds the AI catalog + prompts
-   on top; the recipe supplies a realistic deployment and its measured
+   with zero platform change; the *domain* pack adds the AI catalog on top,
+   with AI prompts as new work per Alternatives B's interim note; the recipe
+   supplies a realistic deployment and its measured
    baseline).
 3. Metrics query-spec spike: extend the EffectivenessMonitor metrics scorer
    beyond the hardcoded PromQL set (the one bounded platform change Wave 1's
-   verification needs), with inference-playbooks sweeps as the baseline data
-   source.
+   verification needs) — adding pre/post TTFT/queue sample comparison;
+   baseline-vs-envelope matching belongs to the EA agent (sub-spike P3-A),
+   not this work.
 4. Catalog-adapter spike: `get_inference_recipe` KA tool + recipe-fingerprint
    drift-detection mechanism (render-and-canonicalize, or port
    `configuration_digest`) + the approval-input extension for

@@ -34,13 +34,18 @@ Both must handle pinned-manifest realities: Services omitted per repo policy,
 
 Render 3 pinned manifests of varying shape (single Deployment, LWS
 multi-node, RHOAI `LLMInferenceService`) through Kubernaut's canonicalizer.
-Identify where rendering/placeholder/omission breaks fingerprint equality
-against a live equivalent.
+Each candidate fingerprint must (i) **match** the fingerprint of an
+equivalent live resource, and (ii) **differ** after a relevant configuration
+change (e.g. changing the KV-cache dtype from FP8 to FP16). Stability alone
+— the same digest for unchanged inputs — is necessary but not sufficient: a
+fingerprint that survives a real config change detects nothing. Identify
+where rendering/placeholder/omission breaks either property.
 
 ### P4B-002: Mechanism (b) probe
 
 Port the minimum of `recipe_inputs.configuration_digest` to Go against the
-same 3 recipes; compare digests across source and rendered artifacts.
+same 3 recipes; compare digests across source and rendered artifacts, under
+the same match-and-differ requirements as P4B-001.
 
 ### P4B-003: Decision record
 
@@ -53,12 +58,23 @@ Draft the `ai-workload-remediation` pillar registry entry (discriminator,
 multi-pillar spike's extensibility invariant: additive-only, no unrelated
 CRD/service changes. Feed findings back to that proposal.
 
-## GO/NO-GO
+## Decision criteria
 
-- **GO**: one mechanism produces stable, comparable fingerprints on all 3
-  manifest shapes; pillar entry is additive-only.
-- **NO-GO**: neither mechanism survives real manifests — restore-to-recipe
-  degrades to GitOps-diff-based detection (still viable, different contract).
+The two parts are decided independently, so three outcomes exist:
+
+- **GO (both parts)**: one mechanism produces fingerprints that are
+  stable across renders AND match equivalent live resources AND differ
+  after a relevant configuration change, on all 3 manifest shapes; the
+  pillar entry is additive-only.
+- **PARTIAL (fingerprint GO, pillar dry-run fails)**: the mechanism works
+  but the pillar entry would require unrelated CRD or service changes.
+  Record the mechanism decision (it stands on its own for
+  restore-to-recipe), file the pillar findings back to the multi-pillar
+  proposal, and defer registration — neither full GO nor NO-GO.
+- **NO-GO (fingerprint fails)**: neither mechanism survives the
+  match-and-differ requirements on real manifests — restore-to-recipe
+  degrades to GitOps-diff-based detection (still viable, different
+  contract).
 
 ## References
 

@@ -44,10 +44,17 @@ drift may need `tools/list` diffing server-side).
 
 ## GO/NO-GO
 
-- **GO**: error rate + timeouts derivable from gateway metrics; adapter
-  contract drafted; remaining gaps explicitly scoped as server-side work.
-- **NO-GO**: gateway telemetry is too coarse (no per-tool attribution) —
-  Wave-2 scope changes to MCP-server-side metrics first.
+The criteria are mutually exclusive: GO requires every listed signal; NO-GO
+applies when any one is missing.
+
+- **GO**: gateway metrics provide **all three** — per-tool attribution (a
+  failing tool is identifiable, not just an aggregate error count),
+  derivable error rates, AND derivable timeout metrics; adapter contract
+  drafted; remaining gaps (e.g. schema drift needing server-side
+  `tools/list` diffing) explicitly scoped as server-side work.
+- **NO-GO**: any required signal is missing — no per-tool attribution, or
+  error rates/timeout metrics not derivable — Wave-2 scope changes to
+  MCP-server-side metrics first.
 
 ## References
 

@@ -175,7 +175,13 @@ dimensions when unconfigured. Feasibility is being spiked (P3-A/P3-B).
 | Predictive variants | Capacity forecast | `predict_linear` on KV cache / queue trends (`PVRunwayShort` precedent) |
 
 Prerequisite: severity labels mapped in Rego or an operator catch-all
-(DD-SEVERITY-001 v1.3 — classification is fail-closed).
+(DD-SEVERITY-001 v1.3 — classification is fail-closed). Second prerequisite:
+**alert rules must preserve a resource-identifying label** (e.g. `pod`,
+`deployment`) including through aggregation — target extraction is
+label-driven (BR-GATEWAY-184) and denylists scrape-metadata labels (`job`,
+`service`, `instance`, `endpoint`, `container`), so a `namespace`/`job`/
+`service`-only alert resolves to `Unknown/unknown` and RemediationRequest
+creation rejects it. No adapter change is needed when the prerequisite holds.
 
 **Wave 2 (new adapters)** — MCP gateway telemetry (tool error/timeout
 counters, schema-drift diffs, injection-verdict telemetry — new capability
@@ -220,10 +226,13 @@ tool schema (ADR-068), so the same tools manage AI workloads fleet-wide.
 
 Built-in EffectivenessMonitor dimensions apply: health, alert resolution,
 spec drift. The metric-comparison dimension needs bounded query-spec work
-(its PromQL set is hardcoded today). Measured-envelope comparison and bounded
-benchmark verification are delivered as an EA agent at the Effectiveness
-injection point (#859, open proposal) with fallback to built-in dimensions —
-**not** as platform extensions to EM's scorer.
+(its PromQL set is hardcoded today) — note that work adds **pre/post sample
+comparison** (the scorer compares first/last window samples and takes no
+baseline input), not verification against recipe baselines. Baseline-vs-
+envelope matching and bounded benchmark verification are delivered as an EA
+agent at the Effectiveness injection point (#859, open proposal) with
+fallback to built-in dimensions — **not** as platform extensions to EM's
+scorer.
 
 ### What makes this different from existing tools
 
@@ -251,7 +260,8 @@ which layer is responsible, and what is the safest proportional response?"**
 | Gateway signal ingestion (Prometheus) | v1.0 ✅ | Wave 1 needs zero ingestion change |
 | Severity Rego mapping | v1.0 ✅ (config) | Fail-closed per DD-SEVERITY-001 v1.3; vLLM alerts need mapped labels or operator catch-all |
 | Workflow execution (Jobs/Tekton/Ansible) | v1.0 ✅ | AI workflows use existing engines |
-| EffectivenessMonitor built-in dimensions | v1.0 ✅ | Health/alert/spec-drift apply; metrics dimension needs bounded query-spec work |
+| EffectivenessMonitor built-in dimensions | v1.0 ✅ | Health/alert/spec-drift apply; metrics dimension needs bounded query-spec work (pre/post comparison only) |
+| AI-domain investigation prompts | New (Phase 1 interim) | Prompt builder loads one embedded template (`builder.go:168-181`); selection mechanism is #711 prompt bundles (open proposal). Interim: existing template + workflow-catalog metadata |
 | Multi-pillar data contract | Recommendation (not yet implemented) | `pillar` discriminator proposed in the companion spike; Wave 2 dependency |
 | Effectiveness injection point (EA agents) | Open proposal (#859) | Delivery vehicle for measured verification; Wave 1 falls back to built-in dimensions |
 | v1.7 supervision primitives | Open proposals (#1536/#1535/#1681/#1516) | Wave 3 consumes AuthBridge tee, OpenShell sandbox, tool-call caps; sized to v1.7 |
@@ -267,13 +277,17 @@ Phased trust-building, modeled on the Threat Remediation discovery path —
 recommendation/dry-run before governed autonomy:
 
 1. **Phase 1 — Dry-run domain pack (Wave 1)** — ~2 weeks: AI signal alert
-   families, workflow catalog entries, investigation prompt bundle, using the
-   existing toolset. Investigates and recommends; executes nothing without
+   families, workflow catalog entries, using the existing toolset and the
+   existing embedded investigation template (AI-domain prompt content is new
+   work riding #711; interim: AI-specific guidance via workflow-catalog
+   metadata). Investigates and recommends; executes nothing without
    approval. Demo scenario: vLLM TTFT degradation from an inference-playbooks
    recipe. Zero ingestion platform change.
 2. **Phase 2 — Governed autonomy** — ~2 weeks: approval-gated low-risk
    workflows (restart, rebalance); maturity-gated restore-to-recipe (via the
-   approval-input extension); metrics query-spec work lands.
+   approval-input extension); metrics query-spec work lands (pre/post TTFT/
+   queue sample comparison — baseline-vs-envelope matching stays with the
+   Phase 3 EA agent).
 3. **Phase 3 — Measured verification** — ~1 week after #859: the
    `verify-inference-slo` EA agent, spiked first (P3-A/P3-B).
 4. **Phase 4 — Wave 2 adapters and tools** — ~3 weeks: MCP gateway telemetry,

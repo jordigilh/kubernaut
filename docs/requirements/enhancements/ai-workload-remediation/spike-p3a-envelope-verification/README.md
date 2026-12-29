@@ -19,9 +19,15 @@ to "measured performance back inside a validated envelope," delivered as a
 1. A probe injects its own known concurrency; catalog sweeps are measured at
    fixed concurrency. Is the comparison meaningful, or does the probe only
    measure itself?
-2. A 300 s probe must fit inside EffectivenessMonitor's 5-minute
-   stabilization window and must not re-fire the alerts the remediation just
-   cleared (false-negative verification).
+2. The probe must not re-fire the alerts the remediation just cleared
+   (false-negative verification), and the agent trigger must work with EM's
+   timing. Note: EM's stabilization window is a **configurable wait before
+   assessment, not an assessment deadline** — EM returns during stabilization
+   and starts assessment after the window expires
+   (`reconcile_orchestrate.go:86-103`, `reconcile_validity_phase.go:115-167`).
+   The spike therefore tests the proposed agent trigger and assessment
+   deadline; it does **not** require every probe to finish within five
+   minutes.
 
 ## Test Scenarios
 
@@ -37,25 +43,43 @@ Run `benchmarks/manifests/guidellm-8k1k-job.yaml` (parameterized:
 `REPLACE_ME` endpoint/model/tokenizer + results PVC) at a concurrency matching
 a sweep point. Cap at `max_duration 300 s`.
 
-### P3A-003: Compare against envelope
+### P3A-003: Compare against envelope, with baseline repeats
 
 Compare probe TTFT/ITL percentiles against the sweep at matched concurrency.
 Produce the structured verdict JSON (pass/fail/degraded) the EA agent would
-return.
+return. **Repeat the baseline deployment probe at least twice** to establish
+verdict reproducibility — a probe that always returns `pass` without
+discriminating is a failed probe, not a working one.
 
-### P3A-004: Blast radius + timing
+### P3A-004: Blast radius, timing, and agent trigger
 
-During the probe: does `VLLMQueueBacklogHigh` or TTFT SLO-burn re-fire? Does
-the probe fit inside a 5-minute stabilization window on the target hardware?
-Record GPU-hour cost per probe.
+During the probe: does `VLLMQueueBacklogHigh` or TTFT SLO-burn re-fire? Can
+the probe execute — and its verdict be consumed — between remediation
+completion and the (configurable) assessment deadline, at the configured
+window value? Record the observed agent-trigger timing against
+`Stabilizing → Assessing` transitions and GPU-hour cost per probe. A probe
+longer than the configured window is admissible if the agent trigger defers
+assessment; record how.
+
+### P3A-005: Controlled degradation
+
+Inject a known degradation (e.g. lower `max_num_seqs` below the recipe's
+pinned value, or halve the replica count) and re-run the probe at the same
+concurrency. The verdict MUST change from `pass` to `degraded`/`fail` —
+this is the negative control proving the envelope comparison detects real
+regressions rather than matching any baseline-adjacent result.
 
 ## GO/NO-GO
 
-- **GO**: probe verdict is reproducible, meaningful at matched concurrency,
-  fits the stabilization window, and does not re-fire alerts at probe
-  concurrency (or a safe concurrency bound is identified).
-- **NO-GO**: envelope comparison is only self-referential — Phase 3 falls
-  back to alert-resolution + query-spec metrics only.
+- **GO**: probe verdict is reproducible on repeated baseline runs,
+  meaningful at matched concurrency, discriminates the controlled
+  degradation (P3A-005), does not re-fire alerts at probe concurrency (or a
+  safe concurrency bound is identified), and the agent trigger works against
+  the configurable stabilization window without hard-coding a five-minute
+  assumption.
+- **NO-GO**: envelope comparison is only self-referential, or the verdict
+  does not change under controlled degradation — Phase 3 falls back to
+  alert-resolution + query-spec metrics only.
 
 ## References
 
