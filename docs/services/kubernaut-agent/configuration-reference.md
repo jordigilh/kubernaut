@@ -146,12 +146,13 @@ YAML path: `ai`
 
 | YAML key | Type | Default | Validation | Description |
 |----------|------|---------|------------|-------------|
-| `provider` | string | `openai` | Used with `LLMRuntimeConfig.Validate`; rejected at client construction (`os.Exit` at startup) unless one of `openai`, `anthropic`, `vertex_ai`, `openai_compatible` | Provider id. **`bedrock` is NOT currently supported** (tracked in #1582 — do not configure it). Mistral, Ollama, HuggingFace TGI, and self-hosted vLLM/LlamaStack are reached via `openai_compatible` + `endpoint`, not a dedicated provider string. Azure OpenAI is reached via `openai`/`openai_compatible` + `azureApiVersion` below — there is no dedicated `azure` provider string (#1600). |
+| `provider` | string | `openai` | See section 5.1 | Select `openai`, `openai_compatible`, `anthropic`, `gemini`, `vertex_ai` or `bedrock`. See [Bedrock setup](bedrock.md) for supported models and credentials. |
 | `azureApiVersion` | string | (empty) | None | Azure OpenAI API version (e.g. `2024-10-21`). When non-empty, switches the outgoing request to Azure's deployment-scoped URL (`model` above doubles as the Azure deployment ID) and `api-key` header auth instead of `Authorization: Bearer` (#1600). |
 | `reasoning` | object (`LLMReasoningConfig`) | `null` | `effort` must be `""`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; `none` with `enabled: true` is rejected for Anthropic-family providers | Opt-in reasoning configuration. OpenAI/Azure GPT-5 models (including GPT-5.6+), and `o1`/`o3`/`o4` families use Chat Completions `reasoning_effort`; custom OpenAI-compatible models require an explicit `capabilityOverride` when their endpoint supports the field. |
 | `vertexProject` | string | (empty) | None | GCP project for the `vertex_ai` provider. |
 | `vertexLocation` | string | (empty) | None | GCP region for the `vertex_ai` provider. |
-| `bedrockRegion` | string | (empty) | None | Reserved for future Bedrock support (#1582). **Not currently consumed by any code path.** |
+| `bedrockRegion` | string | (empty) | Required for Bedrock | AWS region for signing and endpoint selection, such as `us-east-1`. |
+| `bedrockAuth` | string | (empty) | Required for Bedrock | Use `iam` for Claude and `apiKey` with `apiKeyFile` for GPT OSS. |
 | `tlsCaFile` | string | (empty) | None | PEM CA for **LLM** HTTPS client trust when building a custom transport chain. Does not enable `TLS_CA_FILE` fallback for the LLM client. |
 | `oauth2.enabled` | bool | `false` | If true, `tokenURL` and `credentialsDir` required | Client-credentials OAuth2 for enterprise LLM gateways. |
 | `oauth2.tokenURL` | string | (empty) | Required if OAuth2 enabled | Token endpoint. |
@@ -206,9 +207,9 @@ YAML path: `ai`
 
 ### 5.1 Provider-specific notes
 
-**Supported today**: `openai`, `anthropic`, `gemini`, `vertex_ai`, `openai_compatible`.
+The agent supports `openai`, `anthropic`, `gemini`, `vertex_ai`, `openai_compatible` and [bedrock](bedrock.md).
 
-**Not currently supported** (accepted by `LLMRuntimeConfig.Validate` below but rejected at client construction, causing `os.Exit` at startup — do not configure): `bedrock` (tracked in #1582). `vertex` (Google-native Gemini/PaLM via Vertex, distinct from the Anthropic-on-Vertex `vertex_ai` path below) was a `langchaingo`-only provider with no current replacement.
+The legacy `vertex` provider is still rejected during client construction. See `vertex_ai` for current Vertex support.
 
 **No dedicated provider string** — reached via `openai_compatible` + `endpoint` pointing at the provider's own OpenAI-Chat-Completions-compatible base URL instead: Mistral, Ollama, HuggingFace TGI, self-hosted vLLM/LlamaStack, **and Azure OpenAI** (`openai`/`openai_compatible` + `azureApiVersion` set — #1600).
 
@@ -220,13 +221,14 @@ YAML path: `ai`
 | `openai` | Yes (#2258) | The underlying `openaicompat` client has no default base URL. `LLMRuntimeConfig.Validate` now fails closed at startup on an empty `endpoint`, matching the client's real requirement instead of only failing at request time. |
 | `openai_compatible` | Yes | Validation error if `endpoint` empty. |
 | `vertex` | No (per `providersWithoutEndpointRequirement`) | Stale legacy entry from the pre-#1598 `langchaingo` dispatch, intentionally retained (#2258) — still documented/tested as endpoint-optional even though rejected downstream. |
-| `bedrock`, `huggingface` | Yes (no longer exempt, #2258) | Not supported providers; removed from `providersWithoutEndpointRequirement` since the exemption was dead code (both are rejected downstream regardless of endpoint). |
+| `bedrock` | No | The agent derives the regional URL from `bedrockRegion` and the exact model ID. It rejects endpoint overrides. |
+| `huggingface` | Yes (#2258) | Use `openai_compatible` with an appropriate endpoint. |
 
 `vertex_ai` selects the Anthropic-on-Vertex client path in code (`anthropicfamily`).
 
 ### 5.2 API key resolution (runtime)
 
-When `LLMRuntimeConfig.apiKey` is empty after parsing YAML, startup and hot reload call `credentials.ResolveCredentialsFile(provider, "/etc/kubernaut-agent/credentials", logger)`:
+Bedrock bypasses directory fallback. Its Chat Completions routes read an explicit `apiKeyFile` at startup and on runtime configuration reload. The Claude route uses the AWS credential chain. Other providers can use the following preferred files in `/etc/kubernaut-agent/credentials` during startup.
 
 | Provider | Preferred secret key file under credentials dir |
 |----------|------------------------------------------------|
@@ -236,7 +238,7 @@ When `LLMRuntimeConfig.apiKey` is empty after parsing YAML, startup and hot relo
 
 `mistral` and `huggingface` entries were removed from `providerKeyFiles` (#2258) — neither is a supported provider, so they got no preferential file lookup in practice (any credentials file for them would only ever be found via the generic fallback below anyway).
 
-If the preferred file is missing, the first non-empty file in the directory may be used as fallback.
+For providers using directory fallback, the first non-empty file may be used if the preferred file is missing.
 
 ## 6. LLM runtime configuration (hot-reloadable)
 
@@ -246,7 +248,7 @@ Top-level YAML (not nested under `runtime`/`ai` in file). Mapped by `LLMRuntimeC
 |----------|------|---------|------------------------|-------------|
 | `model` | string | (empty) | **Required**; **immutable after boot — see below** | Model id for the provider. |
 | `endpoint` | string | (empty) | Required for non-standard providers (see section 5.1) | API base / proxy URL. |
-| `apiKey` | string | (empty) | If empty, resolved from credential files (section 5.2) | Inline key material (sensitive). |
+| `apiKeyFile` | string | (empty) | Absolute path, required for Bedrock `apiKey` mode | Mount the key from a Secret. See section 5.2. |
 | `temperature` | float64 | `0` if omitted | None in `Validate` | Passed to `RuntimeParams`. **Omitted YAML fields decode as Go zero values** (`0`); they are **not** merged with `DefaultLLMRuntime()` in `LoadLLMRuntime`. |
 | `maxRetries` | int | `0` if omitted | None in `Validate` | Retry attempts = `maxAttempts = 1 + maxRetries`; if `maxAttempts < 1` it is clamped to `1` in chat helper. Applies uniformly to both the non-streaming (`ChatWithParams`) and streaming (`chatOrStream`, used whenever an SSE observer is attached) call paths — the streaming path previously made exactly one attempt regardless of this setting ([#1612](https://github.com/jordigilh/kubernaut/issues/1612)). Retries are skipped early once a permanent client error (400/401/403/404-class) is classified ([#1585](https://github.com/jordigilh/kubernaut/issues/1585)) or, on the streaming path only, once any token has already been delivered to the observer for the current attempt. |
 | `timeoutSeconds` | int | `0` if omitted | None | If `<= 0`, per-chat wrapper does not add `context.WithTimeout` (relies on parent context). The `anthropicfamily`/`openai` clients still use a **120s** default HTTP client timeout when a custom transport stack is built. |
@@ -284,7 +286,7 @@ mounted credential paths. That is explicit sharing, not zero-value inheritance.
 | `endpoint` | string | Profile endpoint; it does not inherit the investigation endpoint. |
 | `apiKeyFile` | string | Profile credential file; it does not inherit the investigation key. |
 | `vertexProject`, `vertexLocation` | string | Vertex profile settings. |
-| `azureApiVersion`, `bedrockRegion` | string | Provider-specific profile settings. |
+| `azureApiVersion`, `bedrockRegion`, `bedrockAuth` | string | Provider-specific profile settings. |
 | `tlsCaFile`, `tlsCertFile`, `tlsKeyFile` | string | Profile TLS/mTLS settings. |
 | `oauth2` | object | Profile token URL, scopes, and mounted credentials directory. |
 | `temperature`, `maxRetries`, `timeoutSeconds` | scalar | Profile runtime tuning. |
@@ -434,7 +436,7 @@ Store in Kubernetes **Secrets** (or equivalent vault-backed mounts), never in pl
 
 | Location | Sensitive material |
 |----------|-------------------|
-| `LLMRuntimeConfig.apiKey` | API key inline |
+| `LLMRuntimeConfig.apiKeyFile` | Path to the mounted API key |
 | Complete sibling `types.LLMConfig.apiKeyFile` / resolved `APIKey` | Per-agent provider key material |
 | `oauth2.credentialsDir` files `client-id`, `client-secret` | OAuth2 client credentials |
 | `customHeaders[].value`, `secretKeyRef` backing env, `filePath` targets | Bearer tokens / static secrets |
@@ -450,7 +452,7 @@ Store in Kubernetes **Secrets** (or equivalent vault-backed mounts), never in pl
 | Prometheus tools missing | `integrations.tools.prometheus.url` empty. |
 | LLM TLS verify failures with private CA | Set **`ai.llm.tlsCaFile`**. Expecting **`TLS_CA_FILE`** alone **does not** fix LLM outbound trust. |
 | `vertex` provider configured | `vertex` (Gemini-focused, `langchaingo`-only) has no replacement post-#1598 and is rejected at startup. Use `vertex_ai` (Claude-on-Anthropic-Vertex, via `anthropicfamily`) instead if that's the backend you deployed. |
-| `bedrock` provider configured | Rejected at startup (`os.Exit`) post-#1598 — see #1582. Without an explicit `endpoint`, fails `LLMRuntimeConfig.Validate` directly (#2258); with one, still rejected at client construction. Not yet supported either way; do not upgrade past this chart version until it lands. |
+| Bedrock startup fails | Check the [supported model and authentication pair](bedrock.md), remove `endpoint`, and ensure IAM mode has no `AWS_BEARER_TOKEN_BEDROCK` in the agent environment. |
 | `azure` provider configured (i.e. `provider: azure`) | Rejected at startup — there is no `azure` provider string, before or after #1598/#1600. Use `provider: openai`/`openai_compatible` with `azureApiVersion` set instead. |
 | Summarizer never runs | `ai.summarizer.threshold <= 0` disables it without validation error. |
 | Startup exit with alignment enabled | Process exits when `alignmentCheck` is enabled **and** a dedicated shadow LLM fails to construct when `alignmentCheck.llm` is configured; sharing primary client when `llm` nil does **not** exit. |

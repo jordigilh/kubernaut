@@ -111,15 +111,10 @@ model: "gpt-4o"
 			Expect(err.Error()).To(ContainSubstring("endpoint"))
 		})
 
-		It("UT-KA-2258-002: rejects missing LLM endpoint for bedrock (#2258 dead-code cleanup -- bedrock is not a supported provider and must not be endpoint-exempt)", func() {
-			rtYAML := []byte(`
-model: "anthropic.claude-3-sonnet"
-`)
-			rt, err := config.LoadLLMRuntime(rtYAML)
+		It("UT-KA-2258-002: allows Bedrock to derive its endpoint from the resolved profile (#1582)", func() {
+			rt, err := config.LoadLLMRuntime([]byte("model: openai.gpt-oss-20b"))
 			Expect(err).NotTo(HaveOccurred())
-			err = rt.Validate("bedrock")
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("endpoint"))
+			Expect(rt.Validate("bedrock")).To(Succeed())
 		})
 
 		It("UT-KA-2258-003: rejects missing LLM endpoint for huggingface (#2258 dead-code cleanup -- huggingface is not a supported provider and must not be endpoint-exempt)", func() {

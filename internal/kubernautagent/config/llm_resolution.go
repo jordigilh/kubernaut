@@ -46,7 +46,7 @@ func ResolveEffectiveLLM(static types.LLMConfig, runtime LLMRuntimeConfig, profi
 		applyRuntimeFields(&resolved, runtime)
 	}
 
-	if err := resolved.Validate(prefix); err != nil {
+	if err := validateLLMProfile(&resolved, prefix); err != nil {
 		return types.LLMConfig{}, fmt.Errorf("validating %s: %w", prefix, err)
 	}
 	if len(resolved.CustomHeaders) > 0 {
@@ -61,6 +61,25 @@ func ResolveEffectiveLLM(static types.LLMConfig, runtime LLMRuntimeConfig, profi
 		return types.LLMConfig{}, fmt.Errorf("resolving %s oauth2 credentials: %w", prefix, err)
 	}
 	return resolved, nil
+}
+
+// validateLLMProfile keeps KA-only Bedrock routing out of API Frontend validation.
+func validateLLMProfile(cfg *types.LLMConfig, prefix string) error {
+	if cfg.Provider != types.LLMProviderBedrock {
+		return cfg.Validate(prefix)
+	}
+	route, err := pkgconfig.ResolveBedrockRoute(*cfg)
+	if err != nil {
+		return fmt.Errorf("%s: %w", prefix, err)
+	}
+	if errTransport := cfg.ValidateTransport(prefix); errTransport != nil {
+		return errTransport
+	}
+	provider := types.LLMProviderOpenAICompatible
+	if route.Claude {
+		provider = types.LLMProviderAnthropic
+	}
+	return types.ValidateReasoningConfig(prefix, cfg.Reasoning, provider)
 }
 
 // applyRuntimeFields overlays only the investigation runtime envelope onto a

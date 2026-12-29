@@ -98,6 +98,7 @@ func mapResponse(resp *chatCompletionResponse) *Response {
 
 // Streaming wire types.
 type chatCompletionChunk struct {
+	Error   *json.RawMessage            `json:"error,omitempty"`
 	Choices []chatCompletionChunkChoice `json:"choices"`
 	// Usage carries the provider-reported token counts. OpenAI-protocol
 	// servers send it once, typically as a trailing chunk with empty
@@ -119,7 +120,7 @@ type chatCompletionChunkDelta struct {
 }
 
 type chatChunkToolCall struct {
-	Index    int             `json:"index"`
+	Index    *int            `json:"index"`
 	ID       string          `json:"id,omitempty"`
 	Function chatChunkToolFn `json:"function"`
 }
@@ -150,9 +151,56 @@ type toolCallAccumulator struct {
 // AFTER the finish_reason chunk — emitting at finish_reason time would
 // leave Final.Usage permanently zero — #2387.
 type streamTerminal struct {
-	usage   TokenUsage
-	pending *StreamEvent
-	yield   func(StreamEvent) bool
+	usage        TokenUsage
+	pending      *StreamEvent
+	yield        func(StreamEvent) bool
+	bedrock      bool
+	assistant    bool
+	text         strings.Builder
+	usageTrailer bool
+}
+
+// Bedrock returns one choice. Its final usage can follow the finish
+// reason, but no additional deltas or errors can complete a tool turn.
+func (t *streamTerminal) checkBedrockChunk(chunk *chatCompletionChunk, calls map[int]*toolCallAccumulator) error {
+	if !t.bedrock {
+		return nil
+	}
+	if chunk.Error != nil || chunk.Choices == nil {
+		return fmt.Errorf("openaicompat: bedrock stream error")
+	}
+	if len(chunk.Choices) == 0 && chunk.Usage != nil && chunk.Usage.TotalTokens > 0 {
+		t.usageTrailer = t.pending != nil
+		return nil
+	}
+	if len(chunk.Choices) != 1 || t.pending != nil {
+		return fmt.Errorf("openaicompat: unexpected bedrock stream choice")
+	}
+	delta := chunk.Choices[0].Delta
+	if (!t.assistant || delta.Role != "") && delta.Role != "assistant" {
+		return fmt.Errorf("openaicompat: bedrock expected an assistant stream")
+	}
+	t.assistant = true
+	return checkBedrockTools(delta.ToolCalls, calls)
+}
+
+func checkBedrockTools(parts []chatChunkToolCall, calls map[int]*toolCallAccumulator) error {
+	seen := make(map[int]bool, len(parts))
+	for _, part := range parts {
+		if part.Index == nil || *part.Index < 0 || seen[*part.Index] {
+			return fmt.Errorf("openaicompat: invalid bedrock tool index")
+		}
+		seen[*part.Index] = true
+		if call := calls[*part.Index]; call != nil {
+			if part.ID != "" && call.id != "" && part.ID != call.id {
+				return fmt.Errorf("openaicompat: bedrock tool ID changed")
+			}
+			if part.Function.Name != "" && call.name != "" && part.Function.Name != call.name {
+				return fmt.Errorf("openaicompat: bedrock tool name changed")
+			}
+		}
+	}
+	return nil
 }
 
 // feed incorporates one decoded chunk: usage capture (last-write wins —
@@ -178,6 +226,9 @@ func (t *streamTerminal) buffer(ev StreamEvent) bool {
 		t.pending = &ev
 		return true
 	}
+	if t.bedrock {
+		t.text.WriteString(ev.Delta)
+	}
 	return t.yield(ev)
 }
 
@@ -189,14 +240,21 @@ func (t *streamTerminal) flush() bool {
 	}
 	if t.pending.Final != nil {
 		t.pending.Final.Usage = t.usage
+		if t.bedrock {
+			t.pending.Final.Message.Content = t.text.String()
+		}
 	}
 	return t.yield(*t.pending)
 }
 
-func streamResponse(body io.Reader, yield func(StreamEvent) bool) error {
+func (t *streamTerminal) hasModelFinish() bool {
+	return t.pending != nil && t.pending.Final != nil && t.pending.Final.FinishReason != ""
+}
+
+func (c *Client) streamResponse(body io.Reader, yield func(StreamEvent) bool) error {
 	accumulators := make(map[int]*toolCallAccumulator)
 	var reasoning strings.Builder
-	terminal := &streamTerminal{yield: yield}
+	terminal := &streamTerminal{yield: yield, bedrock: c.bedrock}
 	scanner := bufio.NewScanner(body)
 	sawDone := false
 
@@ -214,6 +272,9 @@ func streamResponse(body io.Reader, yield func(StreamEvent) bool) error {
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return fmt.Errorf("openaicompat: decode SSE chunk: %w", err)
 		}
+		if err := terminal.checkBedrockChunk(&chunk, accumulators); err != nil {
+			return err
+		}
 		if !terminal.feed(&chunk, accumulators, &reasoning) {
 			return nil
 		}
@@ -222,7 +283,10 @@ func streamResponse(body io.Reader, yield func(StreamEvent) bool) error {
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("openaicompat: read SSE stream: %w", err)
 	}
-	if !sawDone {
+	if c.bedrock && !terminal.hasModelFinish() {
+		return fmt.Errorf("openaicompat: bedrock stream ended before a finish reason")
+	}
+	if !sawDone && (!c.mantleStream || !terminal.usageTrailer) {
 		return fmt.Errorf("openaicompat: stream ended before [DONE]")
 	}
 	if !terminal.flush() {
@@ -267,10 +331,15 @@ func processStreamChoice(choice chatCompletionChunkChoice, accumulators map[int]
 // per-index accumulator.
 func accumulateToolCallDeltas(toolCalls []chatChunkToolCall, accumulators map[int]*toolCallAccumulator) {
 	for _, tc := range toolCalls {
-		acc, exists := accumulators[tc.Index]
+		// Preserve the implicit zero used by other compatible providers.
+		index := 0
+		if tc.Index != nil {
+			index = *tc.Index
+		}
+		acc, exists := accumulators[index]
 		if !exists {
 			acc = &toolCallAccumulator{}
-			accumulators[tc.Index] = acc
+			accumulators[index] = acc
 		}
 		if tc.ID != "" {
 			acc.id = tc.ID
