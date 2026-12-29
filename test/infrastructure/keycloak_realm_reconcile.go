@@ -162,6 +162,11 @@ func parseRealmReconcileFixture(data []byte) (realmReconcileFixture, error) {
 		return realmReconcileFixture{}, fmt.Errorf("parsing realm fixture for reconciliation: %w", err)
 	}
 	fixture := realmReconcileFixture{Clients: raw.Clients, Users: raw.Users}
+	// Duplicate names are fail-closed at parse time for all three classes:
+	// the planner indexes by name, so a duplicate makes each entry converge
+	// against the same live object and the verify pass can never converge —
+	// every rerun would fail with residual drift on an alternating body.
+	seenScopes := make(map[string]struct{}, len(raw.ClientScopes))
 	for _, rawScope := range raw.ClientScopes {
 		var named struct {
 			Name string `json:"name"`
@@ -172,7 +177,25 @@ func parseRealmReconcileFixture(data []byte) (realmReconcileFixture, error) {
 		if named.Name == "" {
 			return realmReconcileFixture{}, fmt.Errorf("realm fixture contains a client scope without a name")
 		}
+		if _, dup := seenScopes[named.Name]; dup {
+			return realmReconcileFixture{}, fmt.Errorf("realm fixture declares client scope %q more than once", named.Name)
+		}
+		seenScopes[named.Name] = struct{}{}
 		fixture.ClientScopes = append(fixture.ClientScopes, realmReconcileScope{Name: named.Name, Raw: rawScope})
+	}
+	seenClients := make(map[string]struct{}, len(raw.Clients))
+	for _, client := range raw.Clients {
+		if _, dup := seenClients[client.ClientID]; dup {
+			return realmReconcileFixture{}, fmt.Errorf("realm fixture declares client %q more than once", client.ClientID)
+		}
+		seenClients[client.ClientID] = struct{}{}
+	}
+	seenUsers := make(map[string]struct{}, len(raw.Users))
+	for _, user := range raw.Users {
+		if _, dup := seenUsers[user.Username]; dup {
+			return realmReconcileFixture{}, fmt.Errorf("realm fixture declares user %q more than once", user.Username)
+		}
+		seenUsers[user.Username] = struct{}{}
 	}
 	return fixture, nil
 }
@@ -314,6 +337,15 @@ func (p *realmReconcilePlan) convergeScopeMappers(scopeName string, fxMappers, l
 			return fmt.Errorf("fixture client scope %q declares protocol mapper %q more than once", scopeName, name)
 		}
 		fixtureNames[name] = struct{}{}
+		// Config-shape validation runs BEFORE the create/update branch: the
+		// create path must fail closed at plan time on a malformed fixture
+		// config, not POST it and fail at apply.
+		if fxConfigRaw, has := fxMapper["config"]; has {
+			if _, ok := fxConfigRaw.(map[string]any); !ok {
+				return fmt.Errorf(
+					"fixture mapper %q on client scope %q declares config that is not a JSON object", name, scopeName)
+			}
+		}
 		liveMapper, ok := liveByName[name]
 		if !ok {
 			// Strip any fixture-declared id: Keycloak assigns the mapper id on
@@ -354,11 +386,7 @@ func mapperMutation(scopeName, mapperName string, fxMapper, liveMapper map[strin
 	}
 	fxConfigRaw, fxHas := fxMapper["config"]
 	if fxHas {
-		fxConfig, ok := fxConfigRaw.(map[string]any)
-		if !ok {
-			return scopeMapperMutation{}, false, fmt.Errorf(
-				"fixture mapper %q on client scope %q declares config that is not a JSON object", mapperName, scopeName)
-		}
+		// Fixture-side shape is validated before the create/update branch.
 		liveConfigRaw, liveHas := liveMapper["config"]
 		if liveHas {
 			if _, ok := liveConfigRaw.(map[string]any); !ok {
@@ -367,6 +395,7 @@ func mapperMutation(scopeName, mapperName string, fxMapper, liveMapper map[strin
 			}
 		}
 		liveConfig, _ := liveMapper["config"].(map[string]any)
+		fxConfig := fxConfigRaw.(map[string]any)
 		merged["config"] = mergeObjects(liveConfig, fxConfig)
 		for key, want := range fxConfig {
 			if !reflect.DeepEqual(want, liveConfig[key]) {

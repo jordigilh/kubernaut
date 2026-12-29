@@ -47,5 +47,7 @@ hand-written idealizations — request/response symmetry against the live wire.
 
 - `go build ./...`
 - `golangci-lint run --timeout=5m` (zero new)
-- `go test ./test/infrastructure/... -run 'Realm|realm'` — all 2948 cells
-  remain green (regression).
+- `go test ./test/infrastructure/... -count=1 -run TestInfrastructure -args -ginkgo.focus='Realm|realm'` — all 2948 cells
+  remain green (regression). The suite must be selected with `-run TestInfrastructure` before
+  `-ginkgo.focus` filters its specs; a bare `-run 'Realm|realm'` excludes the suite entry point
+  itself and returns success having run nothing.

@@ -450,6 +450,39 @@ var _ = Describe("Realm body reconciliation malformed-shape fail-closed (UT-INFR
 		Expect(err).To(MatchError(ContainSubstring("more than once")),
 			"duplicate fixture mappers would emit two conflicting PUTs against one live mapper id; the plan must reject them")
 	})
+
+	It("errors when a fixture mapper with malformed config targets a MISSING live mapper", func() {
+		fixture, err := parseRealmReconcileFixture([]byte(`{"clientScopes":[{
+			"name": "s", "protocolMappers": [
+				{"name": "m", "protocol": "openid-connect", "protocolMapper": "x", "config": "not-an-object"}
+			]}]}`))
+		Expect(err).NotTo(HaveOccurred())
+		live := liveStateWithScopeBody(`{"id":"id-s","name":"s","protocolMappers":[]}`)
+
+		_, err = planRealmReconciliation(fixture, live)
+		Expect(err).To(MatchError(ContainSubstring(`mapper "m"`)),
+			"the create path must fail closed at PLAN time on a malformed fixture config, not POST it and fail at apply")
+	})
+
+	It("errors when the fixture declares the same scope name twice", func() {
+		_, err := parseRealmReconcileFixture([]byte(`{"clientScopes":[
+			{"name": "s", "description": "A"},
+			{"name": "s", "description": "B"}]}`))
+		Expect(err).To(MatchError(ContainSubstring(`client scope "s" more than once`)),
+			"duplicate fixture scopes make the planner converge each entry against the same live scope; the verify pass can never converge")
+	})
+
+	It("errors when the fixture declares the same client or user twice", func() {
+		_, err := parseRealmReconcileFixture([]byte(`{"clients":[
+			{"clientId": "c"}, {"clientId": "c"}]}`))
+		Expect(err).To(MatchError(ContainSubstring(`client "c" more than once`)),
+			"duplicate clients oscillate link convergence the same way duplicate scopes oscillate bodies")
+
+		_, err = parseRealmReconcileFixture([]byte(`{"users":[
+			{"username": "u"}, {"username": "u"}]}`))
+		Expect(err).To(MatchError(ContainSubstring(`user "u" more than once`)),
+			"duplicate users oscillate role convergence the same way duplicate scopes oscillate bodies")
+	})
 })
 
 // IT-INFRA-2956-005 [BR-PLATFORM-014][DD-TEST-021]: the executor converges
