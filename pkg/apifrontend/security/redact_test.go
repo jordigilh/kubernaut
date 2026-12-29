@@ -2,6 +2,7 @@ package security_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -357,6 +358,208 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		result := security.RedactError(err)
 		Expect(result).NotTo(ContainSubstring("Hunter2"))
 		Expect(result).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// Structured payloads redact value-by-value: fields stay intact even
+	// when a bare-colon value precedes an email-shaped value.
+	It("UT-AF-2953-006: the userinfo shape cannot cross JSON string boundaries", func() {
+		payload := `{"name":"rar-rr-approval-e2e","rarUid":"c016492b-5e55-49c6-ab4c-ee49666adee2","armedAt":"2026-12-27T21:51:04Z","decision":"Approved","decidedBy":"e2e-operator@acme.com","decidedAt":"2026-12-27T21:51:06Z"}`
+		var out, raw map[string]any
+		Expect(json.Unmarshal([]byte(security.RedactJSONPayload(payload)), &out)).To(Succeed())
+		Expect(json.Unmarshal([]byte(payload), &raw)).To(Succeed())
+		Expect(out).To(Equal(raw),
+			"structured approval payloads must survive redaction field-intact")
+	})
+
+	// Raw-text credential masking must survive quotes in the password.
+	It("UT-AF-2953-007: a user:pass@host with an apostrophe in the password still redacts", func() {
+		out := security.RedactText("upstream said user:hun'ter2@db.example.com rejected")
+		Expect(out).NotTo(ContainSubstring("hun'ter2"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// Raw-text pass: an escaped double quote in the password still redacts.
+	It("UT-AF-2953-008: a user:pass@host with a double quote in the password still redacts", func() {
+		out := security.RedactText(`upstream said user:hun"ter2@db.example.com rejected`)
+		Expect(out).NotTo(ContainSubstring(`hun"ter2`))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// A credential inside one JSON string value redacts; the JSON around it
+	// survives field-intact.
+	It("UT-AF-2953-009: an in-value credential redacts without mangling the payload", func() {
+		out := security.RedactJSONPayload(`{"summary":"connect admin:hunter2@db.example.com now","decision":"Approved"}`)
+		Expect(out).NotTo(ContainSubstring("hunter2"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed(), "payload must stay parseable")
+		Expect(parsed["decision"]).To(Equal("Approved"))
+	})
+
+	// An escaped double quote inside a JSON string value still yields a
+	// redactable credential once the value is decoded.
+	It("UT-AF-2953-010: an escaped-quote credential inside a JSON value redacts", func() {
+		out := security.RedactJSONPayload(`{"url":"http://admin:\"hunter2@db.example.com"}`)
+		Expect(out).NotTo(ContainSubstring("hunter2"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// Non-JSON text takes the raw fallback unchanged in behavior.
+	It("UT-AF-2953-011: plain text falls back to the raw pass", func() {
+		in := `upstream said token=opaqueSecret2801 to basicuser:basicpass2801@example.com`
+		Expect(security.RedactJSONPayload(in)).To(Equal(security.RedactText(in)))
+	})
+
+	// Guard rejects: invalid UTF-8, trailing tokens, and a top-level
+	// string scalar document.
+	It("UT-AF-2953-012: RedactJSONPayload guards fall back to the raw pass", func() {
+		invalidUTF8 := "settings: \"admin:hunter2@db.example.com\xff\""
+		Expect(security.RedactJSONPayload(invalidUTF8)).To(Equal(security.RedactText(invalidUTF8)))
+
+		trailing := `{"a":"b"} user:hunter2@db.example.com`
+		Expect(security.RedactJSONPayload(trailing)).To(Equal(security.RedactText(trailing)))
+	})
+
+	It("UT-AF-2953-013: a top-level JSON string document redacts its value", func() {
+		out := security.RedactJSONPayload(`"user:hunter2@db.example.com"`)
+		Expect(out).NotTo(ContainSubstring("hunter2"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// Secret-free documents return byte-identical: no reorder, no reformat.
+	It("UT-AF-2953-014: a clean payload is returned byte-identical", func() {
+		payload := `{"z":"last","a":"first",  "n": 1,"s":"a <tag> & text"}`
+		Expect(security.RedactJSONPayload(payload)).To(Equal(payload),
+			"secret-free JSON must not be reformatted")
+		Expect(security.RedactJSONPayload(`"hello"`)).To(Equal(`"hello"`),
+			"a clean top-level string stays unquoted-verbatim")
+	})
+
+	// Credential-shaped keys and credential-named keys both mask.
+	It("UT-AF-2953-015: a credential-shaped JSON key redacts", func() {
+		out := security.RedactJSONPayload(`{"user:hunter2@db.example.com":"x"}`)
+		Expect(out).NotTo(ContainSubstring("hunter2"))
+		Expect(out).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// A credential-named key masks its value whole; usage counters that
+	// merely CONTAIN a credential word survive. Values are the scanner-
+	// triaged fixtures this file already uses (.betterleaks.toml rule+path+
+	// value allowlists).
+	It("UT-AF-2953-019: a credential-named key masks its value", func() {
+		out := security.RedactJSONPayload(`{"api_key":"fe0187a2d4c9b6e3","access_token":"opaqueSecret2801","db_password":"secret123","user_token":"quotedSecret2801","x-api-key":"abc123def456ghi789","note":"api_key mention in prose","total_tokens":1500,"prompt_tokens":42}`)
+		Expect(out).NotTo(ContainSubstring("fe0187a2d4c9b6e3"))
+		Expect(out).NotTo(ContainSubstring("opaqueSecret2801"))
+		Expect(out).NotTo(ContainSubstring("secret123"))
+		Expect(out).NotTo(ContainSubstring("quotedSecret2801"))
+		Expect(out).NotTo(ContainSubstring("abc123def456ghi789"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed["api_key"]).To(Equal("[REDACTED]"))
+		Expect(parsed["access_token"]).To(Equal("[REDACTED]"))
+		Expect(parsed["db_password"]).To(Equal("[REDACTED]"))
+		Expect(parsed["user_token"]).To(Equal("[REDACTED]"))
+		Expect(parsed["x-api-key"]).To(Equal("[REDACTED]"))
+		Expect(parsed["total_tokens"]).To(Equal(float64(1500)),
+			"a usage counter that contains 'token' must survive the walk")
+		Expect(parsed["prompt_tokens"]).To(Equal(float64(42)))
+	})
+
+	// The masking holds for structured values too, not only strings.
+	It("UT-AF-2953-020: a credential-named key masks a nested value whole", func() {
+		out := security.RedactJSONPayload(`{"password":{"value":"secret123","hint":"note"}}`)
+		Expect(out).NotTo(ContainSubstring("secret123"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed["password"]).To(Equal("[REDACTED]"))
+	})
+
+	// A key carrying an escaped-whitespace credential masks too, matching
+	// the string-leaf check.
+	It("UT-AF-2953-025: an escaped-whitespace credential in a JSON key masks", func() {
+		out := security.RedactJSONPayload(`{"user:pa\nssword@db.example.com":"x"}`)
+		Expect(out).NotTo(ContainSubstring("ssword@db.example.com"))
+		Expect(out).To(ContainSubstring("[REDACTED]"))
+	})
+
+	// Numbered suffixes bound colliding-key output: 1600 collisions must
+	// stay proportional, and a legitimate sibling named target#1 survives.
+	It("UT-AF-2953-022: colliding redacted keys use bounded numbered suffixes", func() {
+		payload := `{"user:hunter0@db.example.com":"v0","[CREDENTIAL_REDACTED]":"original-value"`
+		for i := 1; i < 1600; i++ {
+			payload += fmt.Sprintf(`,"user:hunter%d@db.example.com":"v%d"`, i, i)
+		}
+		payload += "}"
+		out := security.RedactJSONPayload(payload)
+		Expect(len(out)).To(BeNumerically("<", len(payload)*3),
+			"colliding-key output must stay proportional, not quadratic")
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed).To(HaveKey("[CREDENTIAL_REDACTED]"))
+		Expect(parsed).To(HaveKey("[CREDENTIAL_REDACTED]#1"),
+			"a legitimate sibling named target#1 must survive")
+		Expect(parsed["[CREDENTIAL_REDACTED]"]).To(Equal("original-value"),
+			"the original sibling's value must not be silently dropped")
+		Expect(parsed).To(HaveLen(1601), "no entry may be lost to collisions")
+	})
+
+	// A credential carrying an escaped whitespace byte evades the decoded
+	// pass but matches in encoded form; the whole leaf masks.
+	It("UT-AF-2953-023: an escaped-whitespace credential in a JSON value masks", func() {
+		out := security.RedactJSONPayload(`{"url":"user:pa\nssword@db.example.com"}`)
+		Expect(out).NotTo(ContainSubstring("ssword@db.example.com"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed["url"]).To(Equal("[REDACTED]"))
+	})
+
+	// Top-level string with escaped whitespace masks too.
+	It("UT-AF-2953-024: an escaped-whitespace credential in a top-level string masks", func() {
+		out := security.RedactJSONPayload(`"user:pa\nssword@db.example.com"`)
+		Expect(out).NotTo(ContainSubstring("ssword@db.example.com"))
+		Expect(out).To(ContainSubstring("[REDACTED]"))
+	})
+
+	// A secret hidden in a decoded-away duplicate key is removed by the
+	// re-marshal, never leaked.
+	It("UT-AF-2953-016: a secret in a discarded duplicate key is removed", func() {
+		out := security.RedactJSONPayload(`{"a":"x","a":"token=opaqueSecret2801"}`)
+		Expect(out).NotTo(ContainSubstring("opaqueSecret2801"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed).To(HaveKey("a"))
+	})
+
+	// The vocabulary derivation is coupled to credentialKeyAlternation: a
+	// regex metacharacter surviving the strip means the alternation evolved
+	// incompatibly and the vocabulary is garbage. Fail loudly in the suite.
+	It("UT-AF-2953-021: the derived credential vocabulary is compact-form only", func() {
+		keys := security.CredentialJSONKeysForTest()
+		Expect(keys).NotTo(BeEmpty())
+		for _, k := range keys {
+			Expect(k).To(MatchRegexp("^[a-z0-9]+$"),
+				"entry %q carries regex residue; update the derivation when credentialKeyAlternation changes", k)
+		}
+		Expect(keys).To(ContainElements("password", "apikey", "accesstoken", "clientsecret"))
+	})
+
+	// Renamed keys that collide with a sibling are disambiguated, never
+	// overwritten.
+	It("UT-AF-2953-017: a key-rename collision keeps both entries", func() {
+		out := security.RedactJSONPayload(`{"user:hunter2@db.example.com":"v1","[CREDENTIAL_REDACTED]":"v2"}`)
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed).To(HaveLen(2), "no sibling entry may be silently dropped")
+		Expect(parsed).To(HaveKey("[CREDENTIAL_REDACTED]"))
+	})
+
+	// Duplicate detection survives container-valued entries.
+	It("UT-AF-2953-018: a duplicate after a nested-object value is removed", func() {
+		out := security.RedactJSONPayload(`{"data":{"x":1},"key":"user:pass@db.example.com","key":"ok"}`)
+		Expect(out).NotTo(ContainSubstring("pass@db.example.com"))
+		var parsed map[string]any
+		Expect(json.Unmarshal([]byte(out), &parsed)).To(Succeed())
+		Expect(parsed).To(HaveKey("key"))
 	})
 })
 

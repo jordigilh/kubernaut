@@ -53,7 +53,11 @@ for entry in "${IMAGES[@]}"; do
     else
         # Build and push multi-arch manifest (amd64 + arm64)
         # Consistent with Tekton bundle multi-arch strategy
-        podman manifest create "${FULL_REF}" 2>/dev/null || podman manifest rm "${FULL_REF}" && podman manifest create "${FULL_REF}"
+        # rm-if-exists then create: the `create || rm && create` form ran
+        # create twice on a fresh host and aborted under set -e on the
+        # duplicate (sibling fix, CodeRabbit #2954).
+        podman manifest rm "${FULL_REF}" 2>/dev/null || true
+        podman manifest create "${FULL_REF}"
 
         podman build --platform linux/amd64 -t "${FULL_REF}-amd64" "${BUILD_DIR}"
         podman build --platform linux/arm64 -t "${FULL_REF}-arm64" "${BUILD_DIR}"

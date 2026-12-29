@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -449,9 +450,34 @@ type retryOn429Transport struct {
 	baseDelay  time.Duration
 }
 
+// retry429MaxWait bounds both the doubling backoff and any honored
+// Retry-After in this transport: it absorbs transient rate-limiter
+// rejections and must never park a test on a multi-year time.After.
+const retry429MaxWait = 4 * time.Second
+
+// retryAfterWait converts a Retry-After header to a wait duration. Values
+// whose seconds-to-nanoseconds conversion overflows time.Duration are
+// rejected: the multiplication wraps negative, time.After fires
+// immediately, and the retry pacing is defeated. In-range but absurd
+// values are capped at retry429MaxWait. Mirrors
+// kubernaut/test/shared/auth.retryDelay (UT-AUTH-RETRY-001).
+func retryAfterWait(ra string, fallback time.Duration) time.Duration {
+	secs, err := strconv.ParseInt(ra, 10, 64)
+	if err != nil || secs <= 0 {
+		return fallback
+	}
+	if secs > math.MaxInt64/int64(time.Second) {
+		return fallback
+	}
+	wait := time.Duration(secs) * time.Second
+	if wait > retry429MaxWait {
+		wait = retry429MaxWait
+	}
+	return wait
+}
+
 func (t *retryOn429Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	delay := t.baseDelay
-	const maxDelay = 4 * time.Second
 
 	for attempt := 0; ; attempt++ {
 		resp, err := t.base.RoundTrip(req)
@@ -466,9 +492,7 @@ func (t *retryOn429Transport) RoundTrip(req *http.Request) (*http.Response, erro
 
 		wait := delay
 		if ra := resp.Header.Get("Retry-After"); ra != "" {
-			if secs, parseErr := strconv.Atoi(ra); parseErr == nil && secs > 0 {
-				wait = time.Duration(secs) * time.Second
-			}
+			wait = retryAfterWait(ra, delay)
 		}
 		select {
 		case <-req.Context().Done():
@@ -476,8 +500,8 @@ func (t *retryOn429Transport) RoundTrip(req *http.Request) (*http.Response, erro
 		case <-time.After(wait):
 		}
 		delay *= 2
-		if delay > maxDelay {
-			delay = maxDelay
+		if delay > retry429MaxWait {
+			delay = retry429MaxWait
 		}
 	}
 }

@@ -2,9 +2,14 @@ package security
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"regexp"
+	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 var sensitiveKeys = []string{
@@ -80,14 +85,16 @@ var (
 	// scheme://…, so scheme-less user:pass@host shapes reached error
 	// surfaces unredacted (issue #2801). Plain user@host addresses have no
 	// colon and do not match. The password class is greedy and excludes
-	// '/', '?' and '#' but permits '@' and ':' — backtracking then binds
-	// the LAST '@' before the host, so passwords containing '@' are fully
-	// consumed (CodeRabbit PR #2807 finding) and URL paths are not crossed.
-	// The host accepts FQDN, bare IPv4, localhost, bracketed IPv6, and
-	// single-label names (user:pass@prometheus) — ipv4Pattern used to run
-	// first and rewrite the host out from under this pattern, leaking the
-	// password (review finding), so redactCredentialShapes now runs before
-	// it.
+	// '/', '?' and '#' but permits '@', ':' and quotes — backtracking then
+	// binds the LAST '@' before the host, so passwords containing '@' are
+	// fully consumed and URL paths are not crossed. Whole-text JSON
+	// payloads must NOT take this raw pass: a bare-colon value before an
+	// email-shaped value binds across string boundaries — route them
+	// through RedactJSONPayload, which redacts each string value in
+	// isolation. The host accepts FQDN, bare IPv4, localhost, bracketed
+	// IPv6, and single-label names (user:pass@prometheus) — ipv4Pattern
+	// used to run first and rewrite the host out from under this pattern,
+	// leaking the password, so redactCredentialShapes now runs before it.
 	basicCredentialPattern = regexp.MustCompile(`\b[a-zA-Z0-9._%+-]+:[^\s/?#]+@(?:[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9-]+)`)
 )
 
@@ -137,10 +144,311 @@ func RedactError(err error) string {
 
 // RedactText applies value-level pattern matching to detect and redact embedded
 // secrets (JWTs, bearer tokens, base64 strings) from arbitrary text output.
-// Use for outbound data flowing to external agents or clients.
+// Use for outbound data flowing to external agents or clients. For text that
+// is a JSON document, prefer RedactJSONPayload: this raw pass can bind a
+// credential shape across JSON string boundaries.
 func RedactText(v string) string {
 	return redactValue(v)
 }
+
+// RedactJSONPayload redacts a JSON document value-by-value: every string leaf
+// is redacted in isolation, so a credential shape cannot bind across string
+// boundaries (a bare-colon timestamp value before an email-shaped value stays
+// two distinct values). A value under a credential-named key masks whole:
+// suffix match on the compact vocabulary — a deliberate narrowing of
+// RedactMap's substring containment that keeps usage counters
+// (total_tokens/prompt_tokens) intact; leading-component compound keys
+// (password_hash) are a documented residual covered only when their value is
+// credential-shaped. Other non-string leaves pass through untouched. Text
+// that fails the JSON guards — invalid UTF-8, a decode error, or trailing
+// tokens after the first value — falls back to the raw RedactText pass
+// unchanged. A duplicate-key scan runs only when the walk found nothing
+// redactable; on the live bridge path payloads are bounded by the 8KiB
+// budget, and the replay path serves the full durable text (its parity
+// goal), so the token scan costs the same order as the regex passes it
+// complements.
+// Residuals: a string leaf that itself contains double-encoded JSON is
+// redacted as raw text inside that leaf; a duplicate key decodes away its
+// earlier occurrence, and such payloads re-marshal so the hidden content is
+// removed rather than leaked.
+func RedactJSONPayload(text string) string {
+	if !utf8.ValidString(text) {
+		return redactValue(text)
+	}
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var doc any
+	if err := dec.Decode(&doc); err != nil {
+		return redactValue(text)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return redactValue(text)
+	}
+	if s, ok := doc.(string); ok {
+		if rv, hit := redactJSONString(s); hit {
+			return marshalJSON(rv, text)
+		}
+		return text
+	}
+	// A duplicate key decodes away its earlier occurrence, hiding content
+	// from the walk; such payloads always re-marshal so the hidden content
+	// is removed rather than leaked back verbatim.
+	redacted := redactJSONValue(doc) || hasDuplicateKeys(text)
+	if !redacted {
+		return text
+	}
+	return marshalJSON(doc, text)
+}
+
+// marshalJSON encodes a redacted document compactly without HTML escaping,
+// falling back to the redacted original text if encoding fails.
+func marshalJSON(v any, original string) string {
+	var sb strings.Builder
+	enc := json.NewEncoder(&sb)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return redactValue(original)
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+// hasDuplicateKeys reports whether any JSON object in the text repeats a key,
+// which decoding silently collapses (keeping the last occurrence only).
+func hasDuplicateKeys(text string) bool {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var stack []*objFrame
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if done := trackToken(stack, tok); done {
+			return true
+		}
+		stack = adaptStack(stack, tok)
+	}
+}
+
+// objFrame tracks one object's seen keys and the key/value parity.
+type objFrame struct {
+	keys    map[string]struct{}
+	expectK bool
+	// isArray distinguishes array frames (no key tracking).
+	isArray bool
+}
+
+// trackToken records a key sighting; it reports a duplicate when found.
+func trackToken(stack []*objFrame, tok json.Token) bool {
+	if len(stack) == 0 {
+		return false
+	}
+	f := stack[len(stack)-1]
+	if f.isArray || f.keys == nil {
+		return false
+	}
+	switch t := tok.(type) {
+	case string:
+		if f.expectK {
+			if _, dup := f.keys[t]; dup {
+				return true
+			}
+			f.keys[t] = struct{}{}
+		}
+		f.expectK = !f.expectK
+	default:
+		if _, isDelim := tok.(json.Delim); !isDelim {
+			f.expectK = !f.expectK
+		}
+	}
+	return false
+}
+
+// adaptStack pushes or pops a frame per structural delimiter. Popping back
+// to a parent object frame ends a value (scalar or container), so the parent
+// expects a key again.
+func adaptStack(stack []*objFrame, tok json.Token) []*objFrame {
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return stack
+	}
+	switch d {
+	case '{':
+		return append(stack, &objFrame{keys: map[string]struct{}{}, expectK: true})
+	case '[':
+		return append(stack, &objFrame{isArray: true})
+	case '}', ']':
+		if len(stack) > 0 {
+			stack = stack[:len(stack)-1]
+		}
+		if len(stack) > 0 {
+			if parent := stack[len(stack)-1]; !parent.isArray {
+				parent.expectK = true
+			}
+		}
+	}
+	return stack
+}
+
+// redactJSONValue walks a decoded JSON document in place, redacting every
+// string leaf and every map key through the raw value-level pass. It reports
+// whether any redaction occurred; secret-free documents are returned to the
+// caller byte-identical. Renamed keys that collide with a sibling are
+// disambiguated with numbered suffixes (#1, #2, ...) so no entry is silently
+// dropped and colliding output stays bounded.
+// Residual: a redacted document re-marshals with Go's sorted map-key order.
+func redactJSONValue(v any) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		return redactJSONObject(t)
+	case []any:
+		return redactJSONArray(t)
+	}
+	return false
+}
+
+func redactJSONObject(obj map[string]any) bool {
+	redacted := false
+	redactedKeys := make(map[string]string, len(obj))
+	for k, val := range obj {
+		rk, _ := redactJSONString(k)
+		redactedKeys[k] = rk
+		if rk != k {
+			redacted = true
+		}
+		if redactJSONLeaf(obj, k, val) {
+			redacted = true
+		}
+	}
+	if redacted {
+		renameRedactedKeys(obj, redactedKeys)
+	}
+	return redacted
+}
+
+// renameRedactedKeys renames every key through its redacted form, applying
+// numbered suffixes (#1, #2, ...) when siblings collide so no entry drops.
+func renameRedactedKeys(obj map[string]any, redactedKeys map[string]string) {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	renamed := make(map[string]any, len(obj))
+	nextSuffix := make(map[string]int, len(obj))
+	for _, k := range keys {
+		candidate := suffixCandidate(redactedKeys[k], nextSuffix, renamed)
+		renamed[candidate] = obj[k]
+	}
+	for k := range obj {
+		delete(obj, k)
+	}
+	for k, v := range renamed {
+		obj[k] = v
+	}
+}
+
+// suffixCandidate returns the first non-colliding name for a redacted key.
+func suffixCandidate(rk string, nextSuffix map[string]int, renamed map[string]any) string {
+	for {
+		candidate := rk
+		if n, seen := nextSuffix[rk]; seen {
+			candidate = fmt.Sprintf("%s#%d", rk, n)
+		}
+		nextSuffix[rk]++
+		if _, exists := renamed[candidate]; !exists {
+			return candidate
+		}
+	}
+}
+
+func redactJSONArray(arr []any) bool {
+	redacted := false
+	for i, val := range arr {
+		if s, ok := val.(string); ok {
+			if rv, hit := redactJSONString(s); hit {
+				arr[i] = rv
+				redacted = true
+			}
+		} else if redactJSONValue(val) {
+			redacted = true
+		}
+	}
+	return redacted
+}
+
+func redactJSONLeaf(obj map[string]any, k string, val any) bool {
+	if isCredentialJSONKey(k) {
+		if s, ok := val.(string); ok {
+			if s != "" {
+				obj[k] = redactedValue
+				return true
+			}
+			return false
+		}
+		obj[k] = redactedValue
+		return true
+	}
+	if s, ok := val.(string); ok {
+		if rv, hit := redactJSONString(s); hit {
+			obj[k] = rv
+			return true
+		}
+		return false
+	}
+	return redactJSONValue(val)
+}
+
+// redactJSONString redacts one decoded JSON string value. It checks both the
+// decoded form and the JSON-encoded form: a credential carrying an escaped
+// whitespace byte (pa\nssword@host) hides from the whitespace-excluding
+// patterns in decoded form but matches in encoded form. Whole-leaf masking
+// when only the encoded form matches: partial redaction cannot map encoded
+// spans back to decoded bytes, and over-redaction is the safe direction.
+// Accepted-risk false positives: benign multi-line values whose encoded form
+// accidentally matches (e.g. Bearer abc\ndefgh) mask whole.
+func redactJSONString(s string) (string, bool) {
+	decodedHit := false
+	if rv := redactValue(s); rv != s {
+		s = rv
+		decodedHit = true
+	}
+	encoded, err := json.Marshal(s)
+	if err != nil {
+		return s, decodedHit
+	}
+	if rv := redactValue(string(encoded)); rv != string(encoded) {
+		return redactedValue, true
+	}
+	return s, decodedHit
+}
+
+// isCredentialJSONKey reports whether a JSON object key names a credential.
+// Suffix match on the separator-stripped key against the compact credential
+// vocabulary: db_password, user_token and x-api-key mask (the credential
+// word is a trailing whole component), while usage counters like
+// total_tokens and prompt_tokens survive (their trailing component is the
+// plural "tokens", absent from the vocabulary).
+func isCredentialJSONKey(k string) bool {
+	normalized := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(k))
+	for entry := range credentialJSONKeys {
+		if strings.HasSuffix(normalized, entry) {
+			return true
+		}
+	}
+	return false
+}
+
+// credentialJSONKeys is the walk's exact-match vocabulary, derived from
+// credentialKeyAlternation with the [-_]? optional-separator construct
+// removed, so api_key, api-key and apikey all match their compact form.
+var credentialJSONKeys = func() map[string]struct{} {
+	m := map[string]struct{}{}
+	for _, alt := range strings.Split(credentialKeyAlternation, "|") {
+		m[strings.ReplaceAll(alt, "[-_]?", "")] = struct{}{}
+	}
+	return m
+}()
 
 // redactValue applies value-level pattern matching to detect and redact
 // embedded secrets regardless of the map key.

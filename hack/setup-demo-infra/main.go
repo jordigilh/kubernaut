@@ -285,6 +285,9 @@ func setupLocalDemoInfrastructure(ctx context.Context, clusterName, kubeconfigPa
 	if err := infrastructure.SetupOIDCInfrastructure(ctx, kubeconfigPath, os.Stdout); err != nil {
 		return nil, err
 	}
+	if err := infrastructure.PatchLocalDemoAPIServerForOIDC(ctx, clusterName, kubeconfigPath, os.Stdout); err != nil {
+		return nil, err
+	}
 	if err := infrastructure.SetupDemoMonitoringInfrastructure(ctx, kubeconfigPath, monitoringTLSValidity, os.Stdout); err != nil {
 		return nil, err
 	}
