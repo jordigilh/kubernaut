@@ -252,13 +252,11 @@ func (p *realmReconcilePlan) convergeScopeBody(scopeName string, fixtureRaw, liv
 	}
 
 	if scopeFieldsDrift(fx, lv) {
-		// Strip protocolMappers: scope-level PUT ignores them on the live
-		// wire (DD-TEST-021), and mappers converge via their own
-		// sub-resource — carrying them is dead weight the fake would wrongly
-		// apply.
-		merged := mergeObjects(lv, fx, "protocolMappers", "id")
-		delete(merged, "protocolMappers")
-		body, err := json.Marshal(merged)
+		// Base without mappers, overlaid by the fixture with mappers skipped:
+		// scope-level PUT ignores protocolMappers on the live wire
+		// (DD-TEST-021), and mappers converge via their own sub-resource —
+		// the PUT body carries neither side's mapper list.
+		body, err := json.Marshal(mergeObjects(withoutKey(lv, "protocolMappers"), fx, "protocolMappers", "id"))
 		if err != nil {
 			return fmt.Errorf("marshaling merged body for client scope %q: %w", scopeName, err)
 		}
@@ -320,8 +318,7 @@ func (p *realmReconcilePlan) convergeScopeMappers(scopeName string, fxMappers, l
 		if !ok {
 			// Strip any fixture-declared id: Keycloak assigns the mapper id on
 			// create, same server-ownership rule the update path enforces.
-			createBody := mergeObjects(nil, fxMapper, "id")
-			body, err := json.Marshal(createBody)
+			body, err := json.Marshal(withoutKey(fxMapper, "id"))
 			if err != nil {
 				return fmt.Errorf("marshaling fixture mapper %q on client scope %q: %w", name, scopeName, err)
 			}
@@ -389,6 +386,18 @@ func mapperMutation(scopeName, mapperName string, fxMapper, liveMapper map[strin
 		return scopeMapperMutation{}, false, fmt.Errorf("live mapper %q on client scope %q has no id; cannot update it", mapperName, scopeName)
 	}
 	return scopeMapperMutation{Scope: scopeName, Mapper: mapperName, MapperID: mapperID, Body: body}, true, nil
+}
+
+// withoutKey returns a copy of m minus one key.
+func withoutKey(m map[string]any, key string) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if k == key {
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // mergeObjects copies base and overlays every key except the skipped ones,
