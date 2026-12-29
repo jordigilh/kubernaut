@@ -177,11 +177,16 @@ dimensions when unconfigured. Feasibility is being spiked (P3-A/P3-B).
 Prerequisite: severity labels mapped in Rego or an operator catch-all
 (DD-SEVERITY-001 v1.3 — classification is fail-closed). Second prerequisite:
 **alert rules must preserve a resource-identifying label** (e.g. `pod`,
-`deployment`) including through aggregation — target extraction is
-label-driven (BR-GATEWAY-184) and denylists scrape-metadata labels (`job`,
-`service`, `instance`, `endpoint`, `container`), so a `namespace`/`job`/
-`service`-only alert resolves to `Unknown/unknown` and RemediationRequest
-creation rejects it. No adapter change is needed when the prerequisite holds.
+`deployment`) **and, for namespaced resources, the correct `namespace` (or
+`exported_namespace`) label** — both including through aggregation. Target
+extraction is label-driven (BR-GATEWAY-184 priority order) and denylists
+Prometheus scrape-metadata labels (`job`, `service`, `instance`, `endpoint`,
+`container`, per #1045): a `namespace`/`job`/`service`-only alert resolves
+to `Unknown/unknown` and RemediationRequest creation rejects the unknown
+target; and an alert that preserves `deployment` but omits the namespace is
+assigned `default` (`extractAlertResource`, `prometheus_adapter.go:471-479`),
+which can misidentify the target. No adapter change is needed when the
+prerequisite holds.
 
 **Wave 2 (new adapters)** — MCP gateway telemetry (tool error/timeout
 counters, schema-drift diffs, injection-verdict telemetry — new capability
@@ -261,7 +266,7 @@ which layer is responsible, and what is the safest proportional response?"**
 | Severity Rego mapping | v1.0 ✅ (config) | Fail-closed per DD-SEVERITY-001 v1.3; vLLM alerts need mapped labels or operator catch-all |
 | Workflow execution (Jobs/Tekton/Ansible) | v1.0 ✅ | AI workflows use existing engines |
 | EffectivenessMonitor built-in dimensions | v1.0 ✅ | Health/alert/spec-drift apply; metrics dimension needs bounded query-spec work (pre/post comparison only) |
-| AI-domain investigation prompts | New (Phase 1 interim) | Prompt builder loads one embedded template (`builder.go:168-181`); selection mechanism is #711 prompt bundles (open proposal). Interim: existing template + workflow-catalog metadata |
+| AI-domain investigation prompts | New (Phase 1 interim) | Prompt builder loads one embedded template (`builder.go:168-181`); selection mechanism is the open prompt-bundle proposal. Interim: generic RCA (catalog tools are workflow-discovery-phase only, `investigator.go:910-951`); AI guidance via a bounded template extension or the prompt-bundle proposal |
 | Multi-pillar data contract | Recommendation (not yet implemented) | `pillar` discriminator proposed in the companion spike; Wave 2 dependency |
 | Effectiveness injection point (EA agents) | Open proposal (#859) | Delivery vehicle for measured verification; Wave 1 falls back to built-in dimensions |
 | v1.7 supervision primitives | Open proposals (#1536/#1535/#1681/#1516) | Wave 3 consumes AuthBridge tee, OpenShell sandbox, tool-call caps; sized to v1.7 |
@@ -278,11 +283,15 @@ recommendation/dry-run before governed autonomy:
 
 1. **Phase 1 — Dry-run domain pack (Wave 1)** — ~2 weeks: AI signal alert
    families, workflow catalog entries, using the existing toolset and the
-   existing embedded investigation template (AI-domain prompt content is new
-   work riding #711; interim: AI-specific guidance via workflow-catalog
-   metadata). Investigates and recommends; executes nothing without
-   approval. Demo scenario: vLLM TTFT degradation from an inference-playbooks
-   recipe. Zero ingestion platform change.
+   existing embedded investigation template. **Accepted limitation**: RCA
+   runs with generic guidance — catalog tools are restricted to the
+   workflow-discovery phase and RCA completes before discovery starts
+   (`investigator.go:910-951`), so workflow-catalog metadata cannot guide
+   the initial investigation. AI-domain RCA guidance is new work: a bounded
+   embedded-template extension during Phase 1, or the open prompt-bundle
+   proposal when it lands. Investigates and recommends; executes nothing
+   without approval. Demo scenario: vLLM TTFT degradation from an
+   inference-playbooks recipe. Zero ingestion platform change.
 2. **Phase 2 — Governed autonomy** — ~2 weeks: approval-gated low-risk
    workflows (restart, rebalance); maturity-gated restore-to-recipe (via the
    approval-input extension); metrics query-spec work lands (pre/post TTFT/

@@ -48,20 +48,18 @@ requires threat-grade security posture.
 
 ## Decision criteria
 
-Mutually exclusive and complete over the two measured properties —
+NO-GO is the complement of GO, over the two measured properties —
 (a) every signal has a named source, (b) the count of pre-v1.7-spikable
 workflows:
 
 - **GO**: every Wave-3 signal has a named source — pre-v1.7 or
   v1.7-tagged; v1.7-tagged signals are recorded as blocked-on-v1.7 in the
-  matrix (a mapping output, not a failure) — AND at least the
-  session-interrupt and spend-circuit-breaker workflows are spikable
-  pre-v1.7. (So: all six signals named with four v1.7-tagged and both
-  workflows spikable = GO.)
+  matrix (a mapping output, not a failure) — AND at least two Wave-3
+  workflows (any two; session-interrupt and spend-circuit-breaker are the
+  expected pair, not a hard requirement) are spikable pre-v1.7.
 - **NO-GO**: any signal has no identifiable source at all, OR fewer than
   two workflows are spikable pre-v1.7 — Phase 5 is re-sized to the v1.7
-  milestone boundary and the proposal says so. (So: all signals pre-v1.7
-  but session interrupt blocked = NO-GO.)
+  milestone boundary and the proposal says so.
 
 ## References
 

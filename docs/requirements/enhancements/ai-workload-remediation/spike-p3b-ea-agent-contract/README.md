@@ -42,12 +42,14 @@ naming what was not verified.
 
 ### P3B-004: Timing fit
 
-Confirm the agent trigger works with EM's timing model: the stabilization
-window is a configurable **wait** before assessment (EM returns during it),
-so the probe may run during the window or defer assessment via the agent
-contract — the deadline to test is the assessment boundary, not a fixed
-five-minute budget. Record the required trigger semantics without extending
-EM's phase machine.
+Name **both** boundaries explicitly. Assessment **starts** when the
+stabilization window expires (`Stabilizing → Assessing`); the hard limit is
+the **validity deadline** (`ValidityDeadline`), which is distinct from — and
+later than — the assessment start. The agent contract must specify that
+assessment remains open until the verdict arrives or the validity deadline
+expires: a probe finishing after assessment starts but before the deadline
+is admissible. Record the required trigger semantics without extending EM's
+phase machine.
 
 ## GO/NO-GO
 

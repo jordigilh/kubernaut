@@ -9,8 +9,9 @@
 
 Two independent paper/code checks:
 
-1. **Fingerprint mechanism**: decide between the two candidate
-   drift-detection mechanisms and prove one works on real pinned manifests.
+1. **Fingerprint mechanism**: decide among the candidate drift-detection
+   mechanisms (including the P4B-003 hybrid) and prove one works on real
+   pinned manifests.
 2. **Pillar dry-run**: draft the `ai-workload-remediation` pillar entry
    against the multi-pillar data contract's extensibility invariant.
 
@@ -60,21 +61,22 @@ CRD/service changes. Feed findings back to that proposal.
 
 ## Decision criteria
 
-The two parts are decided independently, so three outcomes exist:
+The two parts are decided independently; NO-GO for the fingerprint part is
+the complement of its GO, with the hybrid from P4B-003 counting as a
+candidate:
 
-- **GO (both parts)**: one mechanism produces fingerprints that are
-  stable across renders AND match equivalent live resources AND differ
-  after a relevant configuration change, on all 3 manifest shapes; the
-  pillar entry is additive-only.
-- **PARTIAL (fingerprint GO, pillar dry-run fails)**: the mechanism works
-  but the pillar entry would require unrelated CRD or service changes.
-  Record the mechanism decision (it stands on its own for
+- **GO (both parts)**: at least one candidate — mechanism (a), (b), or the
+  P4B-003 hybrid — produces fingerprints that are stable across renders AND
+  match equivalent live resources AND differ after a relevant configuration
+  change, on all 3 manifest shapes; AND the pillar entry is additive-only.
+- **PARTIAL (fingerprint GO, pillar dry-run fails)**: the fingerprint
+  requirement is met but the pillar entry would require unrelated CRD or
+  service changes. Record the mechanism decision (it stands on its own for
   restore-to-recipe), file the pillar findings back to the multi-pillar
   proposal, and defer registration — neither full GO nor NO-GO.
-- **NO-GO (fingerprint fails)**: neither mechanism survives the
-  match-and-differ requirements on real manifests — restore-to-recipe
-  degrades to GitOps-diff-based detection (still viable, different
-  contract).
+- **NO-GO (fingerprint fails)**: no candidate, including the hybrid, meets
+  all three fingerprint requirements — restore-to-recipe degrades to
+  GitOps-diff-based detection (still viable, different contract).
 
 ## References
 

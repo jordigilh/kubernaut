@@ -185,10 +185,11 @@ mapping, EffectivenessMonitor alert-resolution.
 The prompt builder loads a single embedded investigation template
 (`builder.go:168-181`); there is no per-domain prompt selection mechanism
 today, and the prompt-bundle proposal (#711) that would provide one is open.
-Wave 1 interim: AI signals use the existing embedded template as-is, with
-AI-specific guidance carried by workflow-catalog metadata (categories,
-labels, parameters) rather than prompts; a dedicated AI prompt bundle is new
-work riding #711.
+Wave 1 interim: **RCA runs with generic guidance** — an accepted limitation.
+Workflow-catalog metadata cannot substitute: catalog tools are restricted
+to the workflow-discovery phase, and RCA completes before discovery starts
+(`investigator.go:910-951`). AI-domain RCA guidance is new work: a bounded
+embedded-template extension, or #711 prompt bundles when they land.
 Pros: zero platform change to prove the domain end to end; no dependency on the
 multi-pillar contract timeline; reversible.
 Cons: no discriminator means AI and non-AI remediations are indistinguishable
@@ -310,13 +311,17 @@ pillar field (see Alternatives). Examples of alert families:
 (`predict_linear` on cache/queue trends — `PVRunwayShort` precedent).
 Prerequisite: severity labels mapped in Rego or an operator catch-all
 (DD-SEVERITY-001 v1.3). Second prerequisite: **alert rules must preserve a
-resource-identifying label** (e.g. `pod`, `deployment`) including through
-aggregation. Target extraction is label-driven
+resource-identifying label** (e.g. `pod`, `deployment`) **and, for namespaced
+resources, the correct `namespace` (or `exported_namespace`) label** — both
+including through aggregation. Target extraction is label-driven
 (`extractTargetResource`, BR-GATEWAY-184 priority order) and denylists
 Prometheus scrape-metadata labels (`job`, `service`, `instance`, `endpoint`,
 `container`, per #1045); an alert carrying only `namespace`/`job`/`service`
 resolves to `Unknown/unknown` and RemediationRequest creation rejects the
-unknown target. With the prerequisite held, no adapter change is needed.
+unknown target; and a missing namespace on a namespaced kind is assigned
+`default` (`extractAlertResource`, `prometheus_adapter.go:471-479`), which
+can misidentify the target. With the prerequisite held, no adapter change
+is needed.
 
 **Wave 2 (new adapters, following DD-GATEWAY-010 naming):**
 - MCP gateway telemetry adapter (tool error/timeout counters, schema-drift

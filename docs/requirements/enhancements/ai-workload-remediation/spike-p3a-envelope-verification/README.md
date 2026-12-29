@@ -55,7 +55,7 @@ discriminating is a failed probe, not a working one.
 
 During the probe: does `VLLMQueueBacklogHigh` or TTFT SLO-burn re-fire? Can
 the probe execute — and its verdict be consumed — between remediation
-completion and the (configurable) assessment deadline, at the configured
+completion and the (configurable) validity deadline, at the configured
 window value? Record the observed agent-trigger timing against
 `Stabilizing → Assessing` transitions and GPU-hour cost per probe. A probe
 longer than the configured window is admissible if the agent trigger defers
@@ -63,22 +63,27 @@ assessment; record how.
 
 ### P3A-005: Controlled degradation
 
-Inject a known degradation (e.g. lower `max_num_seqs` below the recipe's
-pinned value, or halve the replica count) and re-run the probe at the same
-concurrency. The verdict MUST change from `pass` to `degraded`/`fail` —
-this is the negative control proving the envelope comparison detects real
-regressions rather than matching any baseline-adjacent result.
+Inject a known degradation and re-run the probe at the same concurrency.
+**First confirm the injected change measurably binds at the tested
+concurrency**: e.g. lower `max_num_seqs` *below* the probe's concurrency so
+the scheduler limit actually engages — lowering it above probe concurrency
+can leave TTFT/ITL unchanged, and a correct `pass` in that case is a valid
+result, not a spike failure. Record the degradation in the probe's own
+metrics before requiring the verdict to flip. The verdict MUST change from
+`pass` to `degraded`/`fail` for a **confirmed-binding** degradation — the
+negative control proving the envelope comparison detects real regressions.
 
 ## GO/NO-GO
 
+NO-GO is the complement of GO.
+
 - **GO**: probe verdict is reproducible on repeated baseline runs,
-  meaningful at matched concurrency, discriminates the controlled
-  degradation (P3A-005), does not re-fire alerts at probe concurrency (or a
-  safe concurrency bound is identified), and the agent trigger works against
-  the configurable stabilization window without hard-coding a five-minute
-  assumption.
-- **NO-GO**: envelope comparison is only self-referential, or the verdict
-  does not change under controlled degradation — Phase 3 falls back to
+  meaningful at matched concurrency, discriminates a **confirmed-binding**
+  controlled degradation (P3A-005), does not re-fire alerts at probe
+  concurrency (or a safe concurrency bound is identified), and the agent
+  trigger works against the configurable stabilization window without
+  hard-coding a five-minute assumption.
+- **NO-GO**: any GO requirement fails. Phase 3 falls back to
   alert-resolution + query-spec metrics only.
 
 ## References
