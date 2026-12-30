@@ -37,7 +37,9 @@ import (
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 // Operator-backed FullPipeline support (Issue #2492).
@@ -612,7 +614,7 @@ func bindAFPersonaToolClusterRoles(ctx context.Context, kubeconfigPath string, w
 	_, _ = fmt.Fprintln(writer, "  🔑 Binding AF persona ClusterRoles to OIDC groups (#2702 harness-owned persona RBAC)...")
 
 	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, BuildAFPersonaToolClusterRoleBindingsManifest(),
-		"--remove-extra-permissions", "--remove-extra-subjects"); err != nil {
+		"--remove-extra-subjects"); err != nil {
 		return fmt.Errorf("failed to bind AF persona tool ClusterRoles: %w", err)
 	}
 	return nil
@@ -692,16 +694,12 @@ type afSubjectAccessReviewer interface {
 }
 
 // AFPersonaRBACProbe is one persona×tool SubjectAccessReview the
-// provision-time verification must run. WantAllowed states the expected
-// outcome: true for a contract grant (must be allowed), false for a
-// tool held by another persona only (must be denied — a stale grant
-// kept by an earlier manifest must fail verification).
+// provision-time verification must run.
 type AFPersonaRBACProbe struct {
-	Persona     string
-	User        string
-	Groups      []string
-	Tool        string
-	WantAllowed bool
+	Persona string
+	User    string
+	Groups  []string
+	Tool    string
 }
 
 // AFPersonaRBACProbePlan expands the persona tool contract into the full
@@ -718,57 +716,65 @@ func AFPersonaRBACProbePlan(personaTools map[string][]string) []AFPersonaRBACPro
 	for _, persona := range personaOrder {
 		for _, tool := range personaTools[persona] {
 			probes = append(probes, AFPersonaRBACProbe{
-				Persona:     persona,
-				User:        persona + "-user",
-				Groups:      []string{persona},
-				Tool:        tool,
-				WantAllowed: true,
+				Persona: persona,
+				User:    persona + "-user",
+				Groups:  []string{persona},
+				Tool:    tool,
 			})
 		}
 	}
 	return probes
 }
 
-// AFPersonaRBACDenyPlan expands the contract into the deny-side probe
-// set: every persona × every tool some OTHER persona holds but its own
-// contract omits. RBAC is additive, so a stale grant kept by an earlier
-// manifest surfaces here; the probe user carries only the persona's own
-// group, and no other fixture role grants kubernaut.ai/tools to the
-// persona groups (the broad e2e tool rule was removed in 1827), so a
-// deny expectation is sound.
-func AFPersonaRBACDenyPlan(personaTools map[string][]string) []AFPersonaRBACProbe {
-	union := make(map[string]bool)
-	for _, tools := range personaTools {
-		for _, tool := range tools {
-			union[tool] = true
+// afClusterRoleReader is the ClusterRole read seam the persona-role
+// equality check probes through; clientset's RbacV1().ClusterRoles()
+// satisfies it.
+type afClusterRoleReader interface {
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*rbacv1.ClusterRole, error)
+}
+
+// VerifyPersonaClusterRoleRules asserts each harness-owned
+// kubernaut-tool-<persona> ClusterRole's kubernaut.ai/tools rule lists
+// exactly the persona's contract — both directions: a missing grant is
+// drift, an extra grant is a stale rule a previous manifest left behind
+// that reconcile-with-prune must have removed. Role-rule equality is the
+// precise stale-grant check: SAR deny probes cannot be used because RBAC
+// is additive and lanes legitimately grant persona groups extra tools
+// through other roles (the fleet lane's investigative-only binding).
+func VerifyPersonaClusterRoleRules(ctx context.Context, personaTools map[string][]string, roles afClusterRoleReader) error {
+	for _, persona := range personaOrder {
+		role, err := roles.Get(ctx, "kubernaut-tool-"+persona, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("read persona ClusterRole kubernaut-tool-%s: %w", persona, err)
 		}
-	}
-	count := 0
-	for _, persona := range personaOrder {
-		count += len(union) - len(personaTools[persona])
-	}
-	if count < 0 {
-		count = 0
-	}
-	probes := make([]AFPersonaRBACProbe, 0, count)
-	for _, persona := range personaOrder {
-		for tool := range union {
-			if personaHasTool(personaTools[persona], tool) {
+		granted := map[string]bool{}
+		for _, rule := range role.Rules {
+			if !personaHasString(rule.APIGroups, "kubernaut.ai") || !personaHasString(rule.Resources, "tools") || !personaHasString(rule.Verbs, "use") {
 				continue
 			}
-			probes = append(probes, AFPersonaRBACProbe{
-				Persona:     persona,
-				User:        persona + "-user",
-				Groups:      []string{persona},
-				Tool:        tool,
-				WantAllowed: false,
-			})
+			for _, name := range rule.ResourceNames {
+				granted[name] = true
+			}
+		}
+		for _, tool := range personaTools[persona] {
+			if !granted[tool] {
+				return fmt.Errorf("persona ClusterRole kubernaut-tool-%s is missing contract grant %s", persona, tool)
+			}
+		}
+		contract := make(map[string]bool, len(personaTools[persona]))
+		for _, tool := range personaTools[persona] {
+			contract[tool] = true
+		}
+		for tool := range granted {
+			if !contract[tool] {
+				return fmt.Errorf("persona ClusterRole kubernaut-tool-%s grants %s outside the contract", persona, tool)
+			}
 		}
 	}
-	return probes
+	return nil
 }
 
-func personaHasTool(list []string, s string) bool {
+func personaHasString(list []string, s string) bool {
 	for _, v := range list {
 		if v == s {
 			return true
@@ -777,14 +783,12 @@ func personaHasTool(list []string, s string) bool {
 	return false
 }
 
-// VerifyAFPersonaRBACContract probes every persona×tool pair and fails fast
-// naming the first violation: a contract grant denied (drift) or a
-// non-contract tool still allowed (a stale grant a previous manifest left
-// behind). A named violation at provision (fail-fast) replaces the
-// teardown-time discovery of the same drift.
+// VerifyAFPersonaRBACContract probes every persona×tool grant and fails
+// fast naming the first denied persona/capability. A named denial at
+// provision (fail-fast) replaces the teardown-time discovery of the same
+// drift. Stale grants are caught by VerifyPersonaClusterRoleRules.
 func VerifyAFPersonaRBACContract(ctx context.Context, personaTools map[string][]string, sar afSubjectAccessReviewer) error {
-	probes := append(AFPersonaRBACProbePlan(personaTools), AFPersonaRBACDenyPlan(personaTools)...)
-	for _, probe := range probes {
+	for _, probe := range AFPersonaRBACProbePlan(personaTools) {
 		result, err := sar.Create(ctx, &authorizationv1.SubjectAccessReview{
 			Spec: authorizationv1.SubjectAccessReviewSpec{
 				User:   probe.User,
@@ -800,19 +804,15 @@ func VerifyAFPersonaRBACContract(ctx context.Context, personaTools map[string][]
 		if err != nil {
 			return fmt.Errorf("persona RBAC SAR for %s/%s: %w", probe.Persona, probe.Tool, err)
 		}
-		if result.Status.Allowed == probe.WantAllowed {
-			continue
-		}
-		if probe.WantAllowed {
+		if !result.Status.Allowed {
 			return fmt.Errorf("persona RBAC SAR denied %s/%s: %s", probe.Persona, probe.Tool, result.Status.Reason)
 		}
-		return fmt.Errorf("persona RBAC SAR allowed %s/%s outside the contract: %s", probe.Persona, probe.Tool, result.Status.Reason)
 	}
 	return nil
 }
 
-// ProbeAFPersonaRBAC runs one full-contract verification pass and returns
-// the first named denial. It is the E2E mid-run can-i probe (E2E-INFRA-2969-001):
+// ProbeAFPersonaRBAC runs one full verification pass and returns the
+// first named violation. It is the E2E mid-run can-i probe (E2E-INFRA-2969-001):
 // unlike waitForAFPersonaRBAC it does not wait — a denial is the fail-fast
 // evidence, not something to sleep past.
 func ProbeAFPersonaRBAC(ctx context.Context, kubeconfigPath string) error {
@@ -824,7 +824,7 @@ func ProbeAFPersonaRBAC(ctx context.Context, kubeconfigPath string) error {
 	if err != nil {
 		return fmt.Errorf("load persona tool contract for AF persona RBAC probe: %w", err)
 	}
-	return VerifyAFPersonaRBACContract(ctx, personaTools, clientset.AuthorizationV1().SubjectAccessReviews())
+	return verifyAFPersonaRBACOnce(ctx, personaTools, clientset)
 }
 
 func waitForAFPersonaRBAC(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
@@ -838,16 +838,26 @@ func waitForAFPersonaRBAC(ctx context.Context, kubeconfigPath string, writer io.
 	}
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		err = VerifyAFPersonaRBACContract(ctx, personaTools, clientset.AuthorizationV1().SubjectAccessReviews())
+		err = verifyAFPersonaRBACOnce(ctx, personaTools, clientset)
 		if err == nil {
-			_, _ = fmt.Fprintln(writer, "  ✅ AF persona RBAC SAR verified for the full persona×tool contract")
+			_, _ = fmt.Fprintln(writer, "  ✅ AF persona RBAC verified: full contract allowed, persona ClusterRoles contract-exact")
 			return nil
 		}
 		if sleepErr := sleepOrDone(ctx); sleepErr != nil {
-			return fmt.Errorf("wait for AF persona RBAC SAR: %w (last denial/error: %w)", sleepErr, err)
+			return fmt.Errorf("wait for AF persona RBAC: %w (last denial/error: %w)", sleepErr, err)
 		}
 	}
-	return fmt.Errorf("AF persona RBAC SAR did not allow the full persona×tool contract within 60s: %w", err)
+	return fmt.Errorf("AF persona RBAC did not converge (grants allowed and ClusterRoles contract-exact) within 60s: %w", err)
+}
+
+// verifyAFPersonaRBACOnce runs one full verification pass: every
+// contract grant allowed via SAR, and every kubernaut-tool-<persona>
+// ClusterRole exactly matching its contract.
+func verifyAFPersonaRBACOnce(ctx context.Context, personaTools map[string][]string, clientset *kubernetes.Clientset) error {
+	if err := VerifyAFPersonaRBACContract(ctx, personaTools, clientset.AuthorizationV1().SubjectAccessReviews()); err != nil {
+		return err
+	}
+	return VerifyPersonaClusterRoleRules(ctx, personaTools, clientset.RbacV1().ClusterRoles())
 }
 
 // createFullPipelineHelmSecrets creates the Secrets the operator expects to

@@ -2,6 +2,7 @@ package infrastructure
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -65,7 +67,6 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 				seen[p.Persona]++
 				Expect(p.Tool).NotTo(BeEmpty())
 				Expect(p.Groups).To(ContainElement(p.Persona))
-				Expect(p.WantAllowed).To(BeTrue(), "grant probes must expect allowed")
 			}
 			for persona, toolList := range tools {
 				Expect(seen).To(HaveKey(persona), "persona %s must be probed", persona)
@@ -75,38 +76,33 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 				"pre-fix shape probed exactly one grant (sre/kubernaut_investigate); the plan must cover the full contract")
 		})
 
-		It("UT-INFRA-2969-002c [BR-SECURITY-001]: verification fails when a tool outside the contract is still allowed", func() {
+		It("UT-INFRA-2969-002c [BR-SECURITY-001]: persona ClusterRoles must exactly match the contract — stale grants and missing grants both fail naming persona and tool", func() {
 			tools, err := LoadPersonaTools()
 			Expect(err).NotTo(HaveOccurred())
 
-			By("the deny plan probes only tools the persona's contract omits")
-			denyProbes := AFPersonaRBACDenyPlan(tools)
-			Expect(denyProbes).NotTo(BeEmpty())
-			for _, p := range denyProbes {
-				Expect(p.WantAllowed).To(BeFalse(), "deny probes must expect denied")
-				Expect(tools[p.Persona]).NotTo(ContainElement(p.Tool),
-					"deny probes must target tools the persona's contract omits")
-			}
+			By("contract-exact roles pass")
+			Expect(VerifyPersonaClusterRoleRules(context.Background(), tools, fakeClusterRoles{roles: contractExactRoles(tools)})).To(Succeed())
 
-			By("a stale grant kept by an earlier manifest fails verification naming persona and tool")
-			// kubernaut_approve is held by sre and remediation-approver; any
-			// persona whose contract omits it discriminates the stale-grant
-			// shape (the live-lane cicd example).
-			staleHolder := ""
-			for _, persona := range personaOrder {
-				if persona != "sre" && !containsString(tools[persona], "kubernaut_approve") {
-					staleHolder = persona
-					break
-				}
-			}
-			Expect(staleHolder).NotTo(BeEmpty(), "the contract must have a persona that does not hold kubernaut_approve")
-			err = VerifyAFPersonaRBACContract(context.Background(), tools, extraGrantSAR{tool: "kubernaut_approve"})
+			By("a stale grant a previous manifest left behind fails naming persona and tool")
+			stale := contractExactRoles(tools)
+			staleRole := stale["kubernaut-tool-ai-orchestrator"]
+			staleRole.Rules[0].ResourceNames = append(staleRole.Rules[0].ResourceNames, "kubernaut_approve")
+			err = VerifyPersonaClusterRoleRules(context.Background(), tools, fakeClusterRoles{roles: stale})
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("outside the contract"),
-				"the stale grant must surface as an outside-the-contract violation, not a denial")
+				"the stale grant must surface as an outside-the-contract violation")
 			Expect(err.Error()).To(ContainSubstring("kubernaut_approve"))
-			Expect(err.Error()).To(ContainSubstring(staleHolder),
-				"the violation must name the persona whose grant the contract omits")
+			Expect(err.Error()).To(ContainSubstring("ai-orchestrator"),
+				"the violation must name the persona whose ClusterRole carries the stale grant")
+
+			By("a missing contract grant fails naming persona and tool")
+			missing := contractExactRoles(tools)
+			missingRole := missing["kubernaut-tool-sre"]
+			missingRole.Rules[0].ResourceNames = missingRole.Rules[0].ResourceNames[1:]
+			err = VerifyPersonaClusterRoleRules(context.Background(), tools, fakeClusterRoles{roles: missing})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("missing contract grant"))
+			Expect(err.Error()).To(ContainSubstring("kubernaut-tool-sre"))
 		})
 	})
 
@@ -146,67 +142,83 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 			Expect(bindSpan).To(ContainSubstring("--remove-extra-subjects"),
 				"a re-run must drop binding subjects the manifest no longer lists")
 		})
+
+		It("UT-INFRA-2969-003b [BR-SECURITY-001]: the wave and AF-only lane reconcile calls prune stale subjects and rules too", func() {
+			spanOf := func(source, fn string) string {
+				idx := strings.Index(source, fn)
+				Expect(idx).To(BeNumerically(">=", 0), "%s must exist", fn)
+				span := source[idx:]
+				if end := strings.Index(span, "\nfunc "); end >= 0 {
+					span = span[:end]
+				}
+				return span
+			}
+			helmSource, err := os.ReadFile(filepath.Join(getProjectRoot(), "test", "infrastructure", "fullpipeline_e2e_helm.go"))
+			Expect(err).NotTo(HaveOccurred())
+			// The wave applies a bindings-only manifest: subjects prune,
+			// permissions pruning has no role to act on there.
+			waveSpan := spanOf(string(helmSource), "func bindAFPersonaToolClusterRoles(")
+			Expect(waveSpan).To(ContainSubstring("--remove-extra-subjects"),
+				"the wave's re-run must drop binding subjects the manifest no longer lists")
+
+			afSource, err := os.ReadFile(filepath.Join(getProjectRoot(), "test", "infrastructure", "apifrontend_e2e.go"))
+			Expect(err).NotTo(HaveOccurred())
+			afSpan := spanOf(string(afSource), "func afDeployE2ERBAC(")
+			Expect(afSpan).To(ContainSubstring("--remove-extra-permissions"),
+				"the AF-only lane's re-run must drop persona grants the contract no longer lists")
+			Expect(afSpan).To(ContainSubstring("--remove-extra-subjects"))
+		})
 	})
 })
 
 // allowAllSAR / denyToolSAR satisfy the SAR seam
-// VerifyAFPersonaRBACContract probes through. The seam sees only the SAR
-// request, so each fixture is contract-exact: it derives allow/deny from
-// LoadPersonaTools itself, exactly as the real ClusterRoles do.
-
-// allowAllSAR allows exactly the contract (the contract-exact baseline).
+// VerifyAFPersonaRBACContract probes through; fakeClusterRoles satisfies
+// the afClusterRole reader seam VerifyPersonaClusterRoleRules probes
+// through.
 type allowAllSAR struct{}
 
 func (allowAllSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
-	return sarWithContractStatus(sar, func(inContract bool, _ string) bool { return inContract })
+	allowed := sar.DeepCopy()
+	allowed.Status.Allowed = true
+	return allowed, nil
 }
 
 type denyToolSAR struct{ tool string }
 
-// denyToolSAR denies one contract grant (mid-run drift: rule absent).
 func (d denyToolSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
-	return sarWithContractStatus(sar, func(inContract bool, tool string) bool {
-		return inContract && tool != d.tool
-	})
-}
-
-// extraGrantSAR allows the contract plus one stale tool a previous
-// manifest left behind.
-type extraGrantSAR struct{ tool string }
-
-func (e extraGrantSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
-	return sarWithContractStatus(sar, func(inContract bool, tool string) bool {
-		return inContract || tool == e.tool
-	})
-}
-
-// sarWithContractStatus answers a probe request with the fixture's decision
-// over (tool-in-persona-contract, tool). The probe user carries one group:
-// the persona name.
-func sarWithContractStatus(sar *authorizationv1.SubjectAccessReview, decision func(inContract bool, tool string) bool) (*authorizationv1.SubjectAccessReview, error) {
-	persona := ""
-	if len(sar.Spec.Groups) > 0 {
-		persona = sar.Spec.Groups[0]
-	}
-	tools, err := LoadPersonaTools()
-	if err != nil {
-		return nil, err
-	}
-	tool := ""
-	if sar.Spec.ResourceAttributes != nil {
-		tool = sar.Spec.ResourceAttributes.Name
-	}
-	inContract := false
-	for _, t := range tools[persona] {
-		if t == tool {
-			inContract = true
-			break
-		}
-	}
 	allowed := sar.DeepCopy()
-	allowed.Status.Allowed = decision(inContract, tool)
+	allowed.Status.Allowed = sar.Spec.ResourceAttributes.Name != d.tool
 	if !allowed.Status.Allowed {
-		allowed.Status.Reason = "simulated drift: fixture denies this tool"
+		allowed.Status.Reason = "simulated mid-run drift: rule absent"
 	}
 	return allowed, nil
+}
+
+// fakeClusterRoles serves ClusterRoles by name from a fixed map.
+type fakeClusterRoles struct{ roles map[string]*rbacv1.ClusterRole }
+
+func (f fakeClusterRoles) Get(_ context.Context, name string, _ metav1.GetOptions) (*rbacv1.ClusterRole, error) {
+	role, ok := f.roles[name]
+	if !ok {
+		return nil, fmt.Errorf("clusterrole %s not found", name)
+	}
+	return role, nil
+}
+
+// contractExactRoles renders one kubernaut-tool-<persona> ClusterRole per
+// persona whose kubernaut.ai/tools rule lists exactly the persona's
+// contract — the shape PersonaToolClusterRolesYAML produces.
+func contractExactRoles(personaTools map[string][]string) map[string]*rbacv1.ClusterRole {
+	roles := make(map[string]*rbacv1.ClusterRole, len(personaTools))
+	for persona, tools := range personaTools {
+		roles["kubernaut-tool-"+persona] = &rbacv1.ClusterRole{
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups:     []string{"kubernaut.ai"},
+				Resources:     []string{"tools"},
+				Verbs:         []string{"use"},
+				ResourceNames: append([]string(nil), tools...),
+			}},
+		}
+	}
+	return roles
 }
