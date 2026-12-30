@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
@@ -49,7 +50,12 @@ import (
 // signing, profile resolution and response parsing use the production path.
 type bedrockPeer func(*http.Request) (*http.Response, error)
 
-func (f bedrockPeer) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func (f bedrockPeer) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.String() == podAgent1582 {
+		return bedrockReply(`{"AccessKeyId":"synthetic","SecretAccessKey":"test","Token":"session","Expiration":"2099-01-01T00:00:00Z"}`), nil
+	}
+	return f(r)
+}
 
 func bedrockReply(body string) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
@@ -60,6 +66,12 @@ const (
 	bedrockClaude1582  = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 	bedrockRuntime1582 = "openai.gpt-oss-20b-1:0"
 	bedrockMantle1582  = "openai.gpt-oss-20b"
+	podAgent1582       = "http://169.254.170.23/v1/credentials"
+	roleARN1582        = "arn:aws:iam::123456789012:role/ka-test"
+	podURIEnv1582      = "AWS_CONTAINER_CREDENTIALS_FULL_URI"
+	podTokenEnv1582    = "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+	roleEnv1582        = "AWS_ROLE_ARN"
+	webTokenEnv1582    = "AWS_WEB_IDENTITY_TOKEN_FILE"
 	initialInput1582   = "initial input"
 	bedrockChatReply   = `{"id":"chatcmpl-test","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"sunny"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11}}`
 )
@@ -139,7 +151,7 @@ func claudeToolStream1582(mode string) *http.Response {
 func bedrockTestClient1582(ctx context.Context, model string) llm.Client {
 	auth := pkgconfig.BedrockAuthAPIKey
 	if model == bedrockClaude1582 {
-		auth = pkgconfig.BedrockAuthIAM
+		auth = pkgconfig.BedrockAuthPodIdentity
 	}
 	cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm: {provider: bedrock, model: %q, bedrockAuth: %q, bedrockRegion: us-east-1}\n", model, auth))
 	Expect(err).NotTo(HaveOccurred())
@@ -195,21 +207,168 @@ func (t *bedrockRecordingTool) Execute(context.Context, json.RawMessage) (string
 	return "sunny", nil
 }
 
+// The SDK refreshes expired credentials on a worker goroutine. Record what
+// each peer received and assert from the spec goroutine after both calls.
+type workloadPeer1582 struct {
+	mu         sync.Mutex
+	exchanges  []string
+	signatures []string
+}
+
+func (p *workloadPeer1582) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	auth := r.Header.Get("Authorization")
+	switch r.URL.Host {
+	case "169.254.170.23":
+		p.exchanges = append(p.exchanges, r.URL.String()+" "+auth)
+		return bedrockReply(fmt.Sprintf(`{"AccessKeyId":%q,"SecretAccessKey":"test","Token":"session","Expiration":"2020-01-01T00:00:00Z"}`, auth)), nil
+	case "sts.us-east-1.amazonaws.com":
+		if err := r.ParseForm(); err != nil {
+			return nil, err
+		}
+		token := r.Form.Get("WebIdentityToken")
+		p.exchanges = append(p.exchanges, strings.Join([]string{r.URL.Scheme, r.Form.Get("Action"), r.Form.Get("RoleArn"), token}, " "))
+		resp := bedrockReply(fmt.Sprintf(`<AssumeRoleWithWebIdentityResponse><AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>%s</AccessKeyId><SecretAccessKey>test</SecretAccessKey><SessionToken>session</SessionToken><Expiration>2020-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>`, token))
+		resp.Header.Set("Content-Type", "text/xml")
+		return resp, nil
+	case "bedrock-runtime.us-east-1.amazonaws.com":
+		p.signatures = append(p.signatures, auth)
+		return bedrockReply(`{"id":"msg_reply","role":"assistant","type":"message","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`), nil
+	default:
+		return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
+	}
+}
+
+func injectIdentity1582(mode string) (source, token string) {
+	if mode == pkgconfig.BedrockAuthIRSA {
+		GinkgoT().Setenv(podURIEnv1582, "")
+		GinkgoT().Setenv(podTokenEnv1582, "")
+		GinkgoT().Setenv(roleEnv1582, roleARN1582)
+		GinkgoT().Setenv(webTokenEnv1582, writeProfileKey2515("projected"))
+		return roleEnv1582, webTokenEnv1582
+	}
+	return podURIEnv1582, podTokenEnv1582
+}
+
 var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 	BeforeEach(func() {
 		base := http.DefaultTransport
 		DeferCleanup(func() { http.DefaultTransport = base })
-		dir := GinkgoT().TempDir()
+		for _, pair := range os.Environ() {
+			if name, _, _ := strings.Cut(pair, "="); strings.HasPrefix(name, "AWS_") {
+				GinkgoT().Setenv(name, "")
+			}
+		}
 		for k, v := range map[string]string{
-			"AWS_PROFILE": "", "AWS_DEFAULT_PROFILE": "", "AWS_EC2_METADATA_DISABLED": "true",
-			"AWS_CONFIG_FILE": filepath.Join(dir, "config"), "AWS_SHARED_CREDENTIALS_FILE": filepath.Join(dir, "credentials"),
-			"AWS_ACCESS_KEY_ID": "synthetic", "AWS_SECRET_ACCESS_KEY": "test", "AWS_SESSION_TOKEN": "session",
-			"AWS_BEARER_TOKEN_BEDROCK": "", "ANTHROPIC_API_KEY": "unused", "ANTHROPIC_AUTH_TOKEN": "unused",
+			podURIEnv1582: podAgent1582, podTokenEnv1582: writeProfileKey2515("projected"),
+			"ANTHROPIC_API_KEY": "unused", "ANTHROPIC_AUTH_TOKEN": "unused",
 			"ANTHROPIC_BASE_URL": "https://other.invalid", "AWS_REGION": "us-east-2",
 		} {
 			GinkgoT().Setenv(k, v)
 		}
 	})
+
+	for _, mode := range []string{pkgconfig.BedrockAuthPodIdentity, pkgconfig.BedrockAuthIRSA} {
+		Describe(mode, func() {
+			var cfg *kaconfig.Config
+			var source, token string
+
+			BeforeEach(func() {
+				source, token = injectIdentity1582(mode)
+				var err error
+				cfg, err = kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm: {provider: bedrock, model: %q, bedrockRegion: us-east-1, bedrockAuth: %s}\n", bedrockClaude1582, mode))
+				Expect(err).NotTo(HaveOccurred())
+				home := GinkgoT().TempDir()
+				GinkgoT().Setenv("HOME", home)
+				Expect(os.Mkdir(filepath.Join(home, ".aws"), 0o700)).To(Succeed())
+				Expect(os.WriteFile(filepath.Join(home, ".aws", "credentials"), []byte("[default]\naws_access_key_id=ambient\naws_secret_access_key=unused\n"), 0o600)).To(Succeed())
+				Expect(os.WriteFile(filepath.Join(home, ".aws", "config"), []byte("[default]\nregion=us-west-2\ncredential_process=must-never-run\n"), 0o600)).To(Succeed())
+			})
+
+			It("IT-KA-1582-014 rejects each conflicting or missing source on startup and reload", func(ctx SpecContext) {
+				active, err := buildLLMClientFromConfig(ctx, cfg.AI.LLM)
+				Expect(err).NotTo(HaveOccurred())
+				swap, err := llm.NewSwappableClient(active, bedrockClaude1582)
+				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(swap.Close)
+				before := swap.Snapshot()
+				doc := fmt.Sprintf("model: %q\n", bedrockClaude1582)
+				rt, err := kaconfig.LoadLLMRuntime([]byte(doc))
+				Expect(err).NotTo(HaveOccurred())
+				reload := llmRuntimeReloadCallback(cfg, swap, logr.Discard(), nil, rt)
+				reject := func(name, value string) {
+					GinkgoHelper()
+					By("checking " + name)
+					previous := os.Getenv(name)
+					GinkgoT().Setenv(name, value)
+					_, buildErr := buildLLMClientFromConfig(ctx, cfg.AI.LLM)
+					for _, failure := range []error{buildErr, reload(doc)} {
+						Expect(failure).To(MatchError(And(ContainSubstring(mode), ContainSubstring(name), Not(ContainSubstring("private-fixture")))))
+					}
+					Expect(swap.Snapshot()).To(BeIdenticalTo(before))
+					GinkgoT().Setenv(name, previous)
+				}
+				reject(source, "")
+				reject(token, "")
+				reject(token, filepath.Join(GinkgoT().TempDir(), "missing"))
+				if mode == pkgconfig.BedrockAuthPodIdentity {
+					reject(source, "https://private-fixture.invalid")
+				}
+				for _, name := range []string{
+					"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK",
+					"AWS_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SECURITY_TOKEN", "AWS_ROLE_SESSION_NAME", "AWS_ENDPOINT_URL_BEDROCK",
+					"AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+					"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+					"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "AWS_CA_BUNDLE",
+					podURIEnv1582, podTokenEnv1582, roleEnv1582, webTokenEnv1582,
+				} {
+					if name != source && name != token {
+						reject(name, "private-fixture")
+					}
+				}
+				GinkgoT().Setenv(source, "")
+				GinkgoT().Setenv(token, "")
+				_, err = buildLLMClientFromConfig(ctx, cfg.AI.LLM)
+				Expect(err).To(MatchError(ContainSubstring(source)))
+				// A Chat base cannot mask a phase with missing workload credentials.
+				base, err := kaconfig.Load([]byte("ai:\n  llm: {provider: bedrock, bedrockRegion: us-east-1, bedrockAuth: apiKey}\n"))
+				Expect(err).NotTo(HaveOccurred())
+				chatDoc := fmt.Sprintf("model: %q\napiKeyFile: %q\n", bedrockRuntime1582, writeProfileKey2515("selected"))
+				chatRT, err := kaconfig.LoadLLMRuntime([]byte(chatDoc))
+				Expect(err).NotTo(HaveOccurred())
+				chat, _ := buildLLMClients(base, chatRT, logr.Discard())
+				DeferCleanup(chat.Close)
+				prior := chat.Snapshot()
+				phase := fmt.Sprintf("phaseModels:\n  rca: {provider: bedrock, model: %q, bedrockRegion: us-east-1, bedrockAuth: %s}\n", bedrockClaude1582, mode)
+				reloadChat := llmRuntimeReloadCallback(base, chat, logr.Discard(), nil, chatRT)
+				Expect(reloadChat(chatDoc + phase)).To(MatchError(ContainSubstring(source)))
+				Expect(chat.Snapshot()).To(BeIdenticalTo(prior))
+			})
+
+			It("IT-KA-1582-015 re-reads the projected token after expiry without rebuilding", func(ctx SpecContext) {
+				peer := &workloadPeer1582{}
+				http.DefaultTransport = peer
+				client, err := buildLLMClientFromConfig(ctx, cfg.AI.LLM)
+				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(client.Close)
+				Expect(peer.exchanges).To(BeEmpty())
+				prefix := podAgent1582 + " "
+				if mode == pkgconfig.BedrockAuthIRSA {
+					prefix = "https AssumeRoleWithWebIdentity " + roleARN1582 + " "
+				}
+				for i, value := range []string{"firstToken", "rotatedToken"} {
+					Expect(os.WriteFile(os.Getenv(token), []byte(value), 0o600)).To(Succeed())
+					_, err = client.Chat(ctx, helloChatRequest())
+					Expect(err).NotTo(HaveOccurred())
+					Expect(peer.exchanges).To(HaveLen(i + 1))
+					Expect(peer.exchanges[i]).To(Equal(prefix + value))
+					Expect(peer.signatures).To(HaveLen(i + 1))
+					Expect(peer.signatures[i]).To(HavePrefix("AWS4-HMAC-SHA256 Credential=" + value + "/"))
+				}
+			})
+		})
+	}
 
 	DescribeTable("IT-KA-1582-005 validates a complete Bedrock tool turn before investigation dispatch",
 		func(ctx SpecContext, id, name, arguments, finish string, wantCalls int32) {
@@ -375,7 +534,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 	})
 
 	It("IT-KA-1582-002 signs Claude and preserves thinking across a tool turn", func(ctx SpecContext) {
-		cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm:\n    provider: bedrock\n    model: %q\n    bedrockRegion: us-east-1\n    bedrockAuth: iam\n    reasoning: {enabled: true, budgetTokens: 1024}\n", bedrockClaude1582))
+		cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm:\n    provider: bedrock\n    model: %q\n    bedrockRegion: us-east-1\n    bedrockAuth: podIdentity\n    reasoning: {enabled: true, budgetTokens: 1024}\n", bedrockClaude1582))
 		Expect(err).NotTo(HaveOccurred())
 		var calls int
 		http.DefaultTransport = bedrockPeer(func(r *http.Request) (*http.Response, error) {
@@ -429,7 +588,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 
 	DescribeTable("IT-KA-1582-007, UT-KA-1582-007 applies Bedrock Claude thinking after runtime options",
 		func(ctx SpecContext, reasoning string, requested, wantBudget, wantMax int, stream bool) {
-			cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm:\n    provider: bedrock\n    bedrockRegion: us-east-1\n    bedrockAuth: iam\n    reasoning: {%s}\n", reasoning))
+			cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm:\n    provider: bedrock\n    bedrockRegion: us-east-1\n    bedrockAuth: podIdentity\n    reasoning: {%s}\n", reasoning))
 			Expect(err).NotTo(HaveOccurred())
 			rt, err := kaconfig.LoadLLMRuntime(fmt.Appendf(nil, "model: %q\ntemperature: 0\n", bedrockClaude1582))
 			Expect(err).NotTo(HaveOccurred())
@@ -736,7 +895,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 			Expect(llm.IsRetryable(err)).To(BeFalse())
 			Expect(err.Error()).To(ContainSubstring("400"))
 			Expect(err.Error()).NotTo(ContainSubstring("fixture-private-value"))
-		}, Entry("Claude", bedrockClaude1582, pkgconfig.BedrockAuthIAM), Entry("Chat", bedrockRuntime1582, pkgconfig.BedrockAuthAPIKey),
+		}, Entry("Claude", bedrockClaude1582, pkgconfig.BedrockAuthPodIdentity), Entry("Chat", bedrockRuntime1582, pkgconfig.BedrockAuthAPIKey),
 	)
 
 	DescribeTable("IT-KA-1582-009 classifies Bedrock stream failures before retry",
@@ -806,7 +965,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 	)
 
 	It("IT-KA-1582-010 rejects an unusable phase budget before swapping clients", func(ctx SpecContext) {
-		cfg, err := kaconfig.Load([]byte("ai:\n  llm: {provider: bedrock, bedrockRegion: us-east-1, bedrockAuth: iam}\n"))
+		cfg, err := kaconfig.Load([]byte("ai:\n  llm: {provider: bedrock, bedrockRegion: us-east-1, bedrockAuth: podIdentity}\n"))
 		Expect(err).NotTo(HaveOccurred())
 		doc := fmt.Sprintf("model: %q\n", bedrockClaude1582)
 		rt, err := kaconfig.LoadLLMRuntime([]byte(doc))
@@ -818,7 +977,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		DeferCleanup(client.Close)
 		before := client.Snapshot()
 		reload := llmRuntimeReloadCallback(cfg, client, logr.Discard(), nil, rt)
-		override := fmt.Sprintf("phaseModels:\n  rca: {provider: bedrock, model: %q, bedrockRegion: us-east-1, bedrockAuth: iam, reasoning: {enabled: true, budgetTokens: 21333}}\n", bedrockClaude1582)
+		override := fmt.Sprintf("phaseModels:\n  rca: {provider: bedrock, model: %q, bedrockRegion: us-east-1, bedrockAuth: podIdentity, reasoning: {enabled: true, budgetTokens: 21333}}\n", bedrockClaude1582)
 		Expect(reload(doc + override)).To(MatchError(ContainSubstring("budgetTokens")))
 		Expect(client.Snapshot()).To(BeIdenticalTo(before))
 		reply, err := client.Chat(ctx, helloChatRequest())

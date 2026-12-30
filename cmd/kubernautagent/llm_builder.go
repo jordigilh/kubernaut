@@ -112,7 +112,7 @@ func buildHostedClaudeClient(ctx context.Context, cfg types.LLMConfig) (llm.Clie
 	}
 
 	if cfg.Provider == types.LLMProviderBedrock {
-		return anthropicfamily.NewBedrock(ctx, cfg.Model, cfg.BedrockRegion, opts...)
+		return anthropicfamily.NewBedrock(ctx, cfg.Model, cfg.BedrockRegion, cfg.BedrockAuth, opts...)
 	}
 	return anthropicfamily.New(ctx,
 		cfg.Model, []byte(cfg.APIKey),
@@ -491,6 +491,16 @@ func parseAndAuthorizeReload(
 		logger.Info("llm_runtime_reload rejected: validation failed",
 			"event", "llm_runtime_reload", "status", "rejected", "error", err)
 		return nil, fmt.Errorf("reload: validation failed: %w", err)
+	}
+
+	// Phase rebuilds run after the base swap. Reject a missing workload
+	// injection before publishing any part of the candidate configuration.
+	for phase, profile := range rt.PhaseModels {
+		if profile.Provider == types.LLMProviderBedrock && profile.BedrockAuth != pkgconfig.BedrockAuthAPIKey {
+			if err := anthropicfamily.ValidateBedrockIdentity(profile.BedrockAuth); err != nil {
+				return nil, fmt.Errorf("reload: phaseModels[%q]: %w", phase, err)
+			}
+		}
 	}
 
 	if rt.Model != bootRuntime.Model {

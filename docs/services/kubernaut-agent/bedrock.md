@@ -2,12 +2,13 @@
 
 Set the provider, region and authentication method in the [agent's static
 configuration](configuration-reference.md#41-aillm-static). Put the exact
-model ID in the runtime file. The following combinations were verified
-in `us-east-1`.
+model ID in the runtime file. The listed models and APIs were verified
+in `us-east-1`. Workload identity exchanges were tested with simulated
+endpoints. Verify the injection on your cluster before enabling Claude.
 
 | Runtime model ID | Static `bedrockAuth` | API | Required inference permissions |
 | --- | --- | --- | --- |
-| `us.anthropic.claude-haiku-4-5-20251001-v1:0` | `iam` | Runtime InvokeModel | `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` |
+| `us.anthropic.claude-haiku-4-5-20251001-v1:0` | `podIdentity` or `irsa` | Runtime InvokeModel | `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` |
 | `openai.gpt-oss-20b-1:0` | `apiKey` | Runtime Chat Completions | `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` |
 | `openai.gpt-oss-20b` | `apiKey` | Mantle Chat Completions | `bedrock-mantle:CreateInference` |
 
@@ -22,15 +23,31 @@ and are excluded from this configuration.
 
 ## Claude using the agent's AWS role
 
-Choose the role through the AWS SDK credential chain, for example by
-associating it with the agent's service account. In the static YAML use
+**Migration from the draft.** Replace `bedrockAuth: iam` in every
+Claude profile and restart the agent. Choose one service-account
+integration for the pod. Leave GPT OSS profiles on `apiKey`.
+
+| Mode | Cluster | Required admission variables |
+| --- | --- | --- |
+| `podIdentity` | [EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-how-it-works.html) only | `AWS_CONTAINER_CREDENTIALS_FULL_URI` and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` |
+| `irsa` | [EKS IRSA](https://docs.aws.amazon.com/eks/latest/userguide/pod-configuration.html) or ROSA with the same injection | `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` |
+
+For Pod Identity, associate the role with the service account and
+install the EKS Pod Identity Agent. For IRSA, configure the role trust
+policy for the service account and allow access to regional STS.
+Check both injected variables on your ROSA version. Self-managed
+OpenShift on AWS requires separate verification. Pod Identity outside
+EKS and non-AWS clusters are unsupported. OIDC federation on other
+platforms is pending verification.
+
+For example, on EKS with Pod Identity use this static configuration.
 
 ```yaml
 ai:
   llm:
     provider: bedrock
     bedrockRegion: us-east-1
-    bedrockAuth: iam
+    bedrockAuth: podIdentity
 ```
 
 In the separate LLM runtime YAML use
@@ -39,11 +56,22 @@ In the separate LLM runtime YAML use
 model: "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 ```
 
-Omit `apiKeyFile`. IAM also rejects a key supplied in memory. The
-`apiKey` in that diagnostic names the resolved value, which cannot be
-set directly in YAML. Remove `AWS_BEARER_TOKEN_BEDROCK` from the agent
-environment because the Anthropic SDK gives it precedence over signed
-requests. To enable reasoning, set `ai.llm.reasoning` to
+Omit `apiKeyFile` and any resolved `apiKey`. The agent checks for both
+variables and a mounted token file before building a client. A missing
+injection names the required variable and stops startup. A failed
+reload retains the previous client. The provider reads the projected
+token on credential retrieval and picks up rotations automatically.
+
+Remove the other mode's variables and all ambient credential sources.
+Both modes reject `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_SESSION_TOKEN`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`,
+`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_PROFILE`,
+`AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_ENDPOINT_URL`,
+service endpoint overrides and `AWS_CA_BUNDLE`. Remove
+`AWS_BEARER_TOKEN_BEDROCK` because the Anthropic SDK prefers it to
+signed requests. Shared `~/.aws` files and node credentials are ignored.
+
+To enable reasoning, set `ai.llm.reasoning` to
 `{enabled: true, budgetTokens: 1024}`. With `enabled: true` alone, the
 default high effort requests 10,000 thinking tokens. An explicit budget
 overrides the effort tier. Set a profile budget between 1,024 and 21,332

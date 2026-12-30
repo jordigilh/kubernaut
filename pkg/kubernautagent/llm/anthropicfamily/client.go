@@ -51,7 +51,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -212,9 +211,9 @@ func NewWithAPIKey(apiKey, model string, opts ...Option) (*Client, error) {
 	return &Client{sdk: sdk, model: model, logger: o.logger, defaultReasoning: o.defaultReasoning}, nil
 }
 
-// NewBedrock uses InvokeModel with the AWS credential chain. The Anthropic
+// NewBedrock uses InvokeModel with the selected workload identity. The Anthropic
 // SDK translates both Messages requests and streamed Bedrock responses.
-func NewBedrock(ctx context.Context, model, region string, opts ...Option) (*Client, error) {
+func NewBedrock(ctx context.Context, model, region, mode string, opts ...Option) (*Client, error) {
 	if err := pkgconfig.ValidateBedrockRegion(region); err != nil {
 		return nil, err
 	}
@@ -222,11 +221,16 @@ func NewBedrock(ctx context.Context, model, region string, opts ...Option) (*Cli
 	if o.baseURL != "" || len(o.extraSDKOpts) != 0 {
 		return nil, fmt.Errorf("bedrock uses its regional endpoint and SDK authentication")
 	}
-	// The SDK selects this token ahead of any configured AWS credentials.
-	if os.Getenv("AWS_BEARER_TOKEN_BEDROCK") != "" {
-		return nil, fmt.Errorf("bedrock iam requires removing AWS_BEARER_TOKEN_BEDROCK from the agent environment")
+	provider, err := bedrockCredentials(mode, region)
+	if err != nil {
+		return nil, err
 	}
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	// An explicit provider bypasses credential resolution. Empty (non-nil)
+	// file lists also stop the config loader from opening mounted profiles.
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region),
+		awsconfig.WithCredentialsProvider(provider),
+		awsconfig.WithSharedConfigFiles([]string{}),
+		awsconfig.WithSharedCredentialsFiles([]string{}))
 	if err != nil {
 		return nil, fmt.Errorf("loading bedrock AWS configuration: %w", err)
 	}
