@@ -65,6 +65,7 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 				seen[p.Persona]++
 				Expect(p.Tool).NotTo(BeEmpty())
 				Expect(p.Groups).To(ContainElement(p.Persona))
+				Expect(p.WantAllowed).To(BeTrue(), "grant probes must expect allowed")
 			}
 			for persona, toolList := range tools {
 				Expect(seen).To(HaveKey(persona), "persona %s must be probed", persona)
@@ -72,6 +73,40 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 			}
 			Expect(seen["sre"]).To(Equal(len(tools["sre"])),
 				"pre-fix shape probed exactly one grant (sre/kubernaut_investigate); the plan must cover the full contract")
+		})
+
+		It("UT-INFRA-2969-002c [BR-SECURITY-001]: verification fails when a tool outside the contract is still allowed", func() {
+			tools, err := LoadPersonaTools()
+			Expect(err).NotTo(HaveOccurred())
+
+			By("the deny plan probes only tools the persona's contract omits")
+			denyProbes := AFPersonaRBACDenyPlan(tools)
+			Expect(denyProbes).NotTo(BeEmpty())
+			for _, p := range denyProbes {
+				Expect(p.WantAllowed).To(BeFalse(), "deny probes must expect denied")
+				Expect(tools[p.Persona]).NotTo(ContainElement(p.Tool),
+					"deny probes must target tools the persona's contract omits")
+			}
+
+			By("a stale grant kept by an earlier manifest fails verification naming persona and tool")
+			// kubernaut_approve is held by sre and remediation-approver; any
+			// persona whose contract omits it discriminates the stale-grant
+			// shape (the live-lane cicd example).
+			staleHolder := ""
+			for _, persona := range personaOrder {
+				if persona != "sre" && !containsString(tools[persona], "kubernaut_approve") {
+					staleHolder = persona
+					break
+				}
+			}
+			Expect(staleHolder).NotTo(BeEmpty(), "the contract must have a persona that does not hold kubernaut_approve")
+			err = VerifyAFPersonaRBACContract(context.Background(), tools, extraGrantSAR{tool: "kubernaut_approve"})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("outside the contract"),
+				"the stale grant must surface as an outside-the-contract violation, not a denial")
+			Expect(err.Error()).To(ContainSubstring("kubernaut_approve"))
+			Expect(err.Error()).To(ContainSubstring(staleHolder),
+				"the violation must name the persona whose grant the contract omits")
 		})
 	})
 
@@ -103,27 +138,75 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 				"the persona RBAC manifest must be applied with kubectl auth reconcile (#2969): re-running the bind must heal missing rules/subjects")
 			Expect(bindSpan).NotTo(ContainSubstring("kubectlApplyManifest"),
 				"a one-shot kubectl apply cannot converge drift")
+			// Reconcile without pruning keeps contract-removed tool grants on
+			// retained clusters: the persona roles are harness-owned
+			// exclusively, so extra rules/subjects are always drift.
+			Expect(bindSpan).To(ContainSubstring("--remove-extra-permissions"),
+				"a re-run must drop persona grants the contract no longer lists")
+			Expect(bindSpan).To(ContainSubstring("--remove-extra-subjects"),
+				"a re-run must drop binding subjects the manifest no longer lists")
 		})
 	})
 })
 
 // allowAllSAR / denyToolSAR satisfy the SAR seam
-// VerifyAFPersonaRBACContract probes through.
+// VerifyAFPersonaRBACContract probes through. The seam sees only the SAR
+// request, so each fixture is contract-exact: it derives allow/deny from
+// LoadPersonaTools itself, exactly as the real ClusterRoles do.
+
+// allowAllSAR allows exactly the contract (the contract-exact baseline).
 type allowAllSAR struct{}
 
 func (allowAllSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
-	allowed := sar.DeepCopy()
-	allowed.Status.Allowed = true
-	return allowed, nil
+	return sarWithContractStatus(sar, func(inContract bool, _ string) bool { return inContract })
 }
 
 type denyToolSAR struct{ tool string }
 
+// denyToolSAR denies one contract grant (mid-run drift: rule absent).
 func (d denyToolSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
+	return sarWithContractStatus(sar, func(inContract bool, tool string) bool {
+		return inContract && tool != d.tool
+	})
+}
+
+// extraGrantSAR allows the contract plus one stale tool a previous
+// manifest left behind.
+type extraGrantSAR struct{ tool string }
+
+func (e extraGrantSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
+	return sarWithContractStatus(sar, func(inContract bool, tool string) bool {
+		return inContract || tool == e.tool
+	})
+}
+
+// sarWithContractStatus answers a probe request with the fixture's decision
+// over (tool-in-persona-contract, tool). The probe user carries one group:
+// the persona name.
+func sarWithContractStatus(sar *authorizationv1.SubjectAccessReview, decision func(inContract bool, tool string) bool) (*authorizationv1.SubjectAccessReview, error) {
+	persona := ""
+	if len(sar.Spec.Groups) > 0 {
+		persona = sar.Spec.Groups[0]
+	}
+	tools, err := LoadPersonaTools()
+	if err != nil {
+		return nil, err
+	}
+	tool := ""
+	if sar.Spec.ResourceAttributes != nil {
+		tool = sar.Spec.ResourceAttributes.Name
+	}
+	inContract := false
+	for _, t := range tools[persona] {
+		if t == tool {
+			inContract = true
+			break
+		}
+	}
 	allowed := sar.DeepCopy()
-	allowed.Status.Allowed = sar.Spec.ResourceAttributes.Name != d.tool
+	allowed.Status.Allowed = decision(inContract, tool)
 	if !allowed.Status.Allowed {
-		allowed.Status.Reason = "simulated mid-run drift: rule absent"
+		allowed.Status.Reason = "simulated drift: fixture denies this tool"
 	}
 	return allowed, nil
 }

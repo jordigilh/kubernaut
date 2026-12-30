@@ -611,7 +611,8 @@ var afPersonaGroupNames = []string{
 func bindAFPersonaToolClusterRoles(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
 	_, _ = fmt.Fprintln(writer, "  🔑 Binding AF persona ClusterRoles to OIDC groups (#2702 harness-owned persona RBAC)...")
 
-	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, BuildAFPersonaToolClusterRoleBindingsManifest()); err != nil {
+	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, BuildAFPersonaToolClusterRoleBindingsManifest(),
+		"--remove-extra-permissions", "--remove-extra-subjects"); err != nil {
 		return fmt.Errorf("failed to bind AF persona tool ClusterRoles: %w", err)
 	}
 	return nil
@@ -674,7 +675,8 @@ func BindAFPersonaRBAC(ctx context.Context, kubeconfigPath string, writer io.Wri
 	if err != nil {
 		return fmt.Errorf("failed to generate persona tool ClusterRoles: %w", err)
 	}
-	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, personaToolRBAC); err != nil {
+	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, personaToolRBAC,
+		"--remove-extra-permissions", "--remove-extra-subjects"); err != nil {
 		return fmt.Errorf("failed to apply persona tool ClusterRoles and bindings: %w", err)
 	}
 	if err := waitForAFPersonaRBAC(ctx, kubeconfigPath, writer); err != nil {
@@ -690,12 +692,16 @@ type afSubjectAccessReviewer interface {
 }
 
 // AFPersonaRBACProbe is one persona×tool SubjectAccessReview the
-// provision-time verification must run.
+// provision-time verification must run. WantAllowed states the expected
+// outcome: true for a contract grant (must be allowed), false for a
+// tool held by another persona only (must be denied — a stale grant
+// kept by an earlier manifest must fail verification).
 type AFPersonaRBACProbe struct {
-	Persona string
-	User    string
-	Groups  []string
-	Tool    string
+	Persona     string
+	User        string
+	Groups      []string
+	Tool        string
+	WantAllowed bool
 }
 
 // AFPersonaRBACProbePlan expands the persona tool contract into the full
@@ -712,21 +718,73 @@ func AFPersonaRBACProbePlan(personaTools map[string][]string) []AFPersonaRBACPro
 	for _, persona := range personaOrder {
 		for _, tool := range personaTools[persona] {
 			probes = append(probes, AFPersonaRBACProbe{
-				Persona: persona,
-				User:    persona + "-user",
-				Groups:  []string{persona},
-				Tool:    tool,
+				Persona:     persona,
+				User:        persona + "-user",
+				Groups:      []string{persona},
+				Tool:        tool,
+				WantAllowed: true,
 			})
 		}
 	}
 	return probes
 }
 
+// AFPersonaRBACDenyPlan expands the contract into the deny-side probe
+// set: every persona × every tool some OTHER persona holds but its own
+// contract omits. RBAC is additive, so a stale grant kept by an earlier
+// manifest surfaces here; the probe user carries only the persona's own
+// group, and no other fixture role grants kubernaut.ai/tools to the
+// persona groups (the broad e2e tool rule was removed in 1827), so a
+// deny expectation is sound.
+func AFPersonaRBACDenyPlan(personaTools map[string][]string) []AFPersonaRBACProbe {
+	union := make(map[string]bool)
+	for _, tools := range personaTools {
+		for _, tool := range tools {
+			union[tool] = true
+		}
+	}
+	count := 0
+	for _, persona := range personaOrder {
+		count += len(union) - len(personaTools[persona])
+	}
+	if count < 0 {
+		count = 0
+	}
+	probes := make([]AFPersonaRBACProbe, 0, count)
+	for _, persona := range personaOrder {
+		for tool := range union {
+			if personaHasTool(personaTools[persona], tool) {
+				continue
+			}
+			probes = append(probes, AFPersonaRBACProbe{
+				Persona:     persona,
+				User:        persona + "-user",
+				Groups:      []string{persona},
+				Tool:        tool,
+				WantAllowed: false,
+			})
+		}
+	}
+	return probes
+}
+
+func personaHasTool(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
 // VerifyAFPersonaRBACContract probes every persona×tool pair and fails fast
-// naming the first denied persona/capability. A named denial at provision
-// (fail-fast) replaces the teardown-time discovery of the same drift.
+// naming the first violation: a contract grant denied (drift) or a
+// non-contract tool still allowed (a stale grant a previous manifest left
+// behind). A named violation at provision (fail-fast) replaces the
+// teardown-time discovery of the same drift.
 func VerifyAFPersonaRBACContract(ctx context.Context, personaTools map[string][]string, sar afSubjectAccessReviewer) error {
-	for _, probe := range AFPersonaRBACProbePlan(personaTools) {
+	probes := append(AFPersonaRBACProbePlan(personaTools), AFPersonaRBACDenyPlan(personaTools)...)
+	for _, probe := range probes {
 		result, err := sar.Create(ctx, &authorizationv1.SubjectAccessReview{
 			Spec: authorizationv1.SubjectAccessReviewSpec{
 				User:   probe.User,
@@ -742,9 +800,13 @@ func VerifyAFPersonaRBACContract(ctx context.Context, personaTools map[string][]
 		if err != nil {
 			return fmt.Errorf("persona RBAC SAR for %s/%s: %w", probe.Persona, probe.Tool, err)
 		}
-		if !result.Status.Allowed {
+		if result.Status.Allowed == probe.WantAllowed {
+			continue
+		}
+		if probe.WantAllowed {
 			return fmt.Errorf("persona RBAC SAR denied %s/%s: %s", probe.Persona, probe.Tool, result.Status.Reason)
 		}
+		return fmt.Errorf("persona RBAC SAR allowed %s/%s outside the contract: %s", probe.Persona, probe.Tool, result.Status.Reason)
 	}
 	return nil
 }

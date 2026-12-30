@@ -1346,7 +1346,8 @@ metadata:
 	// Auth reconcile, not apply — the AF-only lane owns the same persona
 	// RBAC lifecycle as the operator-managed lanes; a re-run must converge
 	// drift, then verify the FULL persona×tool contract.
-	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, personaToolRBAC); err != nil {
+	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, personaToolRBAC,
+		"--remove-extra-permissions", "--remove-extra-subjects"); err != nil {
 		return fmt.Errorf("failed to deploy persona tool ClusterRoles: %w", err)
 	}
 
