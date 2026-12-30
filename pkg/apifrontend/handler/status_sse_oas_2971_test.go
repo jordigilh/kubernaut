@@ -38,8 +38,10 @@ func statusSSEResponseSchema(doc *openapi3.T) *openapi3.Schema {
 	ExpectWithOffset(1, response).NotTo(BeNil())
 	content := response.Value.Content["text/event-stream"]
 	ExpectWithOffset(1, content).NotTo(BeNil(), "the SSE media type must be declared")
-	ExpectWithOffset(1, content.Schema).NotTo(BeNil(), "the SSE media type must carry the frame contract, not a bare string")
-	return content.Schema.Value
+	ExpectWithOffset(1, content.Schema).NotTo(BeNil())
+	schema := content.Schema.Value
+	ExpectWithOffset(1, schema.OneOf).To(HaveLen(2), "the SSE media type must carry the frame oneOf, not a bare string")
+	return schema
 }
 
 // statusSubscribeRequestSchema resolves the /a2a/status request body schema.
@@ -121,6 +123,25 @@ var _ = Describe("UT-AF-2971: /a2a/status SSE frame contract in the OAS", func()
 		})
 		leaked["undocumented_field"] = undocumentedFieldValue
 		Expect(statusSchemaAccepts(schema, leaked)).To(BeFalse())
+
+		By("an unknown params member is a contract violation, not an extension")
+		leakedParams := statusFrameEnvelope("status/update", handler.StatusUpdateParams{
+			RRID: "rr-x", Phase: "Pending", Timestamp: "2026-12-29T10:00:00Z", Final: false,
+		})
+		leakedParams["params"].(map[string]any)["undocumented_field"] = undocumentedFieldValue
+		Expect(statusSchemaAccepts(schema, leakedParams)).To(BeFalse())
+
+		By("a wrong jsonrpc version matches no frame member")
+		wrongVersion := statusFrameEnvelope("status/closing", handler.StatusClosingParams{Reason: "x", Reconnect: true})
+		wrongVersion["jsonrpc"] = "1.0"
+		Expect(statusSchemaAccepts(schema, wrongVersion)).To(BeFalse())
+
+		By("an update frame missing a required params member matches no frame member")
+		missingFinal := statusFrameEnvelope("status/update", handler.StatusUpdateParams{
+			RRID: "rr-x", Phase: "Pending", Timestamp: "2026-12-29T10:00:00Z",
+		})
+		delete(missingFinal["params"].(map[string]any), "final")
+		Expect(statusSchemaAccepts(schema, missingFinal)).To(BeFalse())
 	})
 
 	It("UT-AF-2971-003 [BR-API-001, FedRAMP SI-10]: the subscribe request body carries the typed status/subscribe contract and rejects an empty rr_id", func() {

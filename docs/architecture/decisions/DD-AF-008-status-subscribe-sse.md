@@ -150,3 +150,9 @@ frames (`: heartbeat`) and carry no data payload, so they have no schema.
 Conformance is proven by UT-AF-2971-001..003, which validate frames marshaled
 from the real Go types against the committed spec (kin-openapi, JSON Schema
 2020-12 semantics).
+
+Known asymmetry, ratification-scoped: the schemas require `jsonrpc: "2.0"`
+(const) on the subscribe request while `parseStatusSubscribeRequest` does not
+validate that member — the same client-contract-not-server-validation split
+the generic `JsonRpcRequest` routes carry. Generated clients always send
+"2.0"; the server's leniency is pre-existing and unchanged.

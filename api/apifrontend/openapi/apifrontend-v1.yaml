@@ -2305,9 +2305,10 @@ components:
           const: "2.0"
         id:
           description: >-
-            Client request id, string or integer. The error envelope echoes
-            the token byte-for-byte (PR #2887); the backend keeps it as raw
-            bytes, so large integers lose no precision.
+            Client request id, string or integer (null-tolerant JSON-RPC ids
+            are deliberately excluded, matching JsonRpcRequest). The error
+            envelope echoes the token byte-for-byte (PR #2887); the backend
+            keeps it as raw bytes, so large integers lose no precision.
           oneOf:
             - type: string
             - type: integer
@@ -2326,7 +2327,7 @@ components:
           type: string
         phase:
           type: string
-          description: RemediationRequest OverallPhase (RRPhase enum)
+          description: RemediationRequest OverallPhase value (per DD-AF-008)
         timestamp:
           type: string
           format: date-time
