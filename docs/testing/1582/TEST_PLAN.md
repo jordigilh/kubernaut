@@ -76,13 +76,19 @@ existing investigation audit tests. CC8.1 covers this change's review.
 | IT-KA-1582-003 | Both Chat routes carry the key to the correct URL and decode provider responses | Yes |
 | UT-KA-1582-005 | Stream deltas form one complete final message and a truncated stream fails | Yes |
 | IT-KA-1582-004 | Mantle accepts a final usage frame after a model finish. Runtime still requires the transport terminator | Yes |
-| UT-KA-1582-006 | Turn validation rejects a mismatched finish, duplicate call IDs, malformed arguments and tools outside this turn | Yes |
+| UT-KA-1582-006 | Bedrock turn validation rejects a mismatched finish, duplicate call IDs, malformed arguments and tools outside this turn | Yes |
 | IT-KA-1582-005 | The actual agent executes both valid calls once and executes neither when the second is invalid | Yes |
 | IT-KA-1582-006 | A missing Claude stop, a Chat service error or a changed tool identity blocks stream completion | Yes |
 | UT-KA-1582-007 | The Claude thinking budget allows room for the answer and honors an explicit cap | Yes |
 | IT-KA-1582-007 | Resolved thinking and runtime temperature produce valid signed requests in both modes | Yes |
+| UT-KA-1582-008 | All seven noncommercial partition families are excluded. Diagnostics identify the affected profile once. | Yes |
+| UT-KA-1582-009 | A refusal stops before RCA extraction with a precise, non-retryable reason. An invalid tool stop still blocks dispatch. | Yes |
+| IT-KA-1582-008 | Both Chat endpoints accept usage records with omitted or empty choices after a finish, subject to their transport rules. | Yes |
+| IT-KA-1582-009 | Malformed streams do not retry. Temporary upstream failures remain retryable, with sanitized errors. | Yes |
+| IT-KA-1582-010 | Validate the 21,332 and 21,333 boundary on base profiles, siblings and reload. The previous client remains usable. | Yes |
+| IT-KA-1582-011 | Resolve the selected file before construction. An unresolved reference cannot become an anonymous request. | Yes |
 
-Require 7/7 unit scenarios and 7/7 wiring points. A focused AWS journey
+Require 9/9 unit scenarios and 11/11 wiring points. A focused AWS journey
 checks external wire behavior. It does not certify a deployed cluster.
 
 ## 9. Test cases
@@ -142,6 +148,34 @@ make test
 | Tool handoff | Investigation loop | Validate the complete turn before returning the client response | IT-KA-1582-005 |
 | Streamed tool proposal | KA client builder | Decode AWS EventStream or Chat SSE through the production SDK and transport | IT-KA-1582-006 |
 | Claude reasoning | Startup and pinned client | Merge reasoning defaults and runtime temperature for both call modes | IT-KA-1582-007 |
+| Chat trailers | Runtime and Mantle clients | Stream through the real shared reader, compare terminal usage | IT-KA-1582-008 |
+| Retry decisions | Both KA adapters | Classify malformed events separately from transient provider failures | IT-KA-1582-009 |
+| Budget boundary | Startup and reload | Reject unsupported profile budgets before publishing an updated client | IT-KA-1582-010 |
+| API key handoff | Resolved profile to builder | Require a resolved key for Chat, leave IAM independent | IT-KA-1582-011 |
+
+### Residual risk outside Bedrock
+
+| Scenario | Deliberate scope | Residual risk |
+| --- | --- | --- |
+| UT-KA-1582-006 and IT-KA-1582-005 | Only KA Bedrock clients gate the complete tool batch. Native Claude, Vertex, Gemini, OpenAI and compatible gateways keep existing dispatch behavior. | A malformed turn on an existing provider can still reach concurrent dispatch. Changing those contracts needs separate provider fixtures and compatibility review. |
+
+### State and fixture review
+
+| State | Writer or terminal behavior |
+| --- | --- |
+| Startup and empty phase map | The effective profile resolver reads the configured key once. The builder requires a resolved key for Chat. IAM uses the AWS credential chain. The base client remains available with zero phase registrations. |
+| Phase and alignment profiles | The resolver checks each profile independently before construction. Each profile must support regular Claude calls because gates and RCA extraction can run without streaming. |
+| First and subsequent requests | Each stream owns its buffers. The model finish supplies the pending reply. Final usage updates token counts. Runtime needs the transport marker. Mantle can end after a usage record following the model finish. |
+| Reload | Validation precedes the base swap. An invalid phase budget rejects the candidate and keeps the previous client. Valid profiles retain the established client replacement and phase removal paths. |
+| Failure and shutdown | Malformed streams and refusals return no tool calls and no final callback. The existing client and stream owners still close resources. No new goroutine or registration survives shutdown. |
+
+The regular and streamed requests use the production builder. Tests
+check SigV4 scope, Chat bearer selection, the regional paths, tool IDs,
+thinking settings, and `stream_options.include_usage`. Signed Claude
+traces showed a final message stop after the stop reason. Runtime and
+Mantle sent a finish followed by usage with empty choices. Only Runtime
+then sent `[DONE]`. Omitted choices, failed HTTP requests, provider
+errors and malformed frames are synthetic cases.
 
 ## 15. Existing tests requiring updates
 
@@ -165,3 +199,9 @@ key or an ambient bearer token cannot replace the current client.
 Synthetic IAM requests exposed an implicit thinking budget above the
 default output cap and a conflicting temperature. UT-007 and IT-007
 cover both constraints and the disabled-thinking control.
+The [maintainer review](https://github.com/jordigilh/kubernaut/pull/2968#pullrequestreview-6554024829)
+added UT-008/009 and IT-008 through IT-011. Live Runtime and Mantle
+traces contained empty choices on final usage. Omitted choices and
+in-band errors are compatibility and failure fixtures. The compact
+`data:` fixtures also exercise the [optional space in an SSE field](https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation)
+on Bedrock, including an error after pending tools.

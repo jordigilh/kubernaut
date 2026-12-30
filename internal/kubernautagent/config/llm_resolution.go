@@ -47,6 +47,9 @@ func ResolveEffectiveLLM(static types.LLMConfig, runtime LLMRuntimeConfig, profi
 	}
 
 	if err := validateLLMProfile(&resolved, prefix); err != nil {
+		if resolved.Provider == types.LLMProviderBedrock {
+			return types.LLMConfig{}, err
+		}
 		return types.LLMConfig{}, fmt.Errorf("validating %s: %w", prefix, err)
 	}
 	if len(resolved.CustomHeaders) > 0 {
@@ -68,7 +71,7 @@ func validateLLMProfile(cfg *types.LLMConfig, prefix string) error {
 	if cfg.Provider != types.LLMProviderBedrock {
 		return cfg.Validate(prefix)
 	}
-	route, err := pkgconfig.ResolveBedrockRoute(*cfg)
+	route, err := pkgconfig.ValidateBedrockProfile(*cfg)
 	if err != nil {
 		return fmt.Errorf("%s: %w", prefix, err)
 	}

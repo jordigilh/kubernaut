@@ -15,7 +15,10 @@ Confirm [regional availability](https://docs.aws.amazon.com/bedrock/latest/userg
 and account access before deployment. The US Claude profile can process
 requests across its destination regions. Scope access to the inference
 profile and its underlying models. The agent rejects unknown IDs and
-keeps the configured region and model unchanged.
+keeps the configured region and model unchanged. This integration
+accepts commercial AWS regions only. GovCloud has separate access
+requirements. GovCloud and other AWS partitions remain unverified
+and are excluded from this configuration.
 
 ## Claude using the agent's AWS role
 
@@ -41,14 +44,17 @@ environment because the Anthropic SDK gives it precedence over signed
 requests. To enable reasoning, set `ai.llm.reasoning` to
 `{enabled: true, budgetTokens: 1024}`. With `enabled: true` alone, the
 default high effort requests 10,000 thinking tokens. An explicit budget
-overrides the effort tier. It must leave room for a reply and be at least
-1,024 tokens.
+overrides the effort tier. Set a profile budget between 1,024 and 21,332
+tokens. The agent rejects 21,333 and higher at startup and reload.
+RCA extraction, gate checks, alignment and summaries can use regular
+calls even when the investigator streams to an observer.
 
 [Bedrock extended thinking](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-extended-thinking.html)
 counts thinking and reply tokens together. By default the agent allows
 up to 4,096 reply tokens in addition to the thinking budget, within the
-21,333-token limit for regular calls or 64,000 for streamed Haiku calls.
-An explicit total cap must exceed the budget. The agent omits temperature
+21,333-token limit for regular calls. Only an explicit per-call streamed
+override can use Haiku's larger 64,000-token total limit. An explicit
+total cap must exceed the budget. The agent omits temperature
 while thinking is active. With thinking off it retains a configured zero.
 
 ## GPT OSS using a Bedrock API key
@@ -89,6 +95,9 @@ agent. Missing and empty files fail validation.
 - A tool request needs an assistant reply, a complete stream when
   streaming is enabled, and a successful tool stop. The agent checks all
   calls against the offered tools and their schemas before starting any.
+- A refusal or content filter ends the turn with a specific error.
+  The agent does not repeat refused requests or malformed streams.
+  Service diagnostics include safe error categories or an HTTP status.
 - The [test plan](../../testing/1582/TEST_PLAN.md) describes the model
   and streaming checks. The supported IDs are explicit so a new model
   needs verification before it enters the routing table.

@@ -27,11 +27,19 @@ import (
 // CheckToolTurn validates the entire assistant turn before KA can start any
 // of its concurrent tool calls. Never include model arguments in errors.
 func CheckToolTurn(reply ChatResponse, offered []ToolDefinition) (ChatResponse, error) {
-	if len(reply.ToolCalls) == 0 && (reply.FinishReason == FinishReasonStop || reply.FinishReason == FinishReasonLength) {
-		return reply, nil
+	if len(reply.ToolCalls) == 0 {
+		switch reply.FinishReason {
+		case FinishReasonStop, FinishReasonLength:
+			return reply, nil
+		case "content_filter", "refusal", "guardrail_interrupted":
+			// Returning an empty success can trigger a second RCA submission.
+			return ChatResponse{}, MarkNonRetryable(fmt.Errorf("bedrock: model response blocked (%s)", reply.FinishReason))
+		default:
+			return ChatResponse{}, MarkNonRetryable(fmt.Errorf("unexpected Bedrock finish without tool calls"))
+		}
 	}
-	if reply.FinishReason != FinishReasonToolCalls || len(reply.ToolCalls) == 0 {
-		return ChatResponse{}, MarkNonRetryable(fmt.Errorf("invalid tool turn for finish reason %q", reply.FinishReason))
+	if reply.FinishReason != FinishReasonToolCalls {
+		return ChatResponse{}, MarkNonRetryable(fmt.Errorf("bedrock: returned tools without a successful tool stop"))
 	}
 	defs := make(map[string]json.RawMessage, len(offered))
 	for _, tool := range offered {
