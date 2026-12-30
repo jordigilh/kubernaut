@@ -49,6 +49,9 @@ rules:
       - "kubernaut_select_workflow"
       - "kubernaut_present_decision"
       - "kubernaut_list_workflows"
+      # #2969 (DD-TEST-022): the workflow-read pair's get half — kept in
+      # lockstep with LoadPersonaTools by UT-INFRA-2703-004 parity.
+      - "kubernaut_get_workflow"
       - "kubernaut_get_remediation_history"
       - "kubernaut_get_effectiveness"
       - "kubernaut_get_audit_trail"

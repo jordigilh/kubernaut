@@ -4298,8 +4298,14 @@ func kubectlApplyManifest(ctx context.Context, kubeconfigPath string, writer io.
 // reconcile` instead of `apply`: unlike apply, it replaces objects whose
 // immutable fields changed (notably ClusterRoleBinding.roleRef), which is
 // required when a manifest's role references are renamed across revisions.
-func kubectlAuthReconcileManifest(ctx context.Context, kubeconfigPath string, writer io.Writer, manifest string) error {
-	cmd := exec.CommandContext(ctx, "kubectl", "auth", "reconcile", "--kubeconfig", kubeconfigPath, "-f", "-")
+// Callers that own every rule/subject of the reconciled objects pass
+// --remove-extra-permissions/--remove-extra-subjects so a re-run also drops
+// grants the manifest no longer lists; shared or externally-augmented
+// objects must NOT prune.
+func kubectlAuthReconcileManifest(ctx context.Context, kubeconfigPath string, writer io.Writer, manifest string, extraArgs ...string) error {
+	args := []string{"auth", "reconcile", "--kubeconfig", kubeconfigPath, "-f", "-"}
+	args = append(args, extraArgs...)
+	cmd := exec.CommandContext(ctx, "kubectl", args...)
 	cmd.Stdin = strings.NewReader(manifest)
 	cmd.Stdout = writer
 	cmd.Stderr = writer
