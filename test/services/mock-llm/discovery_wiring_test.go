@@ -437,6 +437,57 @@ var _ = Describe("Mock LLM discovery planner wiring", func() {
 			"the Gemini translation must rebuild the split-submit payload from typed fields — the legacy scripted args carry no selected_workflow by design (run 46234907586)")
 	})
 
+	It("IT-MOCK-2969-006 [kubernaut#2969]: the Gemini legacy-submit translation also yields to a discovery-override scenario", func() {
+		registry := scenarios.NewRegistry()
+		registry.Register(&configuredTestScenario{config: scenarios.MockScenarioConfig{
+			ScenarioName: "legacy-submit-gemini-discovery-override",
+			WorkflowID:   "workflow-target",
+			// The legacy script name AND a discovery-tool chain: the membership
+			// planner must own this conversation, mirroring the OpenAI branch
+			// (IT-MOCK-2969-004).
+			ToolCallName: openai.ToolSubmitResult,
+			NextToolCall: &scenarios.MultiToolCallEntry{Name: openai.ToolListWorkflows},
+		}})
+		testServer := httptest.NewServer(handlers.NewRouter(registry, false, config.ModeFull))
+		defer testServer.Close()
+
+		tools := []response.GeminiToolDecl{{FunctionDeclarations: []response.GeminiFunctionDecl{
+			{Name: openai.ToolListAvailableActions},
+			{Name: openai.ToolListWorkflows},
+			{Name: openai.ToolGetWorkflow},
+			{Name: openai.ToolSubmitResultWithWorkflow},
+		}}}
+		result := postGemini(testServer.URL, response.GeminiRequest{
+			Contents: []response.GeminiContent{{Role: "user", Parts: []response.GeminiPart{{Text: "discovery override turn"}}}},
+			Tools:    tools,
+		})
+		fc := result.Candidates[0].Content.Parts[0].FunctionCall
+		Expect(fc).NotTo(BeNil())
+		Expect(fc.Name).To(Equal(openai.ToolListAvailableActions),
+			"removing the discoveryOverride guard from the Gemini helper must fail this cell: an override scenario routes through membership planning, never a direct submit")
+	})
+
+	It("IT-MOCK-2969-007 [kubernaut#2969]: the OpenAI legacy-submit translation fires the submit notifier", func() {
+		scenario := &notifyingConfiguredTestScenario{configuredTestScenario: configuredTestScenario{config: scenarios.MockScenarioConfig{
+			ScenarioName: "legacy-submit-notify",
+			WorkflowID:   "workflow-target",
+			ToolCallName: openai.ToolSubmitResult,
+		}}}
+		registry := scenarios.NewRegistry()
+		registry.Register(scenario)
+		testServer := httptest.NewServer(handlers.NewRouter(registry, false, config.ModeFull))
+		defer testServer.Close()
+
+		result := postOpenAI(testServer.URL, openai.ChatCompletionRequest{
+			Model:    "mock",
+			Messages: []openai.Message{{Role: "user", Content: stringPtr("workflow selection turn")}},
+			Tools:    openAIDiscoveryToolsWithSubmit(),
+		})
+		Expect(result.Choices[0].Message.ToolCalls[0].Function.Name).To(Equal(openai.ToolSubmitResultWithWorkflow))
+		Expect(scenario.submitSent).To(BeTrue(),
+			"the translated submit must fire the scenario's MarkSubmitSent, exactly as the split path does")
+	})
+
 	It("IT-MOCK-2442-023: explicit scenario force-text suppresses unresolved workflow submission", func() {
 		forceText := true
 		registry := scenarios.DefaultRegistryWithOverrides(&config.Overrides{
@@ -539,3 +590,13 @@ func (s *configuredTestScenario) Metadata() scenarios.ScenarioMetadata {
 func (s *configuredTestScenario) DAG() *conversation.DAG { return nil }
 
 func (s *configuredTestScenario) Config() scenarios.MockScenarioConfig { return s.config }
+
+// notifyingConfiguredTestScenario extends configuredTestScenario with the
+// submit-notify contract so cells can assert the OpenAI translation fires
+// MarkSubmitSent exactly as the split path does (kubernaut#2969 OCR round-2).
+type notifyingConfiguredTestScenario struct {
+	configuredTestScenario
+	submitSent bool
+}
+
+func (s *notifyingConfiguredTestScenario) MarkSubmitSent() { s.submitSent = true }
