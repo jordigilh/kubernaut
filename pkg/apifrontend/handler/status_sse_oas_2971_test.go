@@ -14,7 +14,8 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 )
 
-// statusSSESpecPath resolves the committed OAS from this file (#2971).
+// statusSSESpecPath resolves the committed OAS relative to this file, so
+// the spec does not depend on the test's working directory.
 func statusSSESpecPath() string {
 	_, file, _, ok := runtime.Caller(0)
 	ExpectWithOffset(1, ok).To(BeTrue())
@@ -29,7 +30,7 @@ func loadStatusSSEOpenAPI() *openapi3.T {
 }
 
 // statusSSEResponseSchema resolves the /a2a/status 200 text/event-stream
-// schema — the frame contract generated clients derive from (#2971).
+// schema — the frame contract generated clients derive from.
 func statusSSEResponseSchema(doc *openapi3.T) *openapi3.Schema {
 	item := doc.Paths.Find("/a2a/status")
 	ExpectWithOffset(1, item).NotTo(BeNil(), "the /a2a/status path must be declared")
