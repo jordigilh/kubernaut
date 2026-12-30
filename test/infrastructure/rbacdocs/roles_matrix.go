@@ -137,7 +137,7 @@ var FocusAreaCatalog = []FocusArea{
 	},
 	{
 		Name:        "Policy and inventory read",
-		Description: "Read-only console projection of resolved policy context, policy scope, managed resources, and fleet cluster identity. Maps onto the operator-rendered kubernaut-console-reader role.",
+		Description: "Read-only console projection of resolved policy context, policy scope, managed resources, and fleet cluster identity.",
 		Tools: []ToolAction{
 			// Policy/inventory read adapter (DD-AF-018, DD-TEST-023).
 			{Tool: "kubernaut_read_policy_context", Action: "Read the resolved policy context for a target (console read)"},

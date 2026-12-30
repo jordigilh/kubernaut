@@ -182,7 +182,7 @@ resourceNames:
 
 ### Policy and inventory read
 
-Read-only console projection of resolved policy context, policy scope, managed resources, and fleet cluster identity. Maps onto the operator-rendered kubernaut-console-reader role.
+Read-only console projection of resolved policy context, policy scope, managed resources, and fleet cluster identity.
 
 | Action | Tool | Surfaces |
 |---|---|---|
