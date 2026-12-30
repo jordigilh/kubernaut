@@ -55,9 +55,11 @@ func statusTestRR(name string, phase remediationv1.RemediationPhase) *remediatio
 // the parsed SSE data payloads keyed by event name — production writer
 // output (status_handler.go writeStatusUpdate/writeStatusClosing), not a
 // test reconstruction. A terminal RR yields a single final update; a
-// non-terminal RR with a deadlineCtx yields the initial update plus the
-// token-expiry closing frame (the pre-warning timer fires deadline-5s in).
-func captureStatusFrames(rr *remediationv1.RemediationRequest, deadlineCtx context.Context) map[string]map[string]any {
+// non-terminal RR with a nonzero deadline yields the initial update plus
+// the token-expiry closing frame (the pre-warning timer fires deadline-5s
+// in). The deadline context is created AFTER the client and handler are
+// built, so setup time cannot eat the pre-warning margin.
+func captureStatusFrames(rr *remediationv1.RemediationRequest, deadline time.Duration) map[string]map[string]any {
 	GinkgoHelper()
 	client := fake.NewClientBuilder().
 		WithScheme(bridgeTestScheme()).
@@ -69,9 +71,18 @@ func captureStatusFrames(rr *remediationv1.RemediationRequest, deadlineCtx conte
 	// 1h heartbeat: keep-alive comment frames would add nothing here.
 	h := handler.NewStatusHandlerForTest(client, rr.Namespace, logr.Discard(), time.Hour)
 
+	ctx := context.Background()
+	if deadline > 0 {
+		var cancel context.CancelFunc
+		// 8s total: the pre-warning fires ~3s in, leaving setup and
+		// scheduling a 3s margin on slow CI runners.
+		ctx, cancel = context.WithTimeout(context.Background(), deadline)
+		defer cancel()
+	}
+
 	body := `{"jsonrpc":"2.0","id":"cap-1","method":"status/subscribe","params":{"rr_id":"` + rr.Name + `"}}`
 	req := httptest.NewRequest(http.MethodPost, "/a2a/status", strings.NewReader(body))
-	req = req.WithContext(deadlineCtx)
+	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {
@@ -156,7 +167,7 @@ var _ = Describe("UT-AF-2971: /a2a/status SSE frame contract in the OAS", func()
 		schema := statusSSEResponseSchema(doc)
 
 		By("terminal RR: a single final update emitted by writeStatusUpdate, then close")
-		frames := captureStatusFrames(statusTestRR("rr-cap-terminal", remediationv1.PhaseCompleted), context.Background())
+		frames := captureStatusFrames(statusTestRR("rr-cap-terminal", remediationv1.PhaseCompleted), 0)
 		Expect(frames).To(HaveKey("status/update"))
 		Expect(frames).NotTo(HaveKey("status/closing"), "a terminal stream carries no closing frame")
 		terminal := frames["status/update"]
@@ -164,9 +175,7 @@ var _ = Describe("UT-AF-2971: /a2a/status SSE frame contract in the OAS", func()
 		Expect(statusSchemaAccepts(schema, terminal)).To(BeTrue())
 
 		By("non-terminal RR: the initial mid-stream update (final=false) from the same writer")
-		deadlineCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		midStream := captureStatusFrames(statusTestRR("rr-cap-exec", remediationv1.PhaseExecuting), deadlineCtx)
+		midStream := captureStatusFrames(statusTestRR("rr-cap-exec", remediationv1.PhaseExecuting), 8*time.Second)
 		Expect(midStream).To(HaveKey("status/update"))
 		update := midStream["status/update"]
 		params := update["params"].(map[string]any)
@@ -180,9 +189,7 @@ var _ = Describe("UT-AF-2971: /a2a/status SSE frame contract in the OAS", func()
 		schema := statusSSEResponseSchema(doc)
 
 		By("deadline pre-warning: the closing frame captured from writeStatusClosing")
-		deadlineCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		frames := captureStatusFrames(statusTestRR("rr-cap-closing", remediationv1.PhaseExecuting), deadlineCtx)
+		frames := captureStatusFrames(statusTestRR("rr-cap-closing", remediationv1.PhaseExecuting), 8*time.Second)
 		Expect(frames).To(HaveKey("status/closing"))
 		closing := frames["status/closing"]
 		params := closing["params"].(map[string]any)
