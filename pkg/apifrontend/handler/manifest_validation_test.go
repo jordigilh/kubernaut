@@ -200,10 +200,10 @@ var _ = Describe("RBAC tool name alignment", func() {
 		"kubernaut_investigate_alert":          true,
 	}
 
-	// #2969 (DD-TEST-022): the workflowread read adapter's capability
-	// constants (#2751, pkg/apifrontend/workflowread/types.go) authorize
-	// console routes via the same kubernaut.ai/tools SAR; granted like any
-	// other capability but not registered as an agent/MCP tool.
+	// The workflowread read adapter's capability constants
+	// (pkg/apifrontend/workflowread/types.go) authorize console routes via
+	// the same kubernaut.ai/tools SAR; granted like any other capability
+	// but not registered as an agent/MCP tool.
 	readAdapterCapabilities := map[string]bool{
 		"kubernaut_get_workflow": true,
 	}

@@ -12,7 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// DD-TEST-022 (#2969): persona RBAC binding lifecycle — the harness bind
+// The persona RBAC binding lifecycle: the harness bind
 // must render the complete sre contract, verify the FULL persona×tool
 // contract at provision (fail-fast, named denial), and converge drift via
 // `kubectl auth reconcile` instead of a one-shot apply.
@@ -20,12 +20,9 @@ import (
 var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 	Context("contract completeness", func() {
 		// Discriminating cell: the console suite consumes
-		// kubernaut_list_workflows AND kubernaut_get_workflow as sre
-		// (#2751, kubernaut-console#699/DD-662). Pre-fix the harness
-		// contract carried only the list half — the manifest was
-		// structurally incomplete, and the workflow-read grants could
-		// only come from retained live-cluster objects no one re-rendered
-		// mid-run (suspect b: partial one-shot bind manifest).
+		// kubernaut_list_workflows AND kubernaut_get_workflow as sre;
+		// the harness contract must carry both halves of the workflow-read
+		// pair.
 		It("UT-INFRA-2969-001 [BR-SECURITY-001]: sre persona contract grants the workflow-read pair", func() {
 			tools, err := LoadPersonaTools()
 			Expect(err).NotTo(HaveOccurred())

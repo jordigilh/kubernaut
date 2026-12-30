@@ -125,8 +125,8 @@ var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 // UT-INFRA-RBAC-005: surfaceLabel must never emit a false statement
 // into the user-facing roles doc — an agent+console-read tool IS on the
 // console read adapter, and a three-surface tool must not lose its
-// console mention. OCR #2969 round-4 sig=dad7dd6 (both combinations
-// unreachable with today's registry; the cell pins them anyway).
+// console mention. Both combinations are unreachable with today's
+// registry; the cell pins them anyway.
 var _ = Describe("surfaceLabel console-read accuracy (UT-INFRA-RBAC-005)", func() {
 	It("UT-INFRA-RBAC-005: console-read registration is never rendered as absence", func() {
 		agentAndConsole := surfaceLabel([]string{surfaceAgent, surfaceConsoleRead})

@@ -868,7 +868,7 @@ func runFullPipelineGoManagedInfrastructure(ctx context.Context, namespace, kube
 	// kubernaut-tool-<persona> ClusterRoles, so the harness owns both halves
 	// -- these bindings plus the ClusterRoles that BindAFPersonaRBAC applies
 	// post-reconciliation (both via kubectl auth reconcile, so re-applying
-	// here is convergent, #2969/DD-TEST-022). Applied unconditionally: works
+	// here is convergent). Applied unconditionally: works
 	// for any IdP's "groups" claim, not just DEX's, and must not depend on
 	// DEX being up.
 	go func() {

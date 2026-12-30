@@ -99,9 +99,6 @@ var FocusAreaCatalog = []FocusArea{
 		Description: "Read-only postmortem and compliance access: workflow catalog, effectiveness metrics, audit trails.",
 		Tools: []ToolAction{
 			{Tool: "kubernaut_list_workflows", Action: "List available workflows"},
-			// #2969 (DD-TEST-022): the workflowread adapter's exact-version
-			// read (#2751) — a grantable production capability the console
-			// live lane consumes as sre.
 			{Tool: "kubernaut_get_workflow", Action: "Read one workflow's definition at an exact version"},
 			{Tool: "kubernaut_get_effectiveness", Action: "Read effectiveness metrics for a remediation or workflow"},
 			{Tool: "kubernaut_get_audit_trail", Action: "Read the audit trail of a remediation"},

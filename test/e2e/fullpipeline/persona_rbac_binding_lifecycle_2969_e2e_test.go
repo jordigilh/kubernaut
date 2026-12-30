@@ -11,10 +11,10 @@ import (
 	"github.com/jordigilh/kubernaut/test/infrastructure"
 )
 
-// DD-TEST-022 (#2969): mid-run persona RBAC drift must surface as a named
-// denial and re-binding must converge it. Pre-fix the bind was one-shot
-// `kubectl apply` verified by a single SAR (sre/kubernaut_investigate), so
-// drift on any other capability was invisible until teardown (~100 min).
+// Mid-run persona RBAC drift must surface as a named
+// denial and re-binding must converge it. The bind is
+// kubectl-auth-reconcile + full-contract SAR verification, so drift on any
+// capability surfaces at provision instead of teardown (~100 min).
 // Serial: the drift injection deletes a cluster-global binding the
 // parallel A2A specs' SRE-grouped personas depend on; this spec must run
 // alone, after the parallel peers finish.

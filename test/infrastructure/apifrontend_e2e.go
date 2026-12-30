@@ -991,8 +991,8 @@ func LoadPersonaTools() (map[string][]string, error) {
 			"kubernaut_cancel_remediation", "kubernaut_watch", "kubernaut_await_session",
 			"kubernaut_investigate", "kubernaut_discover_workflows", "kubernaut_select_workflow",
 			"kubernaut_present_decision", "kubernaut_list_workflows", "kubernaut_get_remediation_history",
-			// #2969 (DD-TEST-022): the workflow-read pair's get half — a current,
-			// suite-consumed capability (#2751) the harness contract was missing.
+			// The workflow-read pair's get half; the console live lane
+			// consumes it as sre.
 			"kubernaut_get_workflow",
 			"kubernaut_get_effectiveness", "kubernaut_get_audit_trail", "kubernaut_message",
 			"kubernaut_complete", "kubernaut_cancel", "kubernaut_status", "kubernaut_reconnect",
@@ -1343,9 +1343,9 @@ metadata:
 	if err != nil {
 		return fmt.Errorf("failed to generate persona tool ClusterRoles: %w", err)
 	}
-	// #2969 (DD-TEST-022): auth reconcile, not apply — the AF-only lane owns
-	// the same persona RBAC lifecycle as the operator-managed lanes; a re-run
-	// must converge drift, then verify the FULL persona×tool contract.
+	// Auth reconcile, not apply — the AF-only lane owns the same persona
+	// RBAC lifecycle as the operator-managed lanes; a re-run must converge
+	// drift, then verify the FULL persona×tool contract.
 	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, personaToolRBAC); err != nil {
 		return fmt.Errorf("failed to deploy persona tool ClusterRoles: %w", err)
 	}
@@ -1358,9 +1358,8 @@ metadata:
 	if err := kubectlApplyStdinAF(ctx, kubeconfigPath, string(data), writer); err != nil {
 		return fmt.Errorf("failed to deploy E2E user RBAC: %w", err)
 	}
-	// #2969 (DD-TEST-022): full persona×tool SAR verification — the AF-only
-	// lane previously applied persona RBAC with zero verification, the exact
-	// pre-fix shape that let drift cascade the live lane for ~100 minutes.
+	// Full persona×tool SAR verification — the AF-only lane must never
+	// apply persona RBAC without proving every grant.
 	if err := waitForAFPersonaRBAC(ctx, kubeconfigPath, writer); err != nil {
 		return fmt.Errorf("failed to verify persona tool RBAC: %w", err)
 	}

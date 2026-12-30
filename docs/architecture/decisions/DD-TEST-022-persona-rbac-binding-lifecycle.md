@@ -1,8 +1,8 @@
 # DD-TEST-022: Persona RBAC Binding Lifecycle — Complete, Verified, Drift-Converging
 
-**Status**: Proposed (ratification requested on issue #2969)
+**Status**: Proposed (ratification requested on kubernaut issue 2969)
 **Date**: 2026-12-29
-**Issue**: kubernaut#2969 (blocks kubernaut-console#339 qualification evidence, v1.6.0-rc)
+**Issue**: kubernaut 2969 (blocks kubernaut-console 339 qualification evidence, v1.6.0-rc)
 
 ## Context
 

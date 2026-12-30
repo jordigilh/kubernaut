@@ -33,9 +33,9 @@ import (
 const (
 	surfaceAgent = "agent" // AF's LLM agent (ADK / chat A2A path)
 	surfaceMCP   = "mcp"   // raw MCP bridge (also proxied by Console)
-	// surfaceConsoleRead is the workflowread read adapter (#2751): console
+	// surfaceConsoleRead is the workflowread read adapter: console
 	// routes whose authorization is a kubernaut.ai/tools capability SAR,
-	// granted to personas like any other capability (#2969, DD-TEST-022).
+	// granted to personas like any other capability.
 	surfaceConsoleRead = "console-read"
 )
 
@@ -118,9 +118,9 @@ func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 		return nil, err
 	}
 
-	// #2969: the workflowread read adapter authorizes console routes via
-	// kubernaut.ai/tools capability SARs (#2751); its capability constants
-	// are grantable production surface, not agent/MCP tools.
+	// The workflowread read adapter authorizes console routes via
+	// kubernaut.ai/tools capability SARs; its capability constants are
+	// grantable production surface, not agent/MCP tools.
 	if err := scanWorkflowRead(repoRoot, add); err != nil {
 		return nil, err
 	}
@@ -222,7 +222,7 @@ func addLiteral(expr ast.Expr, add func(name, surface string)) {
 }
 
 // scanWorkflowRead extracts the workflowread read adapter's capability
-// constants (#2751): the const-assigned tool names a console route's
+// constants: the const-assigned tool names a console route's
 // authorization SARs against. It scans every Go file under
 // pkg/apifrontend/workflowread, not just types.go. Only package-level
 // const-declared string literals count (UT-INFRA-RBAC-004, both raw and

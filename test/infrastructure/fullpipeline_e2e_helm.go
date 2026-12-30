@@ -597,9 +597,9 @@ var afPersonaGroupNames = []string{
 // CRD. Both halves are now harness-owned: these bindings plus the
 // ClusterRoles that BindAFPersonaRBAC applies (PersonaToolClusterRolesYAML).
 // The binding shape works for any IdP's "groups" claim, not just DEX's.
-// #2969 (DD-TEST-022): applied via kubectl auth reconcile so this wave
-// converges (never breaks) binding state on re-run; BindAFPersonaRBAC's
-// later pass re-verifies the full contract.
+// Applied via kubectl auth reconcile so this wave converges (never
+// breaks) binding state on re-run; BindAFPersonaRBAC's later pass
+// re-verifies the full contract.
 //
 // The persona name list is intentionally re-declared here (afPersonaGroupNames)
 // rather than parsed from any deployment artifact: this is Go test
@@ -664,7 +664,7 @@ subjects:
 // Must run after operator reconciliation so the reconciled workload exists;
 // the persona RBAC itself is harness-owned and applied idempotently here
 // (PersonaToolClusterRolesYAML renders both ClusterRoles and bindings).
-// #2969 (DD-TEST-022): auth reconcile, not apply — a re-run must converge
+// Auth reconcile, not apply — a re-run must converge
 // drift (add missing rules/subjects, replace roleRef-immutable bindings)
 // on a partially-bound or externally-clobbered cluster; the same shape
 // BindDemoConsoleRBAC already uses.
@@ -700,9 +700,9 @@ type AFPersonaRBACProbe struct {
 
 // AFPersonaRBACProbePlan expands the persona tool contract into the full
 // probe set: every persona in personaOrder × every tool in its contract.
-// #2969 (DD-TEST-022): pre-fix the wait probed exactly one representative
-// grant (sre/kubernaut_investigate), so a partial or drifted binding on
-// every other capability was invisible at provision.
+// The probe set must cover the full contract: a partial or drifted
+// binding on any capability must be visible at provision, not only a
+// representative grant.
 func AFPersonaRBACProbePlan(personaTools map[string][]string) []AFPersonaRBACProbe {
 	count := 0
 	for _, persona := range personaOrder {
@@ -724,7 +724,7 @@ func AFPersonaRBACProbePlan(personaTools map[string][]string) []AFPersonaRBACPro
 
 // VerifyAFPersonaRBACContract probes every persona×tool pair and fails fast
 // naming the first denied persona/capability. A named denial at provision
-// (fail-fast) replaces the teardown-time discovery of the same drift (#2969).
+// (fail-fast) replaces the teardown-time discovery of the same drift.
 func VerifyAFPersonaRBACContract(ctx context.Context, personaTools map[string][]string, sar afSubjectAccessReviewer) error {
 	for _, probe := range AFPersonaRBACProbePlan(personaTools) {
 		result, err := sar.Create(ctx, &authorizationv1.SubjectAccessReview{
@@ -752,7 +752,7 @@ func VerifyAFPersonaRBACContract(ctx context.Context, personaTools map[string][]
 // ProbeAFPersonaRBAC runs one full-contract verification pass and returns
 // the first named denial. It is the E2E mid-run can-i probe (E2E-INFRA-2969-001):
 // unlike waitForAFPersonaRBAC it does not wait — a denial is the fail-fast
-// evidence, not something to sleep past (#2969, DD-TEST-022).
+// evidence, not something to sleep past.
 func ProbeAFPersonaRBAC(ctx context.Context, kubeconfigPath string) error {
 	clientset, err := getKubernetesClient(kubeconfigPath)
 	if err != nil {
