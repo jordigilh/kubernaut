@@ -103,6 +103,13 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("missing contract grant"))
 			Expect(err.Error()).To(ContainSubstring("kubernaut-tool-sre"))
+
+			By("a persona ClusterRole that does not exist fails loudly, not silently")
+			absent := contractExactRoles(tools)
+			delete(absent, "kubernaut-tool-sre")
+			err = VerifyPersonaClusterRoleRules(context.Background(), tools, fakeClusterRoles{roles: absent})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("read persona ClusterRole kubernaut-tool-sre"))
 		})
 	})
 
@@ -160,6 +167,8 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 			waveSpan := spanOf(string(helmSource), "func bindAFPersonaToolClusterRoles(")
 			Expect(waveSpan).To(ContainSubstring("--remove-extra-subjects"),
 				"the wave's re-run must drop binding subjects the manifest no longer lists")
+			Expect(waveSpan).NotTo(ContainSubstring("--remove-extra-permissions"),
+				"the bindings-only manifest carries no ClusterRole; permissions pruning there would misstate its scope")
 
 			afSource, err := os.ReadFile(filepath.Join(getProjectRoot(), "test", "infrastructure", "apifrontend_e2e.go"))
 			Expect(err).NotTo(HaveOccurred())
