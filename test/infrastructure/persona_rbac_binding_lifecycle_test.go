@@ -93,9 +93,16 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 			waitIdx := strings.Index(text, "func waitForAFPersonaRBAC(")
 			Expect(bindIdx).To(BeNumerically(">=", 0), "BindAFPersonaRBAC must exist")
 			Expect(waitIdx).To(BeNumerically(">", bindIdx), "waitForAFPersonaRBAC must follow BindAFPersonaRBAC")
-			Expect(text[bindIdx:waitIdx]).To(ContainSubstring("kubectlAuthReconcileManifest"),
+			// Scope to BindAFPersonaRBAC's own body: the span to waitForAFPersonaRBAC
+			// also covers the helpers declared between them, whose internals are
+			// not what this cell pins.
+			bindSpan := text[bindIdx:waitIdx]
+			if end := strings.Index(bindSpan, "\nfunc "); end >= 0 {
+				bindSpan = bindSpan[:end]
+			}
+			Expect(bindSpan).To(ContainSubstring("kubectlAuthReconcileManifest"),
 				"the persona RBAC manifest must be applied with kubectl auth reconcile (#2969): re-running the bind must heal missing rules/subjects")
-			Expect(text[bindIdx:waitIdx]).NotTo(ContainSubstring("kubectlApplyManifest"),
+			Expect(bindSpan).NotTo(ContainSubstring("kubectlApplyManifest"),
 				"a one-shot kubectl apply cannot converge drift")
 		})
 	})

@@ -1,6 +1,7 @@
 package fullpipeline
 
 import (
+	"context"
 	"os/exec"
 	"time"
 
@@ -24,6 +25,11 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 			"delete", "clusterrolebinding", "kubernaut-tool-sre-binding", "--ignore-not-found")
 		delOut, delErr := delCmd.CombinedOutput()
 		Expect(delErr).NotTo(HaveOccurred(), "drift injection failed: %s", string(delOut))
+		// If a later step fails, the suite must not inherit the deleted
+		// binding — converge the drift on cleanup.
+		DeferCleanup(func() error {
+			return infrastructure.BindAFPersonaRBAC(context.Background(), kubeconfigPath, GinkgoWriter)
+		})
 
 	By("mid-run can-i probe: the drift must fail fast naming persona and capability, never pass silently")
 	// The apiserver authz authorizer serves SAR from an informer-cached view
