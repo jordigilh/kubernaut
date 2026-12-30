@@ -2,6 +2,7 @@
 
 Status: Ratified on issue #2959 (2026-12-27). Supersedes the cursor prose this
 amends in `api/apifrontend/openapi/apifrontend-v1.yaml` (PR #2952 residue).
+Amended 2026-12-30 (#2977) — see Amendment below.
 
 ## Context
 
@@ -81,3 +82,40 @@ Non-blocking review residue: the cursor-bound-vs-floor ordering prose in
 session/service.go:537-539 describes the same commuting filters in a
 different order than the spec; left as-is (Go-comment churn is out of this
 spec slice's scope).
+
+## Amendment (2026-12-30, #2977)
+
+Owner ratified in chat (option A of the issue's ask): `SessionEvent.message_id`
+now carries `pattern: '^st-[0-9a-f]{32}$'`, identical to `TranscriptCursor`; the
+opacity prose is retained — shape validation is not parsing. Decision 1's
+"only the cursor param claims the wire shape" clause is superseded.
+
+Rationale:
+
+- The sibling precedent this DD cited is shape-symmetric:
+  `AuditLifecyclePaging.next_cursor` `$ref`s `AuditLifecycleCursor` with the
+  pattern present and an `if/then` enforcing presence+shape when
+  `has_more: true`. Both ends claim the wire shape there; the original
+  rationale never matched its own precedent.
+- The derivation guarantees the shape by construction
+  (`sessiontranscript.MessageID` and its `session.CursorMessageID` mirror,
+  cross-package guard-pinned), so the pattern documents a structural
+  invariant, not a new constraint: every schema-permitted `message_id` is a
+  representable cursor and the resync walk cannot strand mid-page.
+- Zero runtime delta: no codegen from `apifrontend-v1.yaml`; server runtime
+  unchanged.
+
+Acceptance (added):
+
+- `console_sessiontranscript_cursor_openapi_2977_test.go`
+  (IT-AF-2977-OPENAPI-001, FedRAMP SI-10) pins pattern parity between
+  `SessionEvent.message_id` and `TranscriptCursor`.
+- The existing VisitJSON conformance cells (IT-AF-2903-OPENAPI-001/002,
+  IT-AF-2950-OPENAPI-001) now machine-prove that every served `message_id`
+  satisfies the cursor shape.
+
+New residual (out of this slice's scope, follow-up-issue class): three sibling
+sites carry the same cursor-shape asymmetry — `ManagedResourcePage.next_cursor`,
+`WorkflowCatalogPage.nextCursor` and `PolicyScopePage.nextCursor` are bare
+strings while their routes' cursor request params are patterned
+(`ConsoleCursor`, `ConsoleWorkflowCursor`).

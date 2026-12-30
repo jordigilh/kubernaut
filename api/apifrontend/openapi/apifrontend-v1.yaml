@@ -2756,12 +2756,16 @@ components:
         message_id:
           type: string
           minLength: 1
+          pattern: '^st-[0-9a-f]{32}$'
           description: >-
             Server-assigned deterministic composite of invocation_id, event
             timestamp and per-invocation sequence. Stable across reads and
             restarts of the process-bound store, always present, opaque;
-            clients must not parse it. Internal storage-assigned event IDs
-            never cross the wire.
+            clients must not parse it. The derivation guarantees the wire
+            shape pinned by TranscriptCursor (FedRAMP SI-10): every served
+            value is a representable backward-paging cursor, so the resync
+            walk never strands mid-page; shape validation is not parsing.
+            Internal storage-assigned event IDs never cross the wire.
         invocation_id:
           type: string
           description: The invocation (turn) this event belongs to
