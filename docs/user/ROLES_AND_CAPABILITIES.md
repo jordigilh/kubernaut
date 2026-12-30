@@ -126,7 +126,7 @@ Read-only postmortem and compliance access: workflow catalog, effectiveness metr
 | List available workflows | `kubernaut_list_workflows` | *(raw MCP bridge and the console read adapter)* |
 | Read one workflow's definition at an exact version | `kubernaut_get_workflow` | *(console read adapter only)* |
 | Read effectiveness metrics for a remediation or workflow | `kubernaut_get_effectiveness` | |
-| Read the audit trail of a remediation | `kubernaut_get_audit_trail` | |
+| Read the audit trail of a remediation | `kubernaut_get_audit_trail` | *(also on the console read adapter)* |
 | Ask a terminal remediation a follow-up question from recorded context (#2884) | `kubernaut_followup_query` | *(raw MCP bridge only)* |
 | List audit-reconstructed execution history for remediations (console read) | `kubernaut_list_workflow_execution_history` | *(console read adapter only)* |
 | Read one audit-reconstructed execution history record (console read) | `kubernaut_get_workflow_execution_history` | *(console read adapter only)* |

@@ -59,6 +59,9 @@ var _ = Describe("read-adapter registry coverage (UT-INFRA-2970-001)", func() {
 			"kubernaut_get_fleet_cluster":   "clusterread",
 			// sessiontranscript: agent session transcript read
 			"kubernaut_get_session_transcript": "sessiontranscript",
+			// auditlifecycle: correlation-scoped console audit read; the
+			// capability is shared with the MCP tool surface
+			"kubernaut_get_audit_trail": "auditlifecycle",
 		}
 		// Exactness: the console-read surface is exactly the expected
 		// adapter capability set — presence alone cannot catch

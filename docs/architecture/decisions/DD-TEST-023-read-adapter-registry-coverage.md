@@ -28,11 +28,15 @@ Thirteen of those fifteen capabilities were silently absent from the generated r
 matrix.
 
 > **Amendment (2026-12-29, post-implementation adversarial review):** the ratified
-> D1 enumerated four adapter dirs; the review found the same defect class in two
-> more (`clusterread` — DD-AF-020's own first implementation — and
-> `sessiontranscript`). Both join the scan list under the DD's requirement 1
-> ("every console read adapter"); this fulfills the ratified intent more completely
-> rather than changing promised behavior.
+> D1 enumerated four adapter dirs; the review found the same defect class in three
+> more (`clusterread` — DD-AF-020's own first implementation — `sessiontranscript`,
+> and `auditlifecycle`, whose Console route SARs the shared `kubernaut_get_audit_trail`
+> capability). All join the scan list under the DD's requirement 1 ("every console
+> read adapter"); this fulfills the ratified intent more completely rather than
+> changing promised behavior. A follow-up OCR round additionally established the
+> capability-const extraction contract: only const identifiers ending in
+> `Capability` register (a transcript renderer's agent-tool name references are not
+> capability declarations).
 
 ## Decision
 
