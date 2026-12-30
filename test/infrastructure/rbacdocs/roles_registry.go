@@ -224,29 +224,35 @@ func addLiteral(expr ast.Expr, add func(name, surface string)) {
 // scanWorkflowRead extracts the workflowread read adapter's capability
 // constants (#2751): the const-assigned tool names a console route's
 // authorization SARs against. It scans every Go file under
-// pkg/apifrontend/workflowread, not just types.go. Only raw string-literal
-// const values count: const-references and concatenations are silently
-// ignored; literals outside toolNameShape are dropped by the
-// ProductionAuthorizableTools add filter.
+// pkg/apifrontend/workflowread, not just types.go. Only package-level
+// const-declared raw string literals count (UT-INFRA-RBAC-004):
+// const-references and concatenations, var declarations, and
+// function-local literals are silently ignored; literals outside
+// toolNameShape are dropped by the ProductionAuthorizableTools add filter.
 func scanWorkflowRead(repoRoot string, add func(name, surface string)) error {
 	dir := filepath.Join(repoRoot, "pkg", "apifrontend", "workflowread")
 	return scanGoFiles(dir, func(file *ast.File, _ *token.FileSet, _ string) error {
-		ast.Inspect(file, func(n ast.Node) bool {
-			spec, ok := n.(*ast.ValueSpec)
-			if !ok {
-				return true
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
 			}
-			for _, val := range spec.Values {
-				lit, ok := val.(*ast.BasicLit)
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
 				if !ok {
 					continue
 				}
-				if value, ok := goLiteralValue(lit); ok {
-					add(value, surfaceConsoleRead)
+				for _, val := range vs.Values {
+					lit, ok := val.(*ast.BasicLit)
+					if !ok {
+						continue
+					}
+					if value, ok := goLiteralValue(lit); ok {
+						add(value, surfaceConsoleRead)
+					}
 				}
 			}
-			return true
-		})
+		}
 		return nil
 	})
 }
