@@ -26,6 +26,8 @@ Follow remediations from request to result without touching them.
 | Follow a remediation's live progress | `kubernaut_watch` | |
 | Wait for an agent session to become ready | `kubernaut_await_session` | |
 | Read a remediation's execution history | `kubernaut_get_remediation_history` | |
+| List remediation cases (console read) | `kubernaut_list_remediation_cases` | *(console read adapter only)* |
+| Read one remediation case and its workspace relationship (console read) | `kubernaut_get_remediation_case` | *(console read adapter only)* |
 
 Grant this area:
 
@@ -36,6 +38,8 @@ resourceNames:
   - "kubernaut_watch"
   - "kubernaut_await_session"
   - "kubernaut_get_remediation_history"
+  - "kubernaut_list_remediation_cases"
+  - "kubernaut_get_remediation_case"
 ```
 
 ### Remediation execution
@@ -122,6 +126,8 @@ Read-only postmortem and compliance access: workflow catalog, effectiveness metr
 | Read effectiveness metrics for a remediation or workflow | `kubernaut_get_effectiveness` | |
 | Read the audit trail of a remediation | `kubernaut_get_audit_trail` | |
 | Ask a terminal remediation a follow-up question from recorded context (#2884) | `kubernaut_followup_query` | *(raw MCP bridge only)* |
+| List audit-reconstructed execution history for remediations (console read) | `kubernaut_list_workflow_execution_history` | *(console read adapter only)* |
+| Read one audit-reconstructed execution history record (console read) | `kubernaut_get_workflow_execution_history` | *(console read adapter only)* |
 
 Grant this area:
 
@@ -132,6 +138,25 @@ resourceNames:
   - "kubernaut_get_effectiveness"
   - "kubernaut_get_audit_trail"
   - "kubernaut_followup_query"
+  - "kubernaut_list_workflow_execution_history"
+  - "kubernaut_get_workflow_execution_history"
+```
+
+### Execution visibility
+
+Read live workflow executions as they run. Deliberately separate from the audit-reconstructed history above: a live-only grant never widens a reconstruction read and vice versa.
+
+| Action | Tool | Surfaces |
+|---|---|---|
+| List live workflow executions (console read) | `kubernaut_list_workflow_executions` | *(console read adapter only)* |
+| Read one live workflow execution and its verification subresource (console read) | `kubernaut_get_workflow_execution` | *(console read adapter only)* |
+
+Grant this area:
+
+```yaml
+resourceNames:
+  - "kubernaut_list_workflow_executions"
+  - "kubernaut_get_workflow_execution"
 ```
 
 ### Alert triage
@@ -151,6 +176,27 @@ resourceNames:
   - "kubernaut_list_alerts"
   - "kubernaut_get_alert_details"
   - "kubernaut_investigate_alert"
+```
+
+### Policy and inventory read
+
+Read-only console projection of resolved policy context, policy scope, and managed resources. Maps onto the operator-rendered kubernaut-console-reader role.
+
+| Action | Tool | Surfaces |
+|---|---|---|
+| Read the resolved policy context for a target (console read) | `kubernaut_read_policy_context` | *(console read adapter only)* |
+| Read the policy scope projection for a target (console read) | `kubernaut_read_policy_scope` | *(console read adapter only)* |
+| List managed resources (console read) | `kubernaut_list_managed_resources` | *(console read adapter only)* |
+| Read one managed resource in full (console read) | `kubernaut_get_managed_resource` | *(console read adapter only)* |
+
+Grant this area:
+
+```yaml
+resourceNames:
+  - "kubernaut_read_policy_context"
+  - "kubernaut_read_policy_scope"
+  - "kubernaut_list_managed_resources"
+  - "kubernaut_get_managed_resource"
 ```
 
 ### Agent-internal tools
