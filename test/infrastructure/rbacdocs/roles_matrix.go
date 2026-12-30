@@ -134,8 +134,9 @@ var internalTools = map[string]bool{
 }
 
 // surfaceLabel renders the surfaces a tool is registered on in user
-// terms: "both" needs no note; agent-only and MCP-only tools carry a
-// surface qualifier so users know where the capability is usable.
+// terms: "both" needs no note; agent-only, MCP-only, and
+// console-read-only tools carry a surface qualifier so users know where
+// the capability is usable.
 func surfaceLabel(surfaces []string) string {
 	hasAgent, hasMCP, hasConsoleRead := false, false, false
 	for _, surface := range surfaces {

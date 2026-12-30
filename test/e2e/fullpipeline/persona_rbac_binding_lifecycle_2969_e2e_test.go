@@ -37,6 +37,10 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 		Expect(infrastructure.BindAFPersonaRBAC(ctx, kubeconfigPath, GinkgoWriter)).To(Succeed())
 
 		By("post-convergence probe: full contract allowed again")
-		Expect(infrastructure.ProbeAFPersonaRBAC(ctx, kubeconfigPath)).To(Succeed())
+		// The re-created binding must clear the same informer-cache
+		// propagation window the deletion side polls through.
+		Eventually(ctx, func() error {
+			return infrastructure.ProbeAFPersonaRBAC(ctx, kubeconfigPath)
+		}, 30*time.Second, 2*time.Second).Should(Succeed())
 	})
 })
