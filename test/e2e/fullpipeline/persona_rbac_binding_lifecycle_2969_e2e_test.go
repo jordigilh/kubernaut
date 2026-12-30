@@ -2,6 +2,7 @@ package fullpipeline
 
 import (
 	"os/exec"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -24,11 +25,13 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 		delOut, delErr := delCmd.CombinedOutput()
 		Expect(delErr).NotTo(HaveOccurred(), "drift injection failed: %s", string(delOut))
 
-		By("mid-run can-i probe: the drift must fail fast naming persona and capability, never pass silently")
-		probeErr := infrastructure.ProbeAFPersonaRBAC(ctx, kubeconfigPath)
-		// Discriminates the SAR-denial class (fullpipeline_e2e_helm.go:746
-		// prefix) from client-creation or contract-load failures.
-		Expect(probeErr).To(MatchError(ContainSubstring("persona RBAC SAR denied sre/")))
+	By("mid-run can-i probe: the drift must fail fast naming persona and capability, never pass silently")
+	// The apiserver authz authorizer serves SAR from an informer-cached view
+	// of RBAC objects, so a just-deleted binding can still yield Allowed for
+	// seconds — poll until the denial surfaces instead of probing once.
+	Eventually(ctx, func() error {
+		return infrastructure.ProbeAFPersonaRBAC(ctx, kubeconfigPath)
+	}, 30*time.Second, 2*time.Second).Should(MatchError(ContainSubstring("persona RBAC SAR denied sre/")))
 
 		By("re-binding converges the drift (kubectl auth reconcile recreates the missing binding)")
 		Expect(infrastructure.BindAFPersonaRBAC(ctx, kubeconfigPath, GinkgoWriter)).To(Succeed())
