@@ -1343,7 +1343,10 @@ metadata:
 	if err != nil {
 		return fmt.Errorf("failed to generate persona tool ClusterRoles: %w", err)
 	}
-	if err := kubectlApplyStdinAF(ctx, kubeconfigPath, personaToolRBAC, writer); err != nil {
+	// #2969 (DD-TEST-022): auth reconcile, not apply — the AF-only lane owns
+	// the same persona RBAC lifecycle as the operator-managed lanes; a re-run
+	// must converge drift, then verify the FULL persona×tool contract.
+	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, personaToolRBAC); err != nil {
 		return fmt.Errorf("failed to deploy persona tool ClusterRoles: %w", err)
 	}
 
@@ -1354,6 +1357,12 @@ metadata:
 	}
 	if err := kubectlApplyStdinAF(ctx, kubeconfigPath, string(data), writer); err != nil {
 		return fmt.Errorf("failed to deploy E2E user RBAC: %w", err)
+	}
+	// #2969 (DD-TEST-022): full persona×tool SAR verification — the AF-only
+	// lane previously applied persona RBAC with zero verification, the exact
+	// pre-fix shape that let drift cascade the live lane for ~100 minutes.
+	if err := waitForAFPersonaRBAC(ctx, kubeconfigPath, writer); err != nil {
+		return fmt.Errorf("failed to verify persona tool RBAC: %w", err)
 	}
 	return nil
 }

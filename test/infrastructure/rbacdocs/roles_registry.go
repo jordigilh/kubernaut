@@ -224,7 +224,9 @@ func addLiteral(expr ast.Expr, add func(name, surface string)) {
 // scanWorkflowRead extracts the workflowread read adapter's capability
 // constants (pkg/apifrontend/workflowread/types.go, #2751): the
 // const-assigned tool names a console route's authorization SARs against.
-// Non-literal values and names outside toolNameShape are ignored.
+// Only raw string-literal const values count: const-references and
+// concatenations are silently ignored, as are literals outside
+// toolNameShape.
 func scanWorkflowRead(repoRoot string, add func(name, surface string)) error {
 	dir := filepath.Join(repoRoot, "pkg", "apifrontend", "workflowread")
 	return scanGoFiles(dir, func(file *ast.File, _ *token.FileSet, _ string) error {

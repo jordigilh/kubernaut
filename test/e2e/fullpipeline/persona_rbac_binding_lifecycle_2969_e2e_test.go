@@ -1,7 +1,6 @@
 package fullpipeline
 
 import (
-	"context"
 	"os/exec"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -15,9 +14,7 @@ import (
 // `kubectl apply` verified by a single SAR (sre/kubernaut_investigate), so
 // drift on any other capability was invisible until teardown (~100 min).
 var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
-	ctx := context.Background()
-
-	It("E2E-INFRA-2969-001 [BR-SECURITY-001]: full-contract probe surfaces mid-run drift as a named denial and re-binding converges it", func() {
+	It("E2E-INFRA-2969-001 [BR-SECURITY-001]: full-contract probe surfaces mid-run drift as a named denial and re-binding converges it", func(ctx SpecContext) {
 		By("baseline: bind converges and full-contract verification passes")
 		Expect(infrastructure.BindAFPersonaRBAC(ctx, kubeconfigPath, GinkgoWriter)).To(Succeed())
 

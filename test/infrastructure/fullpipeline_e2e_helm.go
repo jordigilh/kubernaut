@@ -597,6 +597,9 @@ var afPersonaGroupNames = []string{
 // CRD. Both halves are now harness-owned: these bindings plus the
 // ClusterRoles that BindAFPersonaRBAC applies (PersonaToolClusterRolesYAML).
 // The binding shape works for any IdP's "groups" claim, not just DEX's.
+// #2969 (DD-TEST-022): applied via kubectl auth reconcile so this wave
+// converges (never breaks) binding state on re-run; BindAFPersonaRBAC's
+// later pass re-verifies the full contract.
 //
 // The persona name list is intentionally re-declared here (afPersonaGroupNames)
 // rather than parsed from any deployment artifact: this is Go test
@@ -608,7 +611,7 @@ var afPersonaGroupNames = []string{
 func bindAFPersonaToolClusterRoles(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
 	_, _ = fmt.Fprintln(writer, "  🔑 Binding AF persona ClusterRoles to OIDC groups (#2702 harness-owned persona RBAC)...")
 
-	if err := kubectlApplyManifest(ctx, kubeconfigPath, writer, BuildAFPersonaToolClusterRoleBindingsManifest()); err != nil {
+	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, BuildAFPersonaToolClusterRoleBindingsManifest()); err != nil {
 		return fmt.Errorf("failed to bind AF persona tool ClusterRoles: %w", err)
 	}
 	return nil
