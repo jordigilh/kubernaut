@@ -318,6 +318,20 @@ paths:
         stream Server-Sent Events. Parse and body-limit failures remain HTTP
         400 JSON-RPC invalid_request responses; authenticated responses include
         the backend-incarnation lifecycle header.
+
+        Stream lifecycle (DD-AF-008): the current phase is sent as the first
+        status/update on subscribe; a terminal phase closes the stream after a
+        final status/update (final=true); a status/closing frame pre-warns
+        ~5s before the token deadline; 15s heartbeat keep-alives are SSE
+        comment frames (`: heartbeat`) carrying no data payload; watch
+        reconnection is transparent to the client. Each data frame is a
+        JSON-RPC 2.0 notification envelope (no id) whose method names the
+        frame type. Failures are HTTP-level, never in-stream frames: parse
+        and body-limit rejections return invalid_request, a wrong method
+        returns method_not_found, an empty rr_id returns invalid_params,
+        and an unknown RemediationRequest returns rr_not_found, all via
+        the documented 400 JSON-RPC response (error-code table in
+        DD-AF-008).
       tags: [a2a]
       security:
         - bearerAuth: []
@@ -326,7 +340,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/JsonRpcRequest"
+              $ref: "#/components/schemas/StatusSubscribeRequest"
       responses:
         "200":
           description: Status Server-Sent Events stream
@@ -336,9 +350,20 @@ paths:
           content:
             text/event-stream:
               schema:
-                type: string
+                description: >-
+                  SSE data payloads: JSON-RPC notification envelopes named by
+                  the SSE event field (event: status/update / event:
+                  status/closing). Heartbeat comment frames carry no payload.
+                oneOf:
+                  - $ref: "#/components/schemas/StatusUpdateFrame"
+                  - $ref: "#/components/schemas/StatusClosingFrame"
         "400":
-          description: Invalid JSON-RPC request, including the status body-limit response; message is invalid_request.
+          description: >-
+            JSON-RPC error envelope (message names the failure):
+            invalid_request for parse and body-limit failures,
+            method_not_found, invalid_params for an empty rr_id, and
+            rr_not_found for an unknown RemediationRequest. Error-code
+            table in DD-AF-008.
           headers:
             X-Kubernaut-Backend-Incarnation:
               $ref: "#/components/headers/BackendIncarnation"
@@ -2269,6 +2294,126 @@ components:
             message:
               type: string
             data: {}
+
+    StatusSubscribeParams:
+      type: object
+      required: [rr_id]
+      additionalProperties: false
+      properties:
+        rr_id:
+          type: string
+          minLength: 1
+          description: RemediationRequest id to subscribe to
+
+    StatusSubscribeRequest:
+      type: object
+      required: [jsonrpc, method, params]
+      additionalProperties: false
+      properties:
+        jsonrpc:
+          type: string
+          const: "2.0"
+        id:
+          description: >-
+            Client request id, string or integer (null-tolerant JSON-RPC ids
+            are deliberately excluded, matching JsonRpcRequest). The error
+            envelope echoes this id byte-for-byte on the wire (PR #2887);
+            an absent id is echoed as null. The backend keeps it as raw
+            bytes, so large integers survive the round-trip intact.
+            Clients that parse JSON numbers as IEEE doubles must read the
+            echoed id as raw text to preserve values above 2^53.
+          oneOf:
+            - type: string
+            - type: integer
+        method:
+          type: string
+          const: "status/subscribe"
+        params:
+          $ref: "#/components/schemas/StatusSubscribeParams"
+
+    StatusUpdateParams:
+      type: object
+      required: [rr_id, phase, timestamp, final]
+      additionalProperties: false
+      properties:
+        rr_id:
+          type: string
+          minLength: 1
+          description: The subscribed RemediationRequest id (never empty — the
+            subscribe request rejects an empty rr_id)
+        phase:
+          type: string
+          description: >-
+            The RemediationRequest status.overallPhase value (RemediationPhase
+            vocabulary, per DD-AF-008). Deliberately not enumerated: the
+            vocabulary lives on the CRD and evolves independently of this spec.
+        timestamp:
+          type: string
+          format: date-time
+          description: RFC3339 UTC emission time
+        final:
+          type: boolean
+          description: true on the terminal update; the stream closes after it
+        metadata:
+          type: object
+          # Open record: values are per-phase and server-sourced (SC-7);
+          # members are documented per-phase in DD-AF-008.
+          description: >-
+            Per-phase context (open record): members and value types vary
+            by phase and are documented per-phase in DD-AF-008; all values
+            are server-sourced, never client-supplied.
+          additionalProperties: true
+
+    StatusUpdateFrame:
+      type: object
+      required: [jsonrpc, method, params]
+      additionalProperties: false
+      description: >-
+        SSE payload of `event: status/update` — a JSON-RPC 2.0 notification
+        envelope with no id.
+      properties:
+        jsonrpc:
+          type: string
+          const: "2.0"
+        method:
+          type: string
+          const: "status/update"
+        params:
+          $ref: "#/components/schemas/StatusUpdateParams"
+
+    StatusClosingParams:
+      type: object
+      required: [reason, reconnect]
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          description: >-
+            Why the stream is closing. Free-form; the only current emission
+            value is token_expiry (the deadline pre-warning, DD-AF-008).
+        reconnect:
+          type: boolean
+          description: >-
+            true when the client should reconnect. Always true today: the only
+            emission is the token-deadline pre-warning (reason token_expiry);
+            false is reserved for future non-reconnectable closes.
+
+    StatusClosingFrame:
+      type: object
+      required: [jsonrpc, method, params]
+      additionalProperties: false
+      description: >-
+        SSE payload of `event: status/closing` — a JSON-RPC 2.0 notification
+        envelope with no id.
+      properties:
+        jsonrpc:
+          type: string
+          const: "2.0"
+        method:
+          type: string
+          const: "status/closing"
+        params:
+          $ref: "#/components/schemas/StatusClosingParams"
 
     ConsoleReadState:
       type: string
