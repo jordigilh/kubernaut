@@ -23,7 +23,7 @@ import (
 
 // IT-AF-2977-OPENAPI: the pinned spec declares the same wire shape on the
 // emitted SessionEvent.message_id and on the TranscriptCursor that echoes
-// it back (#2977, BR-INTERACTIVE-013; FedRAMP SI-10). The walk contract —
+// it back (BR-INTERACTIVE-013; FedRAMP SI-10). The walk contract —
 // "continue with cursor set to the page's oldest message_id" — is only
 // representable when every schema-permitted message_id satisfies the
 // cursor pattern; pattern parity between the two schemas is the
