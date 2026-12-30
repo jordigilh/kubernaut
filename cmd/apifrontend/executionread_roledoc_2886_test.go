@@ -50,11 +50,13 @@ var _ = Describe("IT-AF-2886-ROLESDOC: live execution-read console-roles documen
 		for _, capability := range []string{
 			"kubernaut_list_workflow_executions", "kubernaut_get_workflow_execution",
 		} {
-			Expect(generatedMatrixSection).To(ContainSubstring(capability),
-				"DD-TEST-023: read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
+			// Row-anchored: the backtick-delimited tool plus its surface
+			// qualifier, so the history pair's longer names cannot satisfy
+			// the live pair's assertions (prefix collision) and a bare
+			// resourceNames-block mention cannot stand in for the row.
+			Expect(generatedMatrixSection).To(ContainSubstring("`" + capability + "` | *(console read adapter only)* |"),
+				"DD-TEST-023: read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix with the surface qualifier")
 		}
-		Expect(generatedMatrixSection).To(ContainSubstring("console read adapter only"),
-			"the live execution pair is console-read-only; the generated matrix must carry the surface qualifier")
 		Expect(generatedMatrixSection).NotTo(ContainSubstring("kubernaut-console-execution-reader"),
 			"the e2e-harness role is test infrastructure, not an operator-rendered role")
 	})

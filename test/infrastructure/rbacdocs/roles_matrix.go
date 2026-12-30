@@ -96,6 +96,9 @@ var FocusAreaCatalog = []FocusArea{
 			{Tool: "kubernaut_cancel", Action: "Cancel an agent session"},
 			{Tool: "kubernaut_reconnect", Action: "Reconnect to a live agent session"},
 			{Tool: "kubernaut_complete_no_action", Action: "Complete an investigation without selecting a workflow -- dismiss or escalate to a human team"},
+			// Session transcript read (console read adapter, DD-TEST-023):
+			// narrow capability SAR plus session ownership on top.
+			{Tool: "kubernaut_get_session_transcript", Action: "Read an agent session's transcript (console read)"},
 		},
 	},
 	{
@@ -134,13 +137,17 @@ var FocusAreaCatalog = []FocusArea{
 	},
 	{
 		Name:        "Policy and inventory read",
-		Description: "Read-only console projection of resolved policy context, policy scope, and managed resources. Maps onto the operator-rendered kubernaut-console-reader role.",
+		Description: "Read-only console projection of resolved policy context, policy scope, managed resources, and fleet cluster identity. Maps onto the operator-rendered kubernaut-console-reader role.",
 		Tools: []ToolAction{
 			// Policy/inventory read adapter (DD-AF-018, DD-TEST-023).
 			{Tool: "kubernaut_read_policy_context", Action: "Read the resolved policy context for a target (console read)"},
 			{Tool: "kubernaut_read_policy_scope", Action: "Read the policy scope projection for a target (console read)"},
 			{Tool: "kubernaut_list_managed_resources", Action: "List managed resources (console read)"},
 			{Tool: "kubernaut_get_managed_resource", Action: "Read one managed resource in full (console read)"},
+			// Fleet cluster identity/classification read (console read
+			// adapter, DD-AF-020/first implementation, DD-TEST-023).
+			{Tool: "kubernaut_list_fleet_clusters", Action: "List fleet clusters (console read)"},
+			{Tool: "kubernaut_get_fleet_cluster", Action: "Read one fleet cluster's identity and classification (console read)"},
 		},
 	},
 }

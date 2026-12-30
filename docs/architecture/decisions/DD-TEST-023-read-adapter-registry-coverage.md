@@ -11,27 +11,39 @@
 
 `ProductionAuthorizableTools` (`test/infrastructure/rbacdocs/roles_registry.go`) is the
 ground truth for `docs/user/ROLES_AND_CAPABILITIES.md`. Since DD-TEST-022/#2751 its
-console-read scan covered only `pkg/apifrontend/workflowread`. Four production console
+console-read scan covered only `pkg/apifrontend/workflowread`. Six production console
 read adapters declare grantable capability constants through the same
 `kubernaut.ai/tools` SAR shape (DD-AF-018/DD-AF-020):
 
 | Adapter dir | Capability consts | Issue |
 |---|---|---|
-| `pkg/apifrontend/workflowread` | `kubernaut_list_workflows`, `kubernaut_get_workflow` | #2751 |
-| `pkg/apifrontend/executionread` | live pair `kubernaut_list/get_workflow_executions` + history pair `kubernaut_list/get_workflow_execution_history` | #2766, #2837 |
-| `pkg/apifrontend/policyread` | `kubernaut_read_policy_context`, `kubernaut_read_policy_scope`, `kubernaut_list_managed_resources`, `kubernaut_get_managed_resource` | DD-AF-018, #2772 |
-| `pkg/apifrontend/remediationcase` | `kubernaut_list_remediation_cases`, `kubernaut_get_remediation_case` | #2757 |
+| `pkg/apifrontend/workflowread` | `kubernaut_list_workflows`, `kubernaut_get_workflow` | 2751 |
+| `pkg/apifrontend/executionread` | live pair `kubernaut_list/get_workflow_executions` + history pair `kubernaut_list/get_workflow_execution_history` | 2766, 2837 |
+| `pkg/apifrontend/policyread` | `kubernaut_read_policy_context`, `kubernaut_read_policy_scope`, `kubernaut_list_managed_resources`, `kubernaut_get_managed_resource` | DD-AF-018, 2772 |
+| `pkg/apifrontend/remediationcase` | `kubernaut_list_remediation_cases`, `kubernaut_get_remediation_case` | 2757 |
+| `pkg/apifrontend/clusterread` | `kubernaut_list_fleet_clusters`, `kubernaut_get_fleet_cluster` | 2750 (DD-AF-020 first implementation) |
+| `pkg/apifrontend/sessiontranscript` | `kubernaut_get_session_transcript` | 2903-era session transcript read |
 
-Ten of those twelve capabilities were silently absent from the generated roles matrix.
+Thirteen of those fifteen capabilities were silently absent from the generated roles
+matrix.
+
+> **Amendment (2026-12-29, post-implementation adversarial review):** the ratified
+> D1 enumerated four adapter dirs; the review found the same defect class in two
+> more (`clusterread` — DD-AF-020's own first implementation — and
+> `sessiontranscript`). Both join the scan list under the DD's requirement 1
+> ("every console read adapter"); this fulfills the ratified intent more completely
+> rather than changing promised behavior.
 
 ## Decision
 
-1. **Adapter scope (D1, ratified): all four adapter dirs** join a single
-   explicit `readAdapterDirs` scan list — `remediationcase` included: identical
-   const-declared, console-SAR shape; excluding it re-mints the same gap one
-   directory over. The const-only scan contract (package-level const string
-   literals only, `toolNameShape`-filtered) is unchanged and now parametrized
-   over every adapter dir (UT-INFRA-RBAC-004).
+1. **Adapter scope (D1, ratified; amended post-review): all six adapter
+   dirs** join a single explicit `readAdapterDirs` scan list —
+   `remediationcase`, `clusterread`, and `sessiontranscript` included:
+   identical const-declared, console-SAR shape; a partial class fix
+   re-mints the same gap one directory over. The const-only scan
+   contract (package-level const string literals only, `toolNameShape`
+   -filtered) is unchanged and now parametrized over every adapter dir
+   (UT-INFRA-RBAC-004).
 2. **Surface constants (D2, ratified): all adapters share `surfaceConsoleRead`**
    ("console read adapter"). DD-AF-020 names the whole family one "console read
    contract" and `surfaceLabel` renders it generically; no user-visible
@@ -43,8 +55,12 @@ Ten of those twelve capabilities were silently absent from the generated roles m
    - live execution pair → **new "Execution visibility" area** (live
      operational reads are not postmortem; deliberately separate from the
      history pair so a live-only grant never widens a reconstruction read)
-   - policyread quartet → **new "Policy and inventory read" area** (maps onto
-     the operator-rendered `kubernaut-console-reader` role)
+   - policyread quartet + clusterread pair → **new "Policy and inventory
+     read" area** (maps onto the operator-rendered `kubernaut-console-reader`
+     role; fleet cluster identity/classification is inventory-class)
+   - sessiontranscript capability → existing **Agent-driven investigation**
+     area (session-scoped read alongside status/reconnect; the SAR is
+     narrowed further by session ownership at the route)
 4. **`readAdapterCapabilities` alignment (D4, ratified): derived, not
    hand-maintained** — `manifest_validation_test.go` derives the set from
    `ProductionAuthorizableTools` by filtering the console-read surface, so the
@@ -60,8 +76,7 @@ Ten of those twelve capabilities were silently absent from the generated roles m
 
 | ID | Tier | Cell | Named defect caught |
 |---|---|---|---|
-| UT-INFRA-2970-001 | UT | registry registers every read-adapter capability const on the console-read surface (RED on main) | silent registry gap |
-| UT-INFRA-RBAC-004 | UT | const-only scan contract, parametrized per `readAdapterDirs` entry | var/local-literal false capability |
+| UT-INFRA-2970-001 | UT | registry registers every read-adapter capability const on the console-read surface (RED on main) | silent registry gap || UT-INFRA-RBAC-004 | UT | const-only scan contract, parametrized per `readAdapterDirs` entry | var/local-literal false capability |
 | UT-INFRA-RBAC-003 | UT | partition + byte-equality after catalog additions + doc regen | catalog/doc drift |
 | IT-AF-2757/2881/2886-ROLESDOC | IT | generated-section presence + console-read surface qualifier; footer-only entries can't satisfy | handwritten-entry false pass |
 

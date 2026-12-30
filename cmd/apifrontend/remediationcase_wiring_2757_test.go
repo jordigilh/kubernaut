@@ -369,11 +369,12 @@ var _ = Describe("IT-AF-2757-ROLESDOC: console-roles documentation", func() {
 		for _, capability := range []string{
 			"kubernaut_list_remediation_cases", "kubernaut_get_remediation_case",
 		} {
-			Expect(generatedMatrixSection).To(ContainSubstring(capability),
-				"DD-TEST-023: read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
+			// Row-anchored (tool + surface qualifier) so a handwritten
+			// footer entry or resourceNames-block mention cannot satisfy
+			// the cell.
+			Expect(generatedMatrixSection).To(ContainSubstring("`" + capability + "` | *(console read adapter only)* |"),
+				"DD-TEST-023: read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix with the surface qualifier")
 		}
-		Expect(generatedMatrixSection).To(ContainSubstring("console read adapter only"),
-			"the remediation-case pair is console-read-only; the generated matrix must carry the surface qualifier")
 	})
 })
 

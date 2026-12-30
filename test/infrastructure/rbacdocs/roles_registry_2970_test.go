@@ -54,6 +54,11 @@ var _ = Describe("read-adapter registry coverage (UT-INFRA-2970-001)", func() {
 			// remediationcase: remediation case read
 			"kubernaut_list_remediation_cases": "remediationcase",
 			"kubernaut_get_remediation_case":   "remediationcase",
+			// clusterread: fleet cluster identity/classification read
+			"kubernaut_list_fleet_clusters": "clusterread",
+			"kubernaut_get_fleet_cluster":   "clusterread",
+			// sessiontranscript: agent session transcript read
+			"kubernaut_get_session_transcript": "sessiontranscript",
 		}
 		for capability, adapter := range expected {
 			Expect(registry).To(HaveKey(capability),

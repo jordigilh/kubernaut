@@ -24,8 +24,10 @@ func repoRoot() string {
 
 // consoleReadCapabilities derives the console read adapters' grantable
 // capability set from the production registry scanner, keeping only the
-// console-read surface (DD-TEST-023). Fail-fast on scanner error:
-// a vacuous set would silently break TC-A-RBAC-01a's fixture alignment.
+// console-read surface (DD-TEST-023). Fail-fast on scanner error AND on
+// a vacuous result: an empty set (e.g. after a surface-constant rename)
+// would silently break TC-A-RBAC-01a's fixture alignment while pointing
+// the failure at fixture drift instead of the drift cause.
 func consoleReadCapabilities() map[string]bool {
 	registry, err := rbacdocs.ProductionAuthorizableTools(repoRoot())
 	if err != nil {
@@ -36,6 +38,9 @@ func consoleReadCapabilities() map[string]bool {
 		if slices.Contains(surfaces, "console-read") {
 			capabilities[tool] = true
 		}
+	}
+	if len(capabilities) == 0 {
+		panic("no console-read capabilities found in the production registry; the console-read surface filter has drifted from the scanner's surface constant")
 	}
 	return capabilities
 }

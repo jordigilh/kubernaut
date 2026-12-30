@@ -46,10 +46,11 @@ var _ = Describe("IT-AF-2881-ROLESDOC: execution-history console-roles documenta
 		for _, capability := range []string{
 			"kubernaut_list_workflow_execution_history", "kubernaut_get_workflow_execution_history",
 		} {
-			Expect(generatedMatrixSection).To(ContainSubstring(capability),
-				"DD-TEST-023: read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
+			// Row-anchored (tool + surface qualifier) so neither the
+			// footer nor a resourceNames-block mention can satisfy the
+			// cell, and the live pair's shorter names cannot collide.
+			Expect(generatedMatrixSection).To(ContainSubstring("`" + capability + "` | *(console read adapter only)* |"),
+				"DD-TEST-023: read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix with the surface qualifier")
 		}
-		Expect(generatedMatrixSection).To(ContainSubstring("console read adapter only"),
-			"the history pair is console-read-only; the generated matrix must carry the surface qualifier")
 	})
 })

@@ -231,10 +231,12 @@ func addLiteral(expr ast.Expr, add func(name, surface string)) {
 // package-level const capability literals authorize production console
 // routes via kubernaut.ai/tools capability SARs (DD-TEST-023).
 var readAdapterDirs = []string{
-	"workflowread",    // #2751: workflow catalog read
-	"executionread",   // #2766 live pair + #2837 history pair
-	"policyread",      // DD-AF-018/#2772: policy context/scope + managed resources
-	"remediationcase", // #2757: remediation case read
+	"workflowread",      // workflow catalog read
+	"executionread",     // live execution pair + audit-reconstructed history pair
+	"policyread",        // policy context/scope + managed resources
+	"remediationcase",   // remediation case read
+	"clusterread",       // fleet cluster identity/classification read
+	"sessiontranscript", // agent session transcript read
 }
 
 // scanReadAdapters extracts every console read adapter's capability

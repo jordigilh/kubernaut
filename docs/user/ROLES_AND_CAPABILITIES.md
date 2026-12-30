@@ -69,7 +69,7 @@ Decide remediation plans awaiting human approval. Granted together: an approver 
 |---|---|---|
 | Approve a remediation awaiting approval | `kubernaut_approve` | |
 | List approval requests waiting on you | `kubernaut_list_approval_requests` | |
-| Read one approval request in full | `kubernaut_get_approval_request` | |
+| Read one approval request in full | `kubernaut_get_approval_request` | *(also on the console read adapter)* |
 | Read the typed, redacted audit evidence behind an approval request (paged) | `kubernaut_list_approval_request_evidence` | |
 
 Grant this area:
@@ -91,13 +91,14 @@ Run interactive investigations end to end: start one, drive the agent, pick and 
 | Ask the agent to investigate an incident or finding | `kubernaut_investigate` | |
 | Discover which workflows can handle a situation | `kubernaut_discover_workflows` | |
 | Select the workflow an agent session should run | `kubernaut_select_workflow` | |
-| Present a workflow decision for approval | `kubernaut_present_decision` | |
+| Present a workflow decision for approval | `kubernaut_present_decision` | *(also on the console read adapter)* |
 | Send a message into an agent session | `kubernaut_message` | |
 | Read an agent session's status | `kubernaut_status` | |
 | Complete an agent session | `kubernaut_complete` | |
 | Cancel an agent session | `kubernaut_cancel` | |
 | Reconnect to a live agent session | `kubernaut_reconnect` | |
 | Complete an investigation without selecting a workflow -- dismiss or escalate to a human team | `kubernaut_complete_no_action` | *(raw MCP bridge only)* |
+| Read an agent session's transcript (console read) | `kubernaut_get_session_transcript` | *(console read adapter only)* |
 
 Grant this area:
 
@@ -113,6 +114,7 @@ resourceNames:
   - "kubernaut_cancel"
   - "kubernaut_reconnect"
   - "kubernaut_complete_no_action"
+  - "kubernaut_get_session_transcript"
 ```
 
 ### Review and audit
@@ -180,7 +182,7 @@ resourceNames:
 
 ### Policy and inventory read
 
-Read-only console projection of resolved policy context, policy scope, and managed resources. Maps onto the operator-rendered kubernaut-console-reader role.
+Read-only console projection of resolved policy context, policy scope, managed resources, and fleet cluster identity. Maps onto the operator-rendered kubernaut-console-reader role.
 
 | Action | Tool | Surfaces |
 |---|---|---|
@@ -188,6 +190,8 @@ Read-only console projection of resolved policy context, policy scope, and manag
 | Read the policy scope projection for a target (console read) | `kubernaut_read_policy_scope` | *(console read adapter only)* |
 | List managed resources (console read) | `kubernaut_list_managed_resources` | *(console read adapter only)* |
 | Read one managed resource in full (console read) | `kubernaut_get_managed_resource` | *(console read adapter only)* |
+| List fleet clusters (console read) | `kubernaut_list_fleet_clusters` | *(console read adapter only)* |
+| Read one fleet cluster's identity and classification (console read) | `kubernaut_get_fleet_cluster` | *(console read adapter only)* |
 
 Grant this area:
 
@@ -197,6 +201,8 @@ resourceNames:
   - "kubernaut_read_policy_scope"
   - "kubernaut_list_managed_resources"
   - "kubernaut_get_managed_resource"
+  - "kubernaut_list_fleet_clusters"
+  - "kubernaut_get_fleet_cluster"
 ```
 
 ### Agent-internal tools
