@@ -2325,9 +2325,15 @@ components:
       properties:
         rr_id:
           type: string
+          minLength: 1
+          description: The subscribed RemediationRequest id (never empty — the
+            subscribe request rejects an empty rr_id)
         phase:
           type: string
-          description: RemediationRequest OverallPhase value (per DD-AF-008)
+          description: >-
+            RemediationRequest OverallPhase value (per DD-AF-008). Deliberately
+            not enumerated: the vocabulary lives on the CRD
+            (RemediationPhase) and evolves independently of this spec.
         timestamp:
           type: string
           format: date-time
@@ -2367,7 +2373,10 @@ components:
           type: string
         reconnect:
           type: boolean
-          description: true when the client should reconnect (deadline pre-warning)
+          description: >-
+            true when the client should reconnect. Always true today: the only
+            emission is the token-deadline pre-warning (reason token_expiry);
+            false is reserved for future non-reconnectable closes.
 
     StatusClosingFrame:
       type: object
