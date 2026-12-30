@@ -274,7 +274,9 @@ func (h *handler) handleOpenAIConfiguredToolCall(w http.ResponseWriter, model st
 	// selection never completes. Route through the split-tool builder, which
 	// selects the advertised variant and rebuilds the payload from typed
 	// fields (the scripted args carry no selected_workflow by design).
-	if cfg.ToolCallName == openai.ToolSubmitResult &&
+	// discoveryOverride keeps the planner's authority: an override scenario
+	// routes through membership planning like every sibling branch.
+	if !discoveryOverride && cfg.ToolCallName == openai.ToolSubmitResult &&
 		conversation.HasSubmitWithWorkflowTool(req.Tools) &&
 		(!hasToolResults(req.Messages) || repeatAllowed) {
 		h.respondWithSubmitToolCall(w, req.Stream, streamUsageRequested(req.StreamOptions), model, cfg)

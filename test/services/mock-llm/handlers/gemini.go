@@ -199,7 +199,7 @@ func (h *handler) handleGeminiConfiguredToolCalls(w http.ResponseWriter, cfg sce
 	// kubernaut#2969 (run 52682390733 wire receipt): same legacy
 	// submit_result translation as the OpenAI path — a split-protocol
 	// request must receive the split variant, rebuilt from typed fields.
-	if h.handleGeminiLegacySubmitTranslate(w, cfg, tools, hasFunctionResults, repeatAllowed) {
+	if h.handleGeminiLegacySubmitTranslate(w, cfg, tools, discoveryOverride, hasFunctionResults, repeatAllowed) {
 		return true
 	}
 	if !discoveryOverride && cfg.ToolCallName != "" && (!hasFunctionResults || repeatAllowed) {
@@ -234,15 +234,24 @@ func (h *handler) handleGeminiToolChain(w http.ResponseWriter, cfg scenarios.Moc
 // rebuilt from typed fields. KA's workflow-selection requests advertise the
 // #760 split tools and never the legacy name; serving the legacy script
 // verbatim is rejected by KA's phase guard and the selection never completes
-// (kubernaut#2969, run 52682390733 wire receipt).
-func (h *handler) handleGeminiLegacySubmitTranslate(w http.ResponseWriter, cfg scenarios.MockScenarioConfig, tools []response.GeminiToolDecl, hasFunctionResults, repeatAllowed bool) bool {
+// (kubernaut#2969, run 52682390733 wire receipt). discoveryOverride keeps the
+// membership planner's authority, mirroring every sibling branch.
+func (h *handler) handleGeminiLegacySubmitTranslate(w http.ResponseWriter, cfg scenarios.MockScenarioConfig, tools []response.GeminiToolDecl, discoveryOverride, hasFunctionResults, repeatAllowed bool) bool {
+	if discoveryOverride {
+		return false
+	}
 	if cfg.ToolCallName != openai.ToolSubmitResult || !geminiHasSubmitWithWorkflowTool(tools) {
 		return false
 	}
 	if hasFunctionResults && !repeatAllowed {
 		return false
 	}
-	h.respondGeminiWithSubmitToolCall(w, cfg)
+	// The scripted args carry the RCA-only legacy payload; the split
+	// variant's payload is rebuilt from typed fields (mirrors the OpenAI
+	// path's ToolCallArgs nil-ing in respondWithSubmitToolCall).
+	responseCfg := cfg
+	responseCfg.ToolCallArgs = nil
+	h.respondGeminiWithSubmitToolCall(w, responseCfg)
 	return true
 }
 

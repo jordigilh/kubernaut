@@ -376,6 +376,67 @@ var _ = Describe("Mock LLM discovery planner wiring", func() {
 			"the Gemini handler carries the same legacy-script translation as the OpenAI path (kubernaut#2969)")
 	})
 
+	It("IT-MOCK-2969-004 [kubernaut#2969]: a discovery-override scenario is never bypassed by the legacy-submit translation", func() {
+		registry := scenarios.NewRegistry()
+		registry.Register(&configuredTestScenario{config: scenarios.MockScenarioConfig{
+			ScenarioName: "legacy-submit-with-discovery-override",
+			WorkflowID:   "workflow-target",
+			// The legacy script name AND a discovery-tool chain: the discovery
+			// planner must own this conversation (IT-MOCK-2442-026 family —
+			// submission overrides cannot bypass membership planning).
+			ToolCallName: openai.ToolSubmitResult,
+			NextToolCall: &scenarios.MultiToolCallEntry{Name: openai.ToolListWorkflows},
+		}})
+		testServer := httptest.NewServer(handlers.NewRouter(registry, false, config.ModeFull))
+		defer testServer.Close()
+
+		result := postOpenAI(testServer.URL, openai.ChatCompletionRequest{
+			Model:    "mock",
+			Messages: []openai.Message{{Role: "user", Content: stringPtr("discovery override turn")}},
+			Tools:    openAIDiscoveryToolsWithSubmit(),
+		})
+		Expect(result.Choices[0].Message.ToolCalls).To(HaveLen(1))
+		Expect(result.Choices[0].Message.ToolCalls[0].Function.Name).To(Equal(openai.ToolListAvailableActions),
+			"the legacy-submit translation must carry the same !discoveryOverride guard as every sibling branch: an override scenario routes through membership planning, never a direct submit")
+	})
+
+	It("IT-MOCK-2969-005 [kubernaut#2969]: the Gemini legacy-submit translation rebuilds the payload from typed fields", func() {
+		registry := scenarios.NewRegistry()
+		registry.Register(&configuredTestScenario{config: scenarios.MockScenarioConfig{
+			ScenarioName: "legacy-submit-gemini-payload",
+			WorkflowID:   "workflow-target",
+			RootCause:    "Scripted root cause",
+			Severity:     "critical",
+			ToolCallName: openai.ToolSubmitResult,
+			// The legacy script's args carry an RCA-only payload with NO
+			// selected_workflow — the translation must discard them and
+			// rebuild via analysisJSON.
+			ToolCallArgs: map[string]interface{}{
+				"root_cause_analysis": map[string]interface{}{"summary": "Scripted root cause"},
+			},
+		}})
+		testServer := httptest.NewServer(handlers.NewRouter(registry, false, config.ModeFull))
+		defer testServer.Close()
+
+		tools := []response.GeminiToolDecl{{FunctionDeclarations: []response.GeminiFunctionDecl{
+			{Name: openai.ToolListAvailableActions},
+			{Name: openai.ToolListWorkflows},
+			{Name: openai.ToolGetWorkflow},
+			{Name: openai.ToolSubmitResultWithWorkflow},
+		}}}
+		result := postGemini(testServer.URL, response.GeminiRequest{
+			Contents: []response.GeminiContent{{Role: "user", Parts: []response.GeminiPart{{Text: "workflow selection turn"}}}},
+			Tools:    tools,
+		})
+		fc := result.Candidates[0].Content.Parts[0].FunctionCall
+		Expect(fc).NotTo(BeNil())
+		Expect(fc.Name).To(Equal(openai.ToolSubmitResultWithWorkflow))
+		argsJSON, err := json.Marshal(fc.Args)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(argsJSON).To(ContainSubstring("selected_workflow"),
+			"the Gemini translation must rebuild the split-submit payload from typed fields — the legacy scripted args carry no selected_workflow by design (run 46234907586)")
+	})
+
 	It("IT-MOCK-2442-023: explicit scenario force-text suppresses unresolved workflow submission", func() {
 		forceText := true
 		registry := scenarios.DefaultRegistryWithOverrides(&config.Overrides{
