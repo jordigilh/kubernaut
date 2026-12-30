@@ -165,7 +165,7 @@ The operator renders exactly three unbound ClusterRoles, with fixed names
 | ClusterRole | Rule | What it allows |
 |---|---|---|
 | `kubernaut-console-access` | `kubernaut.ai` `console`, verb `use` | Passing the console login gate (checked only when `consoleAccessAuthorizationCheckEnabled=true`; default is auth-only) |
-| `kubernaut-console-reader` | `kubernaut.ai` `tools`, verb `use`, resourceNames: `kubernaut_read_policy_scope`, `kubernaut_list_managed_resources`, `kubernaut_get_managed_resource` | The Console UI's read capabilities (policy scope, managed-resource projections) |
+| `kubernaut-console-reader` | `kubernaut.ai` `tools`, verb `use`, resourceNames: `kubernaut_read_policy_scope`, `kubernaut_list_managed_resources`, `kubernaut_get_managed_resource`, `kubernaut_read_policy_context`, `kubernaut_list_fleet_clusters`, `kubernaut_get_fleet_cluster`, `kubernaut_list_workflows`, `kubernaut_get_workflow`, `kubernaut_list_remediation_cases`, `kubernaut_get_remediation_case` (verified against the operator's rendered `ConsoleReaderClusterRole`) | The Console UI's read capabilities (policy scope/context, managed-resource projections, fleet-cluster identity, workflow catalog, remediation cases) |
 | `kubernaut-console-inventory-reader` | core API-group `get`/`list` on local-target resources | The Console's inventory projection reads |
 
 Everything else is operator-composed capability roles (#2716).
