@@ -326,7 +326,9 @@ paths:
         comment frames (`: heartbeat`) carrying no data payload; watch
         reconnection is transparent to the client. Each data frame is a
         JSON-RPC 2.0 notification envelope (no id) whose method names the
-        frame type.
+        frame type. Failures are HTTP-level, never in-stream frames: parse,
+        body-limit, unknown-method, and unknown-rr_id rejections use the
+        documented 400 JSON-RPC response (error-code table in DD-AF-008).
       tags: [a2a]
       security:
         - bearerAuth: []
@@ -2345,6 +2347,10 @@ components:
           type: object
           # Open record: values are per-phase and server-sourced (SC-7);
           # members are documented per-phase in DD-AF-008.
+          description: >-
+            Per-phase context (open record): members and value types vary
+            by phase and are documented per-phase in DD-AF-008; all values
+            are server-sourced, never client-supplied.
           additionalProperties: true
 
     StatusUpdateFrame:
@@ -2371,6 +2377,9 @@ components:
       properties:
         reason:
           type: string
+          description: >-
+            Why the stream is closing. Free-form; the only current emission
+            value is token_expiry (the deadline pre-warning, DD-AF-008).
         reconnect:
           type: boolean
           description: >-
