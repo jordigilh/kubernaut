@@ -59,6 +59,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/bedrock"
 	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	"github.com/anthropics/anthropic-sdk-go/vertex"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -321,7 +322,7 @@ func applyHTTPOptions(sdkOpts []option.RequestOption, o *clientOpts, tokenSource
 // Chat translates a Kubernaut ChatRequest to the Anthropic Messages API,
 // calls the SDK, and maps the response back.
 func (c *Client) Chat(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
-	params, err := c.buildParams(req, false)
+	params, schemas, err := c.buildParams(req, false)
 	if err != nil {
 		return llm.ChatResponse{}, err
 	}
@@ -331,12 +332,12 @@ func (c *Client) Chat(ctx context.Context, req llm.ChatRequest) (llm.ChatRespons
 		return llm.ChatResponse{}, c.classifyErr(fmt.Errorf("anthropicfamily: %w", err))
 	}
 
-	return c.checkedResponse(msg, req.Tools)
+	return c.checkedResponse(msg, schemas)
 }
 
 const assistantRole = "assistant"
 
-func (c *Client) checkedResponse(msg *anthropic.Message, tools []llm.ToolDefinition) (llm.ChatResponse, error) {
+func (c *Client) checkedResponse(msg *anthropic.Message, schemas llm.BedrockToolSchemas) (llm.ChatResponse, error) {
 	reply := c.mapResponse(msg)
 	if c.bedrock {
 		if msg.Role != assistantRole {
@@ -345,17 +346,16 @@ func (c *Client) checkedResponse(msg *anthropic.Message, tools []llm.ToolDefinit
 		if msg.StopReason == "" {
 			return llm.ChatResponse{}, llm.MarkNonRetryable(errors.New("bedrock response missing stop reason"))
 		}
-		return llm.CheckToolTurn(reply, tools)
+		return llm.CheckToolTurn(reply, schemas)
 	}
 	return reply, nil
 }
 
 // classifyErr marks err non-retryable (kubernaut#1585) when it unwraps to
 // the Anthropic SDK's typed *anthropic.Error with a permanent
-// (400/401/403/404-class) StatusCode. Classification happens here, at this
-// package's own translation boundary, rather than in the shared llm
-// package, so the generic retry machinery never needs to import a
-// provider SDK (DD-KA-019 Framework Isolation).
+// (400/401/403/404-class) status or a permanent Bedrock stream error.
+// Keeping classification in this adapter avoids importing a provider SDK
+// into the shared retry machinery (DD-KA-019 Framework Isolation).
 func (c *Client) classifyErr(err error) error {
 	var apiErr *anthropic.Error
 	if !errors.As(err, &apiErr) {
@@ -364,6 +364,14 @@ func (c *Client) classifyErr(err error) error {
 	if c.bedrock {
 		// The SDK error includes the response body, which can echo inputs.
 		if apiErr.StatusCode == http.StatusOK {
+			// The SDK maps both AWS exceptions and Claude error chunks to
+			// typed errors after HTTP 200. Only expose known permanent codes.
+			switch code := apiErr.Type(); code {
+			case "validationException", anthropic.ErrorTypeInvalidRequestError,
+				anthropic.ErrorTypeAuthenticationError, anthropic.ErrorTypePermissionError,
+				anthropic.ErrorTypeNotFoundError:
+				return llm.MarkNonRetryable(fmt.Errorf("anthropicfamily: Bedrock provider stream error (%s)", code))
+			}
 			return errors.New("anthropicfamily: Bedrock provider stream error")
 		}
 		err = fmt.Errorf("anthropicfamily: Bedrock request failed (HTTP %d)", apiErr.StatusCode)
@@ -374,7 +382,7 @@ func (c *Client) classifyErr(err error) error {
 	return err
 }
 
-func (c *Client) buildParams(req llm.ChatRequest, streaming bool) (anthropic.MessageNewParams, error) {
+func (c *Client) buildParams(req llm.ChatRequest, streaming bool) (anthropic.MessageNewParams, llm.BedrockToolSchemas, error) {
 	params := anthropic.MessageNewParams{
 		Model:     c.model,
 		MaxTokens: int64(4096),
@@ -388,8 +396,13 @@ func (c *Client) buildParams(req llm.ChatRequest, streaming bool) (anthropic.Mes
 	params.System = system
 	params.Messages = messages
 
+	var schemas llm.BedrockToolSchemas
 	if len(req.Tools) > 0 {
-		params.Tools = buildAnthropicTools(req.Tools, c.logger)
+		var err error
+		params.Tools, schemas, err = c.buildAnthropicTools(req.Tools)
+		if err != nil {
+			return params, nil, err
+		}
 	}
 
 	reasoning := req.Options.Reasoning
@@ -399,7 +412,7 @@ func (c *Client) buildParams(req llm.ChatRequest, streaming bool) (anthropic.Mes
 	if reasoning != nil && reasoning.Enabled {
 		if c.bedrock {
 			if err := pkgconfig.ValidateBedrockThinkingBudget(reasoning.BudgetTokens, streaming && req.Options.Reasoning != nil); err != nil {
-				return params, llm.MarkNonRetryable(err)
+				return params, nil, llm.MarkNonRetryable(err)
 			}
 		}
 		thinking, effort := resolveThinkingParam(reasoning, c.model)
@@ -413,12 +426,12 @@ func (c *Client) buildParams(req llm.ChatRequest, streaming bool) (anthropic.Mes
 		// Manual thinking requires the default sampling settings. Base the
 		// decision on the wire mode, as minimal effort can disable thinking.
 		if err := setBedrockThinkingLimit(&params, req.Options.MaxTokens, streaming); err != nil {
-			return params, llm.MarkNonRetryable(err)
+			return params, nil, llm.MarkNonRetryable(err)
 		}
 	} else if req.Options.Temperature != nil {
 		params.Temperature = anthropic.Float(*req.Options.Temperature)
 	}
-	return params, nil
+	return params, schemas, nil
 }
 
 // Bedrock counts Claude thinking and answer tokens together. Keep KA's
@@ -558,14 +571,25 @@ func reasoningToContentBlock(r *llm.ReasoningBlock) anthropic.ContentBlockParamU
 	}
 }
 
-// buildAnthropicTools translates Kubernaut's provider-agnostic tool
-// definitions into Anthropic's ToolUnionParam list, tolerating malformed
-// parameter schemas (logged, falls back to an empty schema) rather than
-// failing the whole request.
-func buildAnthropicTools(toolDefs []llm.ToolDefinition, logger logr.Logger) []anthropic.ToolUnionParam {
+// Resolve the full schema before forwarding its JSON through the Bedrock SDK.
+// Native and Vertex keep their existing tolerant parser.
+func (c *Client) buildAnthropicTools(toolDefs []llm.ToolDefinition) ([]anthropic.ToolUnionParam, llm.BedrockToolSchemas, error) {
+	var schemas llm.BedrockToolSchemas
+	if c.bedrock {
+		var err error
+		schemas, err = llm.ResolveBedrockTools(toolDefs)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	tools := make([]anthropic.ToolUnionParam, 0, len(toolDefs))
 	for _, td := range toolDefs {
-		schema := parseInputSchema(td.Parameters, logger)
+		var schema anthropic.ToolInputSchemaParam
+		if c.bedrock {
+			schema = param.Override[anthropic.ToolInputSchemaParam](td.BedrockInputSchema())
+		} else {
+			schema = parseInputSchema(td.Parameters, c.logger)
+		}
 		tools = append(tools, anthropic.ToolUnionParam{
 			OfTool: &anthropic.ToolParam{
 				Name:        td.Name,
@@ -574,7 +598,7 @@ func buildAnthropicTools(toolDefs []llm.ToolDefinition, logger logr.Logger) []an
 			},
 		})
 	}
-	return tools
+	return tools, schemas, nil
 }
 
 func parseInputSchema(raw json.RawMessage, logger logr.Logger) anthropic.ToolInputSchemaParam {
@@ -726,6 +750,7 @@ func (s *bedrockStream) accept(event anthropic.MessageStreamEventUnion) bool {
 		s.stopped = len(s.open) == 0
 		return s.stopped
 	default:
+		// Unknown events fail permanently by design. The SDK handles ping and error before this guard.
 		return false
 	}
 	return true
@@ -748,7 +773,7 @@ func (c *Client) accumulateEvent(acc *anthropic.Message, guard *bedrockStream, e
 // deltas incrementally. The final ChatResponse is built from the accumulated
 // message, reusing the existing mapResponse path.
 func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, callback func(llm.ChatStreamEvent) error) (llm.ChatResponse, error) {
-	params, err := c.buildParams(req, true)
+	params, schemas, err := c.buildParams(req, true)
 	if err != nil {
 		return llm.ChatResponse{}, err
 	}
@@ -777,7 +802,7 @@ func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, callback f
 	if c.bedrock && !guard.stopped {
 		return llm.ChatResponse{}, llm.MarkNonRetryable(errors.New("bedrock: Claude stream missing message_stop"))
 	}
-	final, err := c.checkedResponse(&acc, req.Tools)
+	final, err := c.checkedResponse(&acc, schemas)
 	if err != nil {
 		return llm.ChatResponse{}, err
 	}

@@ -49,9 +49,19 @@ combination fails before model dispatch.
 
 ### Scope of tool validation
 
-Only the two Bedrock adapters call `CheckToolTurn`. They have verified
-contracts for final stops, tool identities and parameter schemas. The
-concurrent dispatcher is shared with native Anthropic, Vertex, Gemini,
+The Bedrock adapters call `ResolveBedrockTools` before sending a request.
+They resolve each declared object schema locally, including definitions
+referenced with `$ref`. A malformed schema or an unresolved reference
+stops the request with a tool name and a safe diagnostic. No network
+loader is configured. The Claude SDK forwards the declaration as raw
+`input_schema` and Chat retains the original `function.parameters`.
+For a tool without parameters both adapters send an object schema with
+empty properties. This keeps the required Claude field on the wire.
+`CheckToolTurn` checks the full reply against those same resolved schemas.
+The schemas belong to one request, so phase changes and reloads cannot
+reuse a stale tool definition.
+
+The concurrent dispatcher is shared with native Anthropic, Vertex, Gemini,
 OpenAI and compatible gateways. Applying Bedrock's checks there would
 change how those existing integrations handle provider-specific stops,
 schemas and partial calls. A malformed turn from another provider can
@@ -59,21 +69,28 @@ still reach dispatch. Extending the check requires a separate review of
 each provider's contract and fixtures.
 
 A Bedrock refusal or guardrail intervention stops the turn with a
-specific non-retryable error. Returning a successful empty answer could
-cause RCA extraction to parse the refusal and submit a correction.
-The agent also stops on a malformed stream. Transient service and
-transport failures retain the existing retry rules before any observer
-output. Diagnostics use recognized service codes and HTTP status,
-excluding raw response bodies.
+specific non-retryable error. We rejected the alternative of returning
+an empty success because RCA extraction would then attempt a correction.
+The earlier implementation classified a refusal as a malformed reply.
+A successful HTTP connection can still carry an AWS
+[`validationException`](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ResponseStream.html)
+or a Claude input error. The SDK supplies the error type separately from
+the raw body. These failures and malformed events stop the request.
+Before observer output, throttling and model stream failures retain the
+existing retry policy. Diagnostics expose only recognized codes or the
+HTTP status.
 
 ## Verification for #1582
 
 The [test plan](../../testing/1582/TEST_PLAN.md) covers configuration,
 identity isolation, reloads and stream completion. Synthetic calls in
 us-east-1 exercised regular and streamed tool proposals followed by
-matching tool results on all three routes. Claude accepted replay of its
-signed thinking block. The final message stop arrived separately from
-the model stop reason in the preceding event.
+matching tool results on all three routes. We compared the serialized
+schema on all four requests per route, including `$defs`, `$ref`,
+`required`, both property count limits and `additionalProperties: false`.
+Claude accepted replay of its signed thinking block. The final message
+stop arrived separately from the model stop reason in the preceding
+event.
 Runtime Chat returned `[DONE]` after the usage record. Mantle Chat
 ended after the usage record, so accepting that ending requires a model
 finish followed by a usage-only frame on that specific route.
@@ -96,6 +113,6 @@ stream termination. This verification covers the three listed IDs only.
 
 **Document Control**:
 - **Created**: 2026-07-06
-- **Version**: 1.2
+- **Version**: 1.3
 - **Updated**: 2026-12-29
 - **Status**: Implemented in #2968, pending merge

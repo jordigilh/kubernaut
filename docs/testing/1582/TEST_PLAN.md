@@ -1,6 +1,6 @@
 # Test plan for Kubernaut Agent on Amazon Bedrock
 
-TP-1582-v1.0 follows the [IEEE 829 hybrid template](../TEST_PLAN_TEMPLATE.md).
+TP-1582-v1.1 follows the [IEEE 829 hybrid template](../TEST_PLAN_TEMPLATE.md).
 BumaldaOverTheWater94, 2026-12-29, branch `BumaldaOverTheWater94/bedrock`.
 
 ## 1. Introduction
@@ -23,8 +23,9 @@ production connection below.
 | Risk | Prevention and evidence |
 | --- | --- |
 | A model or a region sends credentials to the wrong service | Exact model table, regional HTTPS hosts and no redirects. UT-001/002 and IT-002/003 |
-| A stale key changes the AWS identity | Explicit IAM or key choice and isolated sibling profiles. UT-003/004 and IT-001/002 |
+| A stale key changes the AWS identity | Explicit IAM or key choice and isolated sibling profiles. UT-003/004/010 and IT-001/002 |
 | A tool result loses its call ID or thinking signature | Exercise the existing client adapters across two turns and check streamed completion. IT-002/003 and AWS smoke checks |
+| A tool's declared contract differs from the schema checked after inference | Resolve all schemas before dispatch and compare both requests with the declaration. IT-012/013 |
 | A reload invalidates the current conversation | Reject model changes and keep the current client on failure. IT-001 |
 
 ## 4. Scope
@@ -84,11 +85,14 @@ existing investigation audit tests. CC8.1 covers this change's review.
 | UT-KA-1582-008 | All seven noncommercial partition families are excluded. Diagnostics identify the affected profile once. | Yes |
 | UT-KA-1582-009 | A refusal stops before RCA extraction with a precise, non-retryable reason. An invalid tool stop still blocks dispatch. | Yes |
 | IT-KA-1582-008 | Both Chat endpoints accept usage records with omitted or empty choices after a finish, subject to their transport rules. | Yes |
-| IT-KA-1582-009 | Malformed streams do not retry. Temporary upstream failures remain retryable, with sanitized errors. | Yes |
+| IT-KA-1582-009 | Invalid streams and Claude validation exceptions do not retry. Throttling and model stream errors remain retryable, with sanitized errors. | Yes |
 | IT-KA-1582-010 | Validate the 21,332 and 21,333 boundary on base profiles, siblings and reload. The previous client remains usable. | Yes |
 | IT-KA-1582-011 | Resolve the selected file before construction. An unresolved reference cannot become an anonymous request. | Yes |
+| UT-KA-1582-010 | IAM diagnostics name both key fields and never echo credentials. | Yes |
+| IT-KA-1582-012 | A malformed or unresolved schema on an unused sibling stops all three routes before a request or callback. | Yes |
+| IT-KA-1582-013 | Every constraint reaches Claude and both Chat endpoints. Replay preserves the schema and call ID. Invalid arguments cannot reach dispatch. | Yes |
 
-Require 9/9 unit scenarios and 11/11 wiring points. A focused AWS journey
+Require 10/10 unit scenarios and 13/13 wiring points. A focused AWS journey
 checks external wire behavior. It does not certify a deployed cluster.
 
 ## 9. Test cases
@@ -152,12 +156,14 @@ make test
 | Retry decisions | Both KA adapters | Classify malformed events separately from transient provider failures | IT-KA-1582-009 |
 | Budget boundary | Startup and reload | Reject unsupported profile budgets before publishing an updated client | IT-KA-1582-010 |
 | API key handoff | Resolved profile to builder | Require a resolved key for Chat, leave IAM independent | IT-KA-1582-011 |
+| Offered tools | KA client builder, regular and streaming calls | Resolve every declared input schema locally before invoking a model | IT-KA-1582-012 |
+| Tool replay | Claude and Chat request builders and response checks | Preserve the full input schema for the proposal, the tool result and the next reply | IT-KA-1582-013 |
 
 ### Residual risk outside Bedrock
 
 | Scenario | Deliberate scope | Residual risk |
 | --- | --- | --- |
-| UT-KA-1582-006 and IT-KA-1582-005 | Only KA Bedrock clients gate the complete tool batch. Native Claude, Vertex, Gemini, OpenAI and compatible gateways keep existing dispatch behavior. | A malformed turn on an existing provider can still reach concurrent dispatch. Changing those contracts needs separate provider fixtures and compatibility review. |
+| UT-KA-1582-006 and IT-KA-1582-005/012/013 | Only KA Bedrock clients prevalidate schemas and gate the complete tool batch. Native Claude, Vertex, Gemini, OpenAI and compatible gateways keep existing dispatch behavior. | A malformed turn on an existing provider can still reach concurrent dispatch. Changing those contracts needs separate provider fixtures and compatibility review. |
 
 ### State and fixture review
 
@@ -165,9 +171,11 @@ make test
 | --- | --- |
 | Startup and empty phase map | The effective profile resolver reads the configured key once. The builder requires a resolved key for Chat. IAM uses the AWS credential chain. The base client remains available with zero phase registrations. |
 | Phase and alignment profiles | The resolver checks each profile independently before construction. Each profile must support regular Claude calls because gates and RCA extraction can run without streaming. |
+| Empty tool registry | The investigator still supplies the phase's result tool or both workflow result tools. A request with no offers accepts text and rejects any returned tool. |
+| First and subsequent tool offers | Each adapter resolves the current tools before writing a request. It retains only this call's schema map for the reply. The next turn resolves its own list. Invalid declarations never start a stream or invoke a callback. |
 | First and subsequent requests | Each stream owns its buffers. The model finish supplies the pending reply. Final usage updates token counts. Runtime needs the transport marker. Mantle can end after a usage record following the model finish. |
-| Reload | Validation precedes the base swap. An invalid phase budget rejects the candidate and keeps the previous client. Valid profiles retain the established client replacement and phase removal paths. |
-| Failure and shutdown | Malformed streams and refusals return no tool calls and no final callback. The existing client and stream owners still close resources. No new goroutine or registration survives shutdown. |
+| Reload | Validation precedes the base swap. An invalid phase budget rejects the candidate and keeps the previous client. Valid profiles retain the established client replacement and phase removal paths. A pinned call keeps its own schemas. |
+| Failure and shutdown | Malformed streams and refusals return no tool calls and no final callback. The existing client and stream owners still close resources. The schema map needs no goroutine, registry entry or shutdown hook. |
 
 The regular and streamed requests use the production builder. Tests
 check SigV4 scope, Chat bearer selection, the regional paths, tool IDs,
@@ -175,7 +183,23 @@ thinking settings, and `stream_options.include_usage`. Signed Claude
 traces showed a final message stop after the stop reason. Runtime and
 Mantle sent a finish followed by usage with empty choices. Only Runtime
 then sent `[DONE]`. Omitted choices, failed HTTP requests, provider
-errors and malformed frames are synthetic cases.
+errors and malformed frames are synthetic cases. IT-009 injects an
+unknown Claude event during a tool call. The SDK handles ping and error
+events separately. The guard treats an unrecognized event as permanent
+and returns no tools or completion callback. In separate synthetic
+HTTP 200 responses, an AWS exception frame carries its category in
+`:exception-type`. A Claude error chunk carries it in `error.type`.
+Both travel through the pinned SDK. Input validation stops after one
+attempt, while throttling, overload and model stream errors can retry
+before any output. Unknown exception codes and raw messages stay hidden.
+
+The AWS tool replay used a single synthetic city argument, a local
+`$ref` into `$defs`, `required`, both property count limits and
+`additionalProperties: false`. Compare every outgoing declaration to
+the original before forwarding it. The offline fixture also checks the
+real Alertmanager `get_alerts` declaration on the first call and replay.
+A third tool has no parameters. Both requests on each route must contain
+an object input schema with empty properties for that tool.
 
 ## 15. Existing tests requiring updates
 
@@ -205,3 +229,9 @@ traces contained empty choices on final usage. Omitted choices and
 in-band errors are compatibility and failure fixtures. The compact
 `data:` fixtures also exercise the [optional space in an SSE field](https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation)
 on Bedrock, including an error after pending tools.
+
+The [follow-up review](https://github.com/jordigilh/kubernaut/pull/2968#pullrequestreview-6555272863)
+adds UT-010 and IT-012/013. Exercise regular and streamed calls, a valid
+first tool and an invalid sibling, and a second turn containing a tool
+result. Check the actual request after SDK serialization. Verify that
+a schema error prevents network access, callbacks and retries.

@@ -18,21 +18,67 @@ package llm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
+// BedrockInputSchema keeps a parameterless tool explicit on both protocols.
+// Claude requires input_schema and the SDK omits the zero value.
+func (t ToolDefinition) BedrockInputSchema() json.RawMessage {
+	if len(t.Parameters) == 0 {
+		return json.RawMessage(`{"type":"object","properties":{}}`)
+	}
+	return t.Parameters
+}
+
+// BedrockToolSchemas holds the input contracts for a single request.
+type BedrockToolSchemas map[string]*jsonschema.Resolved
+
+// ResolveBedrockTools checks every offered schema before inference, even
+// when a model would never have called the affected tool. Resolution is
+// local only. Parser and resolver error strings may contain schema values.
+func ResolveBedrockTools(defs []ToolDefinition) (BedrockToolSchemas, error) {
+	schemas := make(BedrockToolSchemas, len(defs))
+	for _, tool := range defs {
+		resolved, err := resolveToolSchema(tool.BedrockInputSchema())
+		if err != nil {
+			return nil, MarkNonRetryable(fmt.Errorf("bedrock: invalid schema for tool %q: %w", tool.Name, err))
+		}
+		schemas[tool.Name] = resolved
+	}
+	return schemas, nil
+}
+
+func resolveToolSchema(raw json.RawMessage) (*jsonschema.Resolved, error) {
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		if syntax, ok := errors.AsType[*json.SyntaxError](err); ok {
+			return nil, fmt.Errorf("invalid JSON at byte %d", syntax.Offset)
+		}
+		return nil, errors.New("invalid JSON Schema keyword value")
+	}
+	if schema.Type != "object" {
+		return nil, errors.New("expected an object input schema")
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		return nil, errors.New("cannot resolve schema constraints or local references")
+	}
+	return resolved, nil
+}
+
 // CheckToolTurn validates the entire assistant turn before KA can start any
 // of its concurrent tool calls. Never include model arguments in errors.
-func CheckToolTurn(reply ChatResponse, offered []ToolDefinition) (ChatResponse, error) {
+func CheckToolTurn(reply ChatResponse, offered BedrockToolSchemas) (ChatResponse, error) {
 	if len(reply.ToolCalls) == 0 {
 		switch reply.FinishReason {
 		case FinishReasonStop, FinishReasonLength:
 			return reply, nil
 		case "content_filter", "refusal", "guardrail_interrupted":
-			// Returning an empty success can trigger a second RCA submission.
+			// Avoid treating a refusal as empty success. RCA would try a correction.
 			return ChatResponse{}, MarkNonRetryable(fmt.Errorf("bedrock: model response blocked (%s)", reply.FinishReason))
 		default:
 			return ChatResponse{}, MarkNonRetryable(fmt.Errorf("unexpected Bedrock finish without tool calls"))
@@ -41,45 +87,29 @@ func CheckToolTurn(reply ChatResponse, offered []ToolDefinition) (ChatResponse, 
 	if reply.FinishReason != FinishReasonToolCalls {
 		return ChatResponse{}, MarkNonRetryable(fmt.Errorf("bedrock: returned tools without a successful tool stop"))
 	}
-	defs := make(map[string]json.RawMessage, len(offered))
-	for _, tool := range offered {
-		defs[tool.Name] = tool.Parameters
-	}
 	seen := make(map[string]bool, len(reply.ToolCalls))
 	for i, call := range reply.ToolCalls {
 		if strings.TrimSpace(call.ID) == "" || seen[call.ID] {
 			return ChatResponse{}, MarkNonRetryable(fmt.Errorf("tool call %d has a missing or duplicate id", i))
 		}
 		seen[call.ID] = true
-		params, ok := defs[call.Name]
+		schema, ok := offered[call.Name]
 		if !ok {
 			return ChatResponse{}, MarkNonRetryable(fmt.Errorf("tool call %d was not offered for this turn", i))
 		}
-		if err := validateToolInput(params, call.Arguments); err != nil {
-			return ChatResponse{}, MarkNonRetryable(fmt.Errorf("tool call %d: %w", i, err))
+		if err := validateToolInput(schema, call.Arguments); err != nil {
+			return ChatResponse{}, MarkNonRetryable(fmt.Errorf("tool call %d (%q): %w", i, call.Name, err))
 		}
 	}
 	return reply, nil
 }
 
-func validateToolInput(params json.RawMessage, arguments string) error {
+func validateToolInput(schema *jsonschema.Resolved, arguments string) error {
 	var input map[string]any
 	if err := json.Unmarshal([]byte(arguments), &input); err != nil || input == nil {
 		return fmt.Errorf("expected a JSON object")
 	}
-	if len(params) == 0 {
-		return nil
-	}
-	var schema jsonschema.Schema
-	if err := json.Unmarshal(params, &schema); err != nil {
-		return fmt.Errorf("invalid tool schema")
-	}
-	// Local schema resolution only. No network loader is configured.
-	resolved, err := schema.Resolve(nil)
-	if err != nil {
-		return fmt.Errorf("cannot resolve tool schema")
-	}
-	if errValidate := resolved.Validate(input); errValidate != nil {
+	if schema == nil || schema.Validate(input) != nil {
 		return fmt.Errorf("arguments do not match the tool schema")
 	}
 	return nil

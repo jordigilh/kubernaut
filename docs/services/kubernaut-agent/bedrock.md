@@ -39,7 +39,9 @@ In the separate LLM runtime YAML use
 model: "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 ```
 
-Omit `apiKeyFile`. Remove `AWS_BEARER_TOKEN_BEDROCK` from the agent
+Omit `apiKeyFile`. IAM also rejects a key supplied in memory. The
+`apiKey` in that diagnostic names the resolved value, which cannot be
+set directly in YAML. Remove `AWS_BEARER_TOKEN_BEDROCK` from the agent
 environment because the Anthropic SDK gives it precedence over signed
 requests. To enable reasoning, set `ai.llm.reasoning` to
 `{enabled: true, budgetTokens: 1024}`. With `enabled: true` alone, the
@@ -92,6 +94,10 @@ agent. Missing and empty files fail validation.
 - This configuration applies to Kubernaut Agent. API Frontend credentials
   remain independent. The two GPT OSS routes use Chat Completions and
   do not implement Responses API reasoning.
+- Give each tool an object input schema. The agent resolves local
+  references before inference and forwards the full declaration on
+  all three routes. If a schema fails, check the named tool's JSON,
+  keyword types and local references. Remote references are disabled.
 - A tool request needs an assistant reply, a complete stream when
   streaming is enabled, and a successful tool stop. The agent checks all
   calls against the offered tools and their schemas before starting any.
