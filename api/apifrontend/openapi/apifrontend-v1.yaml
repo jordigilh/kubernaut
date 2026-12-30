@@ -355,7 +355,12 @@ paths:
                   - $ref: "#/components/schemas/StatusUpdateFrame"
                   - $ref: "#/components/schemas/StatusClosingFrame"
         "400":
-          description: Invalid JSON-RPC request, including the status body-limit response; message is invalid_request.
+          description: >-
+            JSON-RPC error envelope (message names the failure):
+            invalid_request for parse and body-limit failures,
+            method_not_found, invalid_params for an empty rr_id, and
+            rr_not_found for an unknown RemediationRequest. Error-code
+            table in DD-AF-008.
           headers:
             X-Kubernaut-Backend-Incarnation:
               $ref: "#/components/headers/BackendIncarnation"
@@ -2309,8 +2314,9 @@ components:
           description: >-
             Client request id, string or integer (null-tolerant JSON-RPC ids
             are deliberately excluded, matching JsonRpcRequest). The error
-            envelope echoes the token byte-for-byte (PR #2887); the backend
-            keeps it as raw bytes, so large integers lose no precision.
+            envelope echoes this request id byte-for-byte (PR #2887); the
+            backend keeps it as raw bytes, so large integers lose no
+            precision.
           oneOf:
             - type: string
             - type: integer
@@ -2333,9 +2339,9 @@ components:
         phase:
           type: string
           description: >-
-            RemediationRequest OverallPhase value (per DD-AF-008). Deliberately
-            not enumerated: the vocabulary lives on the CRD
-            (RemediationPhase) and evolves independently of this spec.
+            The RemediationRequest status.overallPhase value (RemediationPhase
+            vocabulary, per DD-AF-008). Deliberately not enumerated: the
+            vocabulary lives on the CRD and evolves independently of this spec.
         timestamp:
           type: string
           format: date-time
