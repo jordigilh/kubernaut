@@ -782,7 +782,7 @@ func waitForAFPersonaRBAC(ctx context.Context, kubeconfigPath string, writer io.
 			return nil
 		}
 		if sleepErr := sleepOrDone(ctx); sleepErr != nil {
-			return fmt.Errorf("wait for AF persona RBAC SAR: %w", sleepErr)
+			return fmt.Errorf("wait for AF persona RBAC SAR: %w (last denial/error: %w)", sleepErr, err)
 		}
 	}
 	return fmt.Errorf("AF persona RBAC SAR did not allow the full persona×tool contract within 60s: %w", err)

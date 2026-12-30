@@ -24,18 +24,19 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", Serial, 
 		Expect(infrastructure.BindAFPersonaRBAC(ctx, kubeconfigPath, GinkgoWriter)).To(Succeed())
 
 		By("injecting mid-run drift: delete the sre persona group binding (the live-lane receipt's missing-subject shape)")
+		// Registered BEFORE the deletion: a partially-successful delete (binding
+		// gone, command still failing) must not leave the suite without its
+		// convergence path. Reconcile is idempotent, so re-binding when the
+		// deletion never happened is a no-op.
+		DeferCleanup(func() error {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+			defer cancel()
+			return infrastructure.BindAFPersonaRBAC(cleanupCtx, kubeconfigPath, GinkgoWriter)
+		})
 		delCmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", kubeconfigPath,
 			"delete", "clusterrolebinding", "kubernaut-tool-sre-binding", "--ignore-not-found")
 		delOut, delErr := delCmd.CombinedOutput()
 		Expect(delErr).NotTo(HaveOccurred(), "drift injection failed: %s", string(delOut))
-		// If a later step fails, the suite must not inherit the deleted
-		// binding — converge the drift on cleanup, under a bounded context
-		// so a hung kubectl/apiserver cannot block the suite forever.
-		DeferCleanup(func() error {
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-			defer cancel()
-			return infrastructure.BindAFPersonaRBAC(cleanupCtx, kubeconfigPath, GinkgoWriter)
-		})
 
 	By("mid-run can-i probe: the drift must fail fast naming persona and capability, never pass silently")
 	// The apiserver authz authorizer serves SAR from an informer-cached view

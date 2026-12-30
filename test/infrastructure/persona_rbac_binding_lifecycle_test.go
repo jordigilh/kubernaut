@@ -94,11 +94,13 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 			Expect(bindIdx).To(BeNumerically(">=", 0), "BindAFPersonaRBAC must exist")
 			Expect(waitIdx).To(BeNumerically(">", bindIdx), "waitForAFPersonaRBAC must follow BindAFPersonaRBAC")
 			// Scope to BindAFPersonaRBAC's own body: the span to waitForAFPersonaRBAC
-			// also covers the helpers declared between them, whose internals are
-			// not what this cell pins.
+			// also covers the helpers and type declarations between them, whose
+			// internals are not what this cell pins.
 			bindSpan := text[bindIdx:waitIdx]
-			if end := strings.Index(bindSpan, "\nfunc "); end >= 0 {
-				bindSpan = bindSpan[:end]
+			for _, marker := range []string{"\nfunc ", "\ntype "} {
+				if end := strings.Index(bindSpan, marker); end >= 0 {
+					bindSpan = bindSpan[:end]
+				}
 			}
 			Expect(bindSpan).To(ContainSubstring("kubectlAuthReconcileManifest"),
 				"the persona RBAC manifest must be applied with kubectl auth reconcile (#2969): re-running the bind must heal missing rules/subjects")
