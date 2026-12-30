@@ -572,6 +572,35 @@ var _ = Describe("Mock LLM discovery planner wiring", func() {
 			"dropping the geminiHasSubmitWithWorkflowTool guard must fail this cell: investigator-phase requests keep the legacy name")
 	})
 
+	It("IT-MOCK-2969-013 [kubernaut#2969]: the OpenAI translation rebuilds the payload from typed fields", func() {
+		registry := scenarios.NewRegistry()
+		registry.Register(&configuredTestScenario{config: scenarios.MockScenarioConfig{
+			ScenarioName: "legacy-submit-openai-payload",
+			WorkflowID:   "workflow-target",
+			RootCause:    "Scripted root cause",
+			Severity:     "critical",
+			ToolCallName: openai.ToolSubmitResult,
+			// The legacy script's args carry an RCA-only payload with NO
+			// selected_workflow — the translation must discard them and
+			// rebuild via analysisJSON (mirrors IT-MOCK-2969-005 on Gemini).
+			ToolCallArgs: map[string]interface{}{
+				"root_cause_analysis": map[string]interface{}{"summary": "Scripted root cause"},
+			},
+		}})
+		testServer := httptest.NewServer(handlers.NewRouter(registry, false, config.ModeFull))
+		defer testServer.Close()
+
+		result := postOpenAI(testServer.URL, openai.ChatCompletionRequest{
+			Model:    "mock",
+			Messages: []openai.Message{{Role: "user", Content: stringPtr("workflow selection turn")}},
+			Tools:    openAIDiscoveryToolsWithSubmit(),
+		})
+		tc := result.Choices[0].Message.ToolCalls[0]
+		Expect(tc.Function.Name).To(Equal(openai.ToolSubmitResultWithWorkflow))
+		Expect(tc.Function.Arguments).To(ContainSubstring("selected_workflow"),
+			"the OpenAI translation must rebuild the split-submit payload from typed fields — the legacy scripted args carry no selected_workflow by design (run 46234907586)")
+	})
+
 	It("IT-MOCK-2969-011 [kubernaut#2969]: an empty WorkflowID translates to the no-workflow split variant (OpenAI)", func() {
 		registry := scenarios.NewRegistry()
 		registry.Register(&configuredTestScenario{config: scenarios.MockScenarioConfig{
@@ -604,6 +633,7 @@ var _ = Describe("Mock LLM discovery planner wiring", func() {
 			{Name: openai.ToolListWorkflows},
 			{Name: openai.ToolGetWorkflow},
 			{Name: openai.ToolSubmitResultWithWorkflow},
+			{Name: openai.ToolSubmitResultNoWorkflow},
 		}}}
 		result := postGemini(testServer.URL, response.GeminiRequest{
 			Contents: []response.GeminiContent{{Role: "user", Parts: []response.GeminiPart{{Text: "workflow selection turn"}}}},
@@ -644,7 +674,12 @@ func openAIDiscoveryTools() []openai.Tool {
 }
 
 func openAIDiscoveryToolsWithSubmit() []openai.Tool {
-	return append(openAIDiscoveryTools(), openai.Tool{Type: "function", Function: openai.ToolDefinition{Name: openai.ToolSubmitResultWithWorkflow}})
+	// The real KubernautAgent workflow-selection wire shape advertises BOTH
+	// split variants (run 52682390733 wire receipt).
+	return append(openAIDiscoveryTools(),
+		openai.Tool{Type: "function", Function: openai.ToolDefinition{Name: openai.ToolSubmitResultWithWorkflow}},
+		openai.Tool{Type: "function", Function: openai.ToolDefinition{Name: openai.ToolSubmitResultNoWorkflow}},
+	)
 }
 
 func geminiDiscoveryTools() []response.GeminiToolDecl {
