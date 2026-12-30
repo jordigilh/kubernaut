@@ -110,6 +110,28 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 			err = VerifyPersonaClusterRoleRules(context.Background(), tools, fakeClusterRoles{roles: absent})
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("read persona ClusterRole kubernaut-tool-sre"))
+
+			By("an unrestricted tools rule (empty resourceNames) is the maximal stale grant and fails")
+			unrestricted := contractExactRoles(tools)
+			unrestrictedRole := unrestricted["kubernaut-tool-cicd"]
+			unrestrictedRole.Rules = append(unrestrictedRole.Rules, rbacv1.PolicyRule{
+				APIGroups: []string{"kubernaut.ai"},
+				Resources: []string{"tools"},
+				Verbs:     []string{"use"},
+			})
+			err = VerifyPersonaClusterRoleRules(context.Background(), tools, fakeClusterRoles{roles: unrestricted})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("unrestricted"))
+			Expect(err.Error()).To(ContainSubstring("kubernaut-tool-cicd"))
+
+			By("a wildcard resourceNames entry is unrestricted too")
+			wildcard := contractExactRoles(tools)
+			wildcardRole := wildcard["kubernaut-tool-observability"]
+			wildcardRole.Rules[0].ResourceNames = []string{"*"}
+			err = VerifyPersonaClusterRoleRules(context.Background(), tools, fakeClusterRoles{roles: wildcard})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("unrestricted"))
+			Expect(err.Error()).To(ContainSubstring("kubernaut-tool-observability"))
 		})
 	})
 

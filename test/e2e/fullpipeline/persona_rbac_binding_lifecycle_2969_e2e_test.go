@@ -3,6 +3,7 @@ package fullpipeline
 import (
 	"context"
 	"os/exec"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -55,5 +56,44 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", Serial, 
 		Eventually(ctx, func() error {
 			return infrastructure.ProbeAFPersonaRBAC(ctx, kubeconfigPath)
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
+
+		By("injecting a stale grant: kubernaut-tool-cicd gains kubernaut_approve outside its contract")
+		// Rule 0 is the manifest's single kubernaut.ai/tools rule
+		// (PersonaToolClusterRolesYAML renders one rule per role).
+		patch := `[{"op":"add","path":"/rules/0/resourceNames/-","value":"kubernaut_approve"}]`
+		patchCmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", kubeconfigPath,
+			"patch", "clusterrole", "kubernaut-tool-cicd", "--type=json", "-p", patch)
+		patchOut, patchErr := patchCmd.CombinedOutput()
+		Expect(patchErr).NotTo(HaveOccurred(), "stale-grant injection failed: %s", string(patchOut))
+
+		By("the probe fails naming the outside-the-contract grant")
+		Eventually(ctx, func() error {
+			return infrastructure.ProbeAFPersonaRBAC(ctx, kubeconfigPath)
+		}, 30*time.Second, 2*time.Second).Should(MatchError(ContainSubstring("grants kubernaut_approve outside the contract")))
+
+		By("re-binding prunes the stale grant")
+		Expect(infrastructure.BindAFPersonaRBAC(ctx, kubeconfigPath, GinkgoWriter)).To(Succeed())
+
+		By("the cicd-user SAR denies kubernaut_approve again")
+		// Same informer-cache propagation window as the binding sides.
+		cicdApproveAllowed := func() (bool, error) {
+			sarJSON := `{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","spec":{"user":"cicd-user","groups":["cicd"],"resourceAttributes":{"verb":"use","group":"kubernaut.ai","resource":"tools","name":"kubernaut_approve"}}}`
+			sarCmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", kubeconfigPath,
+				"create", "--raw", "/apis/authorization.k8s.io/v1/subjectaccessreviews", "-f", "-")
+			sarCmd.Stdin = strings.NewReader(sarJSON)
+			out, err := sarCmd.CombinedOutput()
+			if err != nil {
+				return false, err
+			}
+			return strings.Contains(string(out), `"allowed":true`), nil
+		}
+		Eventually(ctx, func() (bool, error) {
+			allowed, err := cicdApproveAllowed()
+			if err != nil {
+				return true, err
+			}
+			return allowed, nil
+		}, 30*time.Second, 2*time.Second).Should(BeFalse(),
+			"the pruned role must deny cicd-user the stale grant")
 	})
 })

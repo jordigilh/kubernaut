@@ -747,14 +747,9 @@ func VerifyPersonaClusterRoleRules(ctx context.Context, personaTools map[string]
 		if err != nil {
 			return fmt.Errorf("read persona ClusterRole kubernaut-tool-%s: %w", persona, err)
 		}
-		granted := map[string]bool{}
-		for _, rule := range role.Rules {
-			if !personaHasString(rule.APIGroups, "kubernaut.ai") || !personaHasString(rule.Resources, "tools") || !personaHasString(rule.Verbs, "use") {
-				continue
-			}
-			for _, name := range rule.ResourceNames {
-				granted[name] = true
-			}
+		granted, err := personaToolsGrantedByRole("kubernaut-tool-"+persona, role)
+		if err != nil {
+			return err
 		}
 		for _, tool := range personaTools[persona] {
 			if !granted[tool] {
@@ -772,6 +767,37 @@ func VerifyPersonaClusterRoleRules(ctx context.Context, personaTools map[string]
 		}
 	}
 	return nil
+}
+
+// personaToolsGrantedByRole returns the tool names a role's
+// kubernaut.ai/tools use rules grant, rejecting applicable rules with
+// empty or wildcard resourceNames — an unrestricted rule is the maximal
+// stale grant and must fail, not pass silently as a non-matching rule.
+// Wildcard selector entries (apiGroups/resources/verbs '*') count as
+// matching.
+func personaToolsGrantedByRole(roleName string, role *rbacv1.ClusterRole) (map[string]bool, error) {
+	granted := map[string]bool{}
+	for _, rule := range role.Rules {
+		if !ruleGrantsKubernautTools(rule) {
+			continue
+		}
+		if len(rule.ResourceNames) == 0 || personaHasString(rule.ResourceNames, "*") {
+			return nil, fmt.Errorf("persona ClusterRole %s has an unrestricted kubernaut.ai/tools use rule (empty or wildcard resourceNames)", roleName)
+		}
+		for _, name := range rule.ResourceNames {
+			granted[name] = true
+		}
+	}
+	return granted, nil
+}
+
+// ruleGrantsKubernautTools reports whether a rule can grant
+// kubernaut.ai/tools with verb use, directly or via wildcards.
+func ruleGrantsKubernautTools(rule rbacv1.PolicyRule) bool {
+	groups := personaHasString(rule.APIGroups, "kubernaut.ai") || personaHasString(rule.APIGroups, "*")
+	resources := personaHasString(rule.Resources, "tools") || personaHasString(rule.Resources, "*")
+	verbs := personaHasString(rule.Verbs, "use") || personaHasString(rule.Verbs, "*")
+	return groups && resources && verbs
 }
 
 func personaHasString(list []string, s string) bool {
