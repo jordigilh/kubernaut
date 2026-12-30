@@ -32,20 +32,24 @@ var _ = Describe("IT-AF-2881-ROLESDOC: execution-history console-roles documenta
 		Expect(text).To(ContainSubstring("kubernaut_list_workflow_execution_history"))
 		Expect(text).To(ContainSubstring("kubernaut_get_workflow_execution_history"))
 
-		// The history capabilities are Console SAR capabilities, not MCP
-		// tools: they must appear only in the hand-written console-roles
-		// section and never in the generated roles matrix (rbacdocs.
-		// FocusAreaCatalog parity, UT-INFRA-RBAC-003) — the absence
-		// checks are scoped to the generated section so a handwritten
-		// entry can never satisfy them (same shape as IT-AF-2757-ROLESDOC).
+		// The history capabilities are console SAR capabilities, not
+		// agent/MCP tools: since DD-TEST-023 (#2970) they appear in
+		// the generated roles matrix with the console-read surface
+		// qualifier — the presence checks are scoped to the generated
+		// section so a handwritten footer entry can never satisfy them
+		// (same shape as IT-AF-2757-ROLESDOC).
 		consoleRolesSection := text[textIndex(text, consoleRolesMarker):textIndex(text, "## Composing your own role")]
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_list_workflow_execution_history"))
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_get_workflow_execution_history"))
 
 		generatedMatrixSection := text[:textIndex(text, consoleRolesMarker)]
-		Expect(generatedMatrixSection).NotTo(ContainSubstring("kubernaut_list_workflow_execution_history"),
-			"console SAR capabilities are not MCP tools and must not appear in the generated matrix")
-		Expect(generatedMatrixSection).NotTo(ContainSubstring("kubernaut_get_workflow_execution_history"),
-			"console SAR capabilities are not MCP tools and must not appear in the generated matrix")
+		for _, capability := range []string{
+			"kubernaut_list_workflow_execution_history", "kubernaut_get_workflow_execution_history",
+		} {
+			Expect(generatedMatrixSection).To(ContainSubstring(capability),
+				"DD-TEST-023 (#2970): read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
+		}
+		Expect(generatedMatrixSection).To(ContainSubstring("console read adapter only"),
+			"the history pair is console-read-only; the generated matrix must carry the surface qualifier")
 	})
 })

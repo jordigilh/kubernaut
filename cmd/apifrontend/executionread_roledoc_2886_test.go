@@ -29,12 +29,12 @@ var _ = Describe("IT-AF-2886-ROLESDOC: live execution-read console-roles documen
 		Expect(err).NotTo(HaveOccurred())
 		text := string(content)
 
-		// The live execution-read capabilities are Console SAR capabilities,
-		// not MCP tools: they must appear only in the hand-written
-		// console-roles section and never in the generated roles matrix
-		// (rbacdocs.FocusAreaCatalog parity, UT-INFRA-RBAC-003) — the
-		// absence checks are scoped to the generated section so a
-		// handwritten entry can never satisfy them (same shape as
+		// The live execution-read capabilities are console SAR
+		// capabilities, not agent/MCP tools: since DD-TEST-023 (#2970)
+		// they appear in the generated roles matrix with the
+		// console-read surface qualifier — the presence checks are
+		// scoped to the generated section so a handwritten footer
+		// entry can never satisfy them (same shape as
 		// IT-AF-2757-ROLESDOC / IT-AF-2881-ROLESDOC).
 		consoleRolesSection := text[textIndex(text, consoleRolesMarker):textIndex(text, "## Composing your own role")]
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_list_workflow_executions"))
@@ -47,10 +47,14 @@ var _ = Describe("IT-AF-2886-ROLESDOC: live execution-read console-roles documen
 		Expect(consoleRolesSection).To(ContainSubstring("verification subresource"))
 
 		generatedMatrixSection := text[:textIndex(text, consoleRolesMarker)]
-		Expect(generatedMatrixSection).NotTo(ContainSubstring("kubernaut_list_workflow_executions"),
-			"console SAR capabilities are not MCP tools and must not appear in the generated matrix")
-		Expect(generatedMatrixSection).NotTo(ContainSubstring("kubernaut_get_workflow_execution"),
-			"console SAR capabilities are not MCP tools and must not appear in the generated matrix")
+		for _, capability := range []string{
+			"kubernaut_list_workflow_executions", "kubernaut_get_workflow_execution",
+		} {
+			Expect(generatedMatrixSection).To(ContainSubstring(capability),
+				"DD-TEST-023 (#2970): read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
+		}
+		Expect(generatedMatrixSection).To(ContainSubstring("console read adapter only"),
+			"the live execution pair is console-read-only; the generated matrix must carry the surface qualifier")
 		Expect(generatedMatrixSection).NotTo(ContainSubstring("kubernaut-console-execution-reader"),
 			"the e2e-harness role is test infrastructure, not an operator-rendered role")
 	})
