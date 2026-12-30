@@ -203,6 +203,15 @@ func (h *handler) handleGeminiConfiguredToolCalls(w http.ResponseWriter, cfg sce
 		writeJSON(w, http.StatusOK, response.BuildGeminiMultiToolCallResponse(cfg.MultiToolCalls))
 		return true
 	}
+	// kubernaut#2969 (run 52682390733 wire receipt): same legacy
+	// submit_result translation as the OpenAI path — a split-protocol
+	// request must receive the split variant, rebuilt from typed fields.
+	if cfg.ToolCallName == openai.ToolSubmitResult &&
+		geminiHasSubmitWithWorkflowTool(tools) &&
+		(!hasFunctionResults || repeatAllowed) {
+		h.respondGeminiWithSubmitToolCall(w, cfg)
+		return true
+	}
 	if !discoveryOverride && cfg.ToolCallName != "" && (!hasFunctionResults || repeatAllowed) {
 		h.trackToolCall(cfg.ToolCallName)
 		writeJSON(w, http.StatusOK, response.BuildGeminiToolCallResponse(cfg.ToolCallName, cfg))

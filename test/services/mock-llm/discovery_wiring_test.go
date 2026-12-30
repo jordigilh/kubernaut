@@ -295,6 +295,87 @@ var _ = Describe("Mock LLM discovery planner wiring", func() {
 		}
 	})
 
+	It("IT-MOCK-2969-001 [kubernaut#2969]: a legacy submit_result script translates to the advertised split submit on the OpenAI path", func() {
+		registry := scenarios.NewRegistry()
+		registry.Register(&configuredTestScenario{config: scenarios.MockScenarioConfig{
+			ScenarioName: "legacy-submit-openai",
+			WorkflowID:   "workflow-target",
+			ToolCallName: openai.ToolSubmitResult,
+		}})
+		testServer := httptest.NewServer(handlers.NewRouter(registry, false, config.ModeFull))
+		defer testServer.Close()
+
+		// KubernautAgent workflow-selection shape (run 52682390733 wire
+		// receipt): the request advertises the split-submit protocol, never
+		// the legacy name.
+		tools := []openai.Tool{
+			{Type: "function", Function: openai.ToolDefinition{Name: openai.ToolListAvailableActions}},
+			{Type: "function", Function: openai.ToolDefinition{Name: openai.ToolListWorkflows}},
+			{Type: "function", Function: openai.ToolDefinition{Name: openai.ToolGetWorkflow}},
+			{Type: "function", Function: openai.ToolDefinition{Name: "todo_write"}},
+			{Type: "function", Function: openai.ToolDefinition{Name: openai.ToolSubmitResultWithWorkflow}},
+			{Type: "function", Function: openai.ToolDefinition{Name: openai.ToolSubmitResultNoWorkflow}},
+		}
+		result := postOpenAI(testServer.URL, openai.ChatCompletionRequest{
+			Model:    "mock",
+			Messages: []openai.Message{{Role: "user", Content: stringPtr("workflow selection turn")}},
+			Tools:    tools,
+		})
+		Expect(result.Choices[0].Message.ToolCalls).To(HaveLen(1))
+		Expect(result.Choices[0].Message.ToolCalls[0].Function.Name).To(Equal(openai.ToolSubmitResultWithWorkflow),
+			"a legacy submit_result script must never be served verbatim to a split-protocol request: KA's phase guard rejects the legacy name, the workflow selection never completes, and every console approval-gate journey renders as a missing-workflow-card timeout (kubernaut#2969, run 52682390733 wire receipt)")
+	})
+
+	It("IT-MOCK-2969-002 [kubernaut#2969]: the legacy submit_result name is preserved for requests that advertise it", func() {
+		registry := scenarios.NewRegistry()
+		registry.Register(&configuredTestScenario{config: scenarios.MockScenarioConfig{
+			ScenarioName: "legacy-submit-investigator",
+			WorkflowID:   "workflow-target",
+			ToolCallName: openai.ToolSubmitResult,
+		}})
+		testServer := httptest.NewServer(handlers.NewRouter(registry, false, config.ModeFull))
+		defer testServer.Close()
+
+		tools := []openai.Tool{
+			{Type: "function", Function: openai.ToolDefinition{Name: "kubernaut_investigate"}},
+			{Type: "function", Function: openai.ToolDefinition{Name: openai.ToolSubmitResult}},
+		}
+		result := postOpenAI(testServer.URL, openai.ChatCompletionRequest{
+			Model:    "mock",
+			Messages: []openai.Message{{Role: "user", Content: stringPtr("investigator turn")}},
+			Tools:    tools,
+		})
+		Expect(result.Choices[0].Message.ToolCalls).To(HaveLen(1))
+		Expect(result.Choices[0].Message.ToolCalls[0].Function.Name).To(Equal(openai.ToolSubmitResult),
+			"an investigator-phase request advertising the legacy name must keep it — translation keys strictly on the advertised split protocol")
+	})
+
+	It("IT-MOCK-2969-003 [kubernaut#2969]: a legacy submit_result script translates to the advertised split submit on the Gemini path", func() {
+		registry := scenarios.NewRegistry()
+		registry.Register(&configuredTestScenario{config: scenarios.MockScenarioConfig{
+			ScenarioName: "legacy-submit-gemini",
+			WorkflowID:   "workflow-target",
+			ToolCallName: openai.ToolSubmitResult,
+		}})
+		testServer := httptest.NewServer(handlers.NewRouter(registry, false, config.ModeFull))
+		defer testServer.Close()
+
+		tools := []response.GeminiToolDecl{{FunctionDeclarations: []response.GeminiFunctionDecl{
+			{Name: openai.ToolListAvailableActions},
+			{Name: openai.ToolListWorkflows},
+			{Name: openai.ToolGetWorkflow},
+			{Name: openai.ToolSubmitResultWithWorkflow},
+			{Name: openai.ToolSubmitResultNoWorkflow},
+		}}}
+		result := postGemini(testServer.URL, response.GeminiRequest{
+			Contents: []response.GeminiContent{{Role: "user", Parts: []response.GeminiPart{{Text: "workflow selection turn"}}}},
+			Tools:    tools,
+		})
+		Expect(result.Candidates[0].Content.Parts[0].FunctionCall).NotTo(BeNil())
+		Expect(result.Candidates[0].Content.Parts[0].FunctionCall.Name).To(Equal(openai.ToolSubmitResultWithWorkflow),
+			"the Gemini handler carries the same legacy-script translation as the OpenAI path (kubernaut#2969)")
+	})
+
 	It("IT-MOCK-2442-023: explicit scenario force-text suppresses unresolved workflow submission", func() {
 		forceText := true
 		registry := scenarios.DefaultRegistryWithOverrides(&config.Overrides{

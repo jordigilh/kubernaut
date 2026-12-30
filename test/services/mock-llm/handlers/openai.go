@@ -247,7 +247,7 @@ func (h *handler) handleFullDAG(
 func (h *handler) handleOpenAIPreDAG(w http.ResponseWriter, model string, cfg scenarios.MockScenarioConfig, req openai.ChatCompletionRequest, ctx *conversation.Context, hasSplit, resolved bool, notifySubmit func()) bool {
 	repeatAllowed := cfg.RepeatToolCall && !lastMessageIsToolResult(req.Messages)
 	discoveryOverride := conversation.HasThreeStepTools(req.Tools) && hasDiscoveryOverride(cfg)
-	if h.handleOpenAIConfiguredToolCall(w, model, cfg, req, discoveryOverride, repeatAllowed) {
+	if h.handleOpenAIConfiguredToolCall(w, model, cfg, req, discoveryOverride, repeatAllowed, notifySubmit) {
 		return true
 	}
 	if !discoveryOverride && h.handleOpenAIToolChain(w, model, cfg, req, ctx) {
@@ -259,12 +259,26 @@ func (h *handler) handleOpenAIPreDAG(w http.ResponseWriter, model string, cfg sc
 	return false
 }
 
-func (h *handler) handleOpenAIConfiguredToolCall(w http.ResponseWriter, model string, cfg scenarios.MockScenarioConfig, req openai.ChatCompletionRequest, discoveryOverride, repeatAllowed bool) bool {
+func (h *handler) handleOpenAIConfiguredToolCall(w http.ResponseWriter, model string, cfg scenarios.MockScenarioConfig, req openai.ChatCompletionRequest, discoveryOverride, repeatAllowed bool, notifySubmit func()) bool {
 	if !discoveryOverride && len(cfg.MultiToolCalls) > 0 && (!hasToolResults(req.Messages) || repeatAllowed) {
 		for _, toolCall := range cfg.MultiToolCalls {
 			h.trackToolCall(toolCall.Name)
 		}
 		writeChatCompletion(w, req.Stream, streamUsageRequested(req.StreamOptions), response.BuildMultiToolCallResponse(model, cfg.MultiToolCalls, cfg))
+		return true
+	}
+	// kubernaut#2969 (run 52682390733 wire receipt): a scenario scripted with
+	// the legacy submit_result name must never be served verbatim to a
+	// request advertising the split-submit protocol — KA's phase guard
+	// rejects the legacy name in the workflow_selection phase and the
+	// selection never completes. Route through the split-tool builder, which
+	// selects the advertised variant and rebuilds the payload from typed
+	// fields (the scripted args carry no selected_workflow by design).
+	if cfg.ToolCallName == openai.ToolSubmitResult &&
+		conversation.HasSubmitWithWorkflowTool(req.Tools) &&
+		(!hasToolResults(req.Messages) || repeatAllowed) {
+		h.respondWithSubmitToolCall(w, req.Stream, streamUsageRequested(req.StreamOptions), model, cfg)
+		notifySubmit()
 		return true
 	}
 	if !discoveryOverride && cfg.ToolCallName != "" && (!hasToolResults(req.Messages) || repeatAllowed) {
