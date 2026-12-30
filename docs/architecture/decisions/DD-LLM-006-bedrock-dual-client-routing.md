@@ -1,6 +1,6 @@
 # DD-LLM-006: AWS Bedrock Provider Support via Dual-Client Routing
 
-**Status**: Implemented in [#2968](https://github.com/jordigilh/kubernaut/pull/2968), pending merge
+**Status**: Implemented — see Document Control
 **Priority**: P3
 **Owner**: KubernautAgent Team
 **Scope**: `cmd/kubernautagent/llm_builder.go`, `pkg/kubernautagent/llm/anthropicfamily`, `pkg/kubernautagent/llm/openai`

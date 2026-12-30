@@ -39,7 +39,8 @@ type LLMConfig struct {
 	// matching this field's pre-langchaingo-removal behavior, which was
 	// layered the same way on top of the OpenAI backend.
 	AzureAPIVersion string `yaml:"azureApiVersion,omitempty"`
-	// Bedrock settings are validated by KA after resolving the model (#1582).
+	// Bedrock profile fields: validated by KA after model resolution;
+	// shared Validate and the API Frontend do not check them.
 	BedrockRegion  string              `yaml:"bedrockRegion,omitempty"`
 	BedrockAuth    string              `yaml:"bedrockAuth,omitempty"`
 	Temperature    *float64            `yaml:"temperature,omitempty"`
