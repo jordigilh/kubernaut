@@ -185,15 +185,8 @@ func (h *handler) handleGeminiConfiguredToolCalls(w http.ResponseWriter, cfg sce
 	repeatAllowed := cfg.RepeatToolCall && !response.LastContentIsFunctionResponse(contents)
 	discoveryOverride := geminiHasThreeStepTools(tools) && hasDiscoveryOverride(cfg)
 	if !discoveryOverride {
-		if chain := flattenToolCallChain(cfg.NextToolCall); len(chain) > 0 {
-			if next := nextChainCallByCount(chain, response.CountFunctionResponses(contents)); next != nil {
-				args := resolveTemplateArgsMap(next.Arguments, next.FallbackArguments, func(toolName, field string) string {
-					return response.ExtractFieldFromFunctionResponse(contents, toolName, field)
-				})
-				h.trackToolCall(next.Name)
-				writeJSON(w, http.StatusOK, response.BuildGeminiToolCallResponse(next.Name, scenarios.MockScenarioConfig{ToolCallName: next.Name, ToolCallArgs: args}))
-				return true
-			}
+		if h.handleGeminiToolChain(w, cfg, contents) {
+			return true
 		}
 	}
 	if !discoveryOverride && len(cfg.MultiToolCalls) > 0 && (!hasFunctionResults || repeatAllowed) {
@@ -206,10 +199,7 @@ func (h *handler) handleGeminiConfiguredToolCalls(w http.ResponseWriter, cfg sce
 	// kubernaut#2969 (run 52682390733 wire receipt): same legacy
 	// submit_result translation as the OpenAI path — a split-protocol
 	// request must receive the split variant, rebuilt from typed fields.
-	if cfg.ToolCallName == openai.ToolSubmitResult &&
-		geminiHasSubmitWithWorkflowTool(tools) &&
-		(!hasFunctionResults || repeatAllowed) {
-		h.respondGeminiWithSubmitToolCall(w, cfg)
+	if h.handleGeminiLegacySubmitTranslate(w, cfg, tools, hasFunctionResults, repeatAllowed) {
 		return true
 	}
 	if !discoveryOverride && cfg.ToolCallName != "" && (!hasFunctionResults || repeatAllowed) {
@@ -218,6 +208,42 @@ func (h *handler) handleGeminiConfiguredToolCalls(w http.ResponseWriter, cfg sce
 		return true
 	}
 	return false
+}
+
+// handleGeminiToolChain serves the next entry of a scenario's configured
+// next_tool_call chain, keyed on the conversation's function-response count.
+func (h *handler) handleGeminiToolChain(w http.ResponseWriter, cfg scenarios.MockScenarioConfig, contents []response.GeminiContent) bool {
+	chain := flattenToolCallChain(cfg.NextToolCall)
+	if len(chain) == 0 {
+		return false
+	}
+	next := nextChainCallByCount(chain, response.CountFunctionResponses(contents))
+	if next == nil {
+		return false
+	}
+	args := resolveTemplateArgsMap(next.Arguments, next.FallbackArguments, func(toolName, field string) string {
+		return response.ExtractFieldFromFunctionResponse(contents, toolName, field)
+	})
+	h.trackToolCall(next.Name)
+	writeJSON(w, http.StatusOK, response.BuildGeminiToolCallResponse(next.Name, scenarios.MockScenarioConfig{ToolCallName: next.Name, ToolCallArgs: args}))
+	return true
+}
+
+// handleGeminiLegacySubmitTranslate serves a scenario scripted with the legacy
+// submit_result name using the split-submit variant the request advertises,
+// rebuilt from typed fields. KA's workflow-selection requests advertise the
+// #760 split tools and never the legacy name; serving the legacy script
+// verbatim is rejected by KA's phase guard and the selection never completes
+// (kubernaut#2969, run 52682390733 wire receipt).
+func (h *handler) handleGeminiLegacySubmitTranslate(w http.ResponseWriter, cfg scenarios.MockScenarioConfig, tools []response.GeminiToolDecl, hasFunctionResults, repeatAllowed bool) bool {
+	if cfg.ToolCallName != openai.ToolSubmitResult || !geminiHasSubmitWithWorkflowTool(tools) {
+		return false
+	}
+	if hasFunctionResults && !repeatAllowed {
+		return false
+	}
+	h.respondGeminiWithSubmitToolCall(w, cfg)
+	return true
 }
 
 func (h *handler) handleGeminiDiscoveryPlan(
