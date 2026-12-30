@@ -138,3 +138,15 @@ mandatory.
   `effectivenessAssessmentRef` for consistency
 - Per-connection K8s watch (REQ-1 shared fan-out deferred to future iteration)
 - Global connection cap (1000) shared with A2A/MCP streams
+
+## OAS Ratification (Issue #2971)
+
+The frame contract above is ratified in `api/apifrontend/openapi/apifrontend-v1.yaml`:
+the `/a2a/status` 200 `text/event-stream` schema is a `oneOf` over
+`StatusUpdateFrame`/`StatusClosingFrame` (full JSON-RPC notification envelopes,
+no `id`), and the request body references `StatusSubscribeRequest`
+(`method: "status/subscribe"`, typed `rr_id`). Heartbeats are SSE comment
+frames (`: heartbeat`) and carry no data payload, so they have no schema.
+Conformance is proven by UT-AF-2971-001..003, which validate frames marshaled
+from the real Go types against the committed spec (kin-openapi, JSON Schema
+2020-12 semantics).
