@@ -200,6 +200,14 @@ var _ = Describe("RBAC tool name alignment", func() {
 		"kubernaut_investigate_alert":          true,
 	}
 
+	// #2969 (DD-TEST-022): the workflowread read adapter's capability
+	// constants (#2751, pkg/apifrontend/workflowread/types.go) authorize
+	// console routes via the same kubernaut.ai/tools SAR; granted like any
+	// other capability but not registered as an agent/MCP tool.
+	readAdapterCapabilities := map[string]bool{
+		"kubernaut_get_workflow": true,
+	}
+
 	// Agent-internal triage instruments (#2734, BR-INTERACTIVE-002): the four
 	// kubectl/cluster-discovery tools are authorized via the acting user's
 	// kubernaut_investigate grant in newRBACGuard (agent.IsInternalTriageTool)
@@ -215,6 +223,9 @@ var _ = Describe("RBAC tool name alignment", func() {
 		allKnownTools[k] = v
 	}
 	for k, v := range a2aInternalTools {
+		allKnownTools[k] = v
+	}
+	for k, v := range readAdapterCapabilities {
 		allKnownTools[k] = v
 	}
 

@@ -991,6 +991,9 @@ func LoadPersonaTools() (map[string][]string, error) {
 			"kubernaut_cancel_remediation", "kubernaut_watch", "kubernaut_await_session",
 			"kubernaut_investigate", "kubernaut_discover_workflows", "kubernaut_select_workflow",
 			"kubernaut_present_decision", "kubernaut_list_workflows", "kubernaut_get_remediation_history",
+			// #2969 (DD-TEST-022): the workflow-read pair's get half — a current,
+			// suite-consumed capability (#2751) the harness contract was missing.
+			"kubernaut_get_workflow",
 			"kubernaut_get_effectiveness", "kubernaut_get_audit_trail", "kubernaut_message",
 			"kubernaut_complete", "kubernaut_cancel", "kubernaut_status", "kubernaut_reconnect",
 			// #2734: kubectl_get/kubectl_list/kubectl_list_events/list_clusters are

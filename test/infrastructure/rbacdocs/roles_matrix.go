@@ -99,6 +99,10 @@ var FocusAreaCatalog = []FocusArea{
 		Description: "Read-only postmortem and compliance access: workflow catalog, effectiveness metrics, audit trails.",
 		Tools: []ToolAction{
 			{Tool: "kubernaut_list_workflows", Action: "List available workflows"},
+			// #2969 (DD-TEST-022): the workflowread adapter's exact-version
+			// read (#2751) — a grantable production capability the console
+			// live lane consumes as sre.
+			{Tool: "kubernaut_get_workflow", Action: "Read one workflow's definition at an exact version"},
 			{Tool: "kubernaut_get_effectiveness", Action: "Read effectiveness metrics for a remediation or workflow"},
 			{Tool: "kubernaut_get_audit_trail", Action: "Read the audit trail of a remediation"},
 			{Tool: "kubernaut_followup_query", Action: "Ask a terminal remediation a follow-up question from recorded context (#2884)"},
@@ -133,22 +137,36 @@ var internalTools = map[string]bool{
 // terms: "both" needs no note; agent-only and MCP-only tools carry a
 // surface qualifier so users know where the capability is usable.
 func surfaceLabel(surfaces []string) string {
-	hasAgent, hasMCP := false, false
+	hasAgent, hasMCP, hasConsoleRead := false, false, false
 	for _, surface := range surfaces {
 		switch surface {
 		case surfaceAgent:
 			hasAgent = true
 		case surfaceMCP:
 			hasMCP = true
+		case surfaceConsoleRead:
+			hasConsoleRead = true
 		}
 	}
 	switch {
 	case hasAgent && hasMCP:
 		return ""
 	case hasAgent:
-		return " *(agent/chat surface only; not on the raw MCP bridge)*"
+		label := " *(agent/chat surface only; not on the raw MCP bridge"
+		if hasConsoleRead {
+			label += " and not on the console read adapter"
+		}
+		return label + ")*"
 	case hasMCP:
-		return " *(raw MCP bridge only)*"
+		label := " *(raw MCP bridge"
+		if hasConsoleRead {
+			label += " and the console read adapter"
+		} else {
+			label += " only"
+		}
+		return label + ")*"
+	case hasConsoleRead:
+		return " *(console read adapter only)*"
 	default:
 		return " *(unregistered)*"
 	}

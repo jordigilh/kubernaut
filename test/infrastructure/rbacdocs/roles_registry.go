@@ -33,6 +33,10 @@ import (
 const (
 	surfaceAgent = "agent" // AF's LLM agent (ADK / chat A2A path)
 	surfaceMCP   = "mcp"   // raw MCP bridge (also proxied by Console)
+	// surfaceConsoleRead is the workflowread read adapter (#2751): console
+	// routes whose authorization is a kubernaut.ai/tools capability SAR,
+	// granted to personas like any other capability (#2969, DD-TEST-022).
+	surfaceConsoleRead = "console-read"
 )
 
 // toolNameShape matches the authorizable tool names registered by the
@@ -111,6 +115,13 @@ func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 	}
 
 	if err := scanMCPBridge(repoRoot, add); err != nil {
+		return nil, err
+	}
+
+	// #2969: the workflowread read adapter authorizes console routes via
+	// kubernaut.ai/tools capability SARs (#2751); its capability constants
+	// are grantable production surface, not agent/MCP tools.
+	if err := scanWorkflowRead(repoRoot, add); err != nil {
 		return nil, err
 	}
 
@@ -208,6 +219,33 @@ func addLiteral(expr ast.Expr, add func(name, surface string)) {
 	if value, ok := goLiteralValue(lit); ok {
 		add(value, surfaceMCP)
 	}
+}
+
+// scanWorkflowRead extracts the workflowread read adapter's capability
+// constants (pkg/apifrontend/workflowread/types.go, #2751): the
+// const-assigned tool names a console route's authorization SARs against.
+// Non-literal values and names outside toolNameShape are ignored.
+func scanWorkflowRead(repoRoot string, add func(name, surface string)) error {
+	dir := filepath.Join(repoRoot, "pkg", "apifrontend", "workflowread")
+	return scanGoFiles(dir, func(file *ast.File, _ *token.FileSet, _ string) error {
+		ast.Inspect(file, func(n ast.Node) bool {
+			spec, ok := n.(*ast.ValueSpec)
+			if !ok {
+				return true
+			}
+			for _, val := range spec.Values {
+				lit, ok := val.(*ast.BasicLit)
+				if !ok {
+					continue
+				}
+				if value, ok := goLiteralValue(lit); ok {
+					add(value, surfaceConsoleRead)
+				}
+			}
+			return true
+		})
+		return nil
+	})
 }
 
 // scanGoFiles walks dir (non-test .go files only) and invokes visit on

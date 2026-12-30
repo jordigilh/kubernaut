@@ -661,13 +661,17 @@ subjects:
 // Must run after operator reconciliation so the reconciled workload exists;
 // the persona RBAC itself is harness-owned and applied idempotently here
 // (PersonaToolClusterRolesYAML renders both ClusterRoles and bindings).
+// #2969 (DD-TEST-022): auth reconcile, not apply — a re-run must converge
+// drift (add missing rules/subjects, replace roleRef-immutable bindings)
+// on a partially-bound or externally-clobbered cluster; the same shape
+// BindDemoConsoleRBAC already uses.
 func BindAFPersonaRBAC(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
 	_, _ = fmt.Fprintln(writer, "  🔑 Creating and binding AF persona ClusterRoles for operator-managed AF...")
 	personaToolRBAC, err := PersonaToolClusterRolesYAML()
 	if err != nil {
 		return fmt.Errorf("failed to generate persona tool ClusterRoles: %w", err)
 	}
-	if err := kubectlApplyManifest(ctx, kubeconfigPath, writer, personaToolRBAC); err != nil {
+	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, personaToolRBAC); err != nil {
 		return fmt.Errorf("failed to apply persona tool ClusterRoles and bindings: %w", err)
 	}
 	if err := waitForAFPersonaRBAC(ctx, kubeconfigPath, writer); err != nil {
@@ -676,39 +680,109 @@ func BindAFPersonaRBAC(ctx context.Context, kubeconfigPath string, writer io.Wri
 	return nil
 }
 
+// afSubjectAccessReviewer is the SAR seam the persona RBAC verification
+// probes through; *kubernetes.Clientset's SubjectAccessReviews() satisfies it.
+type afSubjectAccessReviewer interface {
+	Create(ctx context.Context, sar *authorizationv1.SubjectAccessReview, opts metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error)
+}
+
+// AFPersonaRBACProbe is one persona×tool SubjectAccessReview the
+// provision-time verification must run.
+type AFPersonaRBACProbe struct {
+	Persona string
+	User    string
+	Groups  []string
+	Tool    string
+}
+
+// AFPersonaRBACProbePlan expands the persona tool contract into the full
+// probe set: every persona in personaOrder × every tool in its contract.
+// #2969 (DD-TEST-022): pre-fix the wait probed exactly one representative
+// grant (sre/kubernaut_investigate), so a partial or drifted binding on
+// every other capability was invisible at provision.
+func AFPersonaRBACProbePlan(personaTools map[string][]string) []AFPersonaRBACProbe {
+	count := 0
+	for _, persona := range personaOrder {
+		count += len(personaTools[persona])
+	}
+	probes := make([]AFPersonaRBACProbe, 0, count)
+	for _, persona := range personaOrder {
+		for _, tool := range personaTools[persona] {
+			probes = append(probes, AFPersonaRBACProbe{
+				Persona: persona,
+				User:    persona + "-user",
+				Groups:  []string{persona},
+				Tool:    tool,
+			})
+		}
+	}
+	return probes
+}
+
+// VerifyAFPersonaRBACContract probes every persona×tool pair and fails fast
+// naming the first denied persona/capability. A named denial at provision
+// (fail-fast) replaces the teardown-time discovery of the same drift (#2969).
+func VerifyAFPersonaRBACContract(ctx context.Context, personaTools map[string][]string, sar afSubjectAccessReviewer) error {
+	for _, probe := range AFPersonaRBACProbePlan(personaTools) {
+		result, err := sar.Create(ctx, &authorizationv1.SubjectAccessReview{
+			Spec: authorizationv1.SubjectAccessReviewSpec{
+				User:   probe.User,
+				Groups: probe.Groups,
+				ResourceAttributes: &authorizationv1.ResourceAttributes{
+					Verb:     "use",
+					Group:    "kubernaut.ai",
+					Resource: "tools",
+					Name:     probe.Tool,
+				},
+			},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			return fmt.Errorf("persona RBAC SAR for %s/%s: %w", probe.Persona, probe.Tool, err)
+		}
+		if !result.Status.Allowed {
+			return fmt.Errorf("persona RBAC SAR denied %s/%s: %s", probe.Persona, probe.Tool, result.Status.Reason)
+		}
+	}
+	return nil
+}
+
+// ProbeAFPersonaRBAC runs one full-contract verification pass and returns
+// the first named denial. It is the E2E mid-run can-i probe (E2E-INFRA-2969-001):
+// unlike waitForAFPersonaRBAC it does not wait — a denial is the fail-fast
+// evidence, not something to sleep past (#2969, DD-TEST-022).
+func ProbeAFPersonaRBAC(ctx context.Context, kubeconfigPath string) error {
+	clientset, err := getKubernetesClient(kubeconfigPath)
+	if err != nil {
+		return fmt.Errorf("create Kubernetes client for AF persona RBAC probe: %w", err)
+	}
+	personaTools, err := LoadPersonaTools()
+	if err != nil {
+		return fmt.Errorf("load persona tool contract for AF persona RBAC probe: %w", err)
+	}
+	return VerifyAFPersonaRBACContract(ctx, personaTools, clientset.AuthorizationV1().SubjectAccessReviews())
+}
+
 func waitForAFPersonaRBAC(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
 	clientset, err := getKubernetesClient(kubeconfigPath)
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client for AF persona RBAC verification: %w", err)
 	}
+	personaTools, err := LoadPersonaTools()
+	if err != nil {
+		return fmt.Errorf("load persona tool contract for AF persona RBAC verification: %w", err)
+	}
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		result, sarErr := clientset.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
-			Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:   "sre-user",
-				Groups: []string{"sre"},
-				ResourceAttributes: &authorizationv1.ResourceAttributes{
-					Verb:     "use",
-					Group:    "kubernaut.ai",
-					Resource: "tools",
-					Name:     "kubernaut_investigate",
-				},
-			},
-		}, metav1.CreateOptions{})
-		if sarErr == nil && result.Status.Allowed {
-			_, _ = fmt.Fprintln(writer, "  ✅ AF persona RBAC SAR verified for sre/kubernaut_investigate")
+		err = VerifyAFPersonaRBACContract(ctx, personaTools, clientset.AuthorizationV1().SubjectAccessReviews())
+		if err == nil {
+			_, _ = fmt.Fprintln(writer, "  ✅ AF persona RBAC SAR verified for the full persona×tool contract")
 			return nil
-		}
-		if sarErr != nil {
-			err = sarErr
-		} else {
-			err = fmt.Errorf("SubjectAccessReview denied sre/kubernaut_investigate: %s", result.Status.Reason)
 		}
 		if sleepErr := sleepOrDone(ctx); sleepErr != nil {
 			return fmt.Errorf("wait for AF persona RBAC SAR: %w", sleepErr)
 		}
 	}
-	return fmt.Errorf("AF persona RBAC SAR did not allow sre/kubernaut_investigate within 60s: %w", err)
+	return fmt.Errorf("AF persona RBAC SAR did not allow the full persona×tool contract within 60s: %w", err)
 }
 
 // createFullPipelineHelmSecrets creates the Secrets the operator expects to
