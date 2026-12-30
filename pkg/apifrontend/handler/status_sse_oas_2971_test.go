@@ -4,15 +4,102 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
+	crclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+// statusFrameEnvelope builds a JSON-RPC notification envelope around the
+// marshaled params of the real Go frame types. Used ONLY for the negative
+// cells: the positive cells validate frames captured from the production
+// writers (captureStatusFrames), so the schema is proven against what the
+// server actually emits, not a test reconstruction.
+func statusFrameEnvelope(method string, params any) map[string]any {
+	data, err := json.Marshal(params)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	var decoded map[string]any
+	ExpectWithOffset(1, json.Unmarshal(data, &decoded)).To(Succeed())
+	return map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+		"params":  decoded,
+	}
+}
+
+// statusTestRR builds a RemediationRequest fixture in the handler namespace.
+func statusTestRR(name string, phase remediationv1.RemediationPhase) *remediationv1.RemediationRequest {
+	rr := &remediationv1.RemediationRequest{}
+	rr.Name = name
+	rr.Namespace = "kubernaut-system"
+	rr.Status.OverallPhase = phase
+	rr.Spec.TargetResource.Kind = "Pod"
+	rr.Spec.TargetResource.Name = "api-nginx"
+	rr.Spec.TargetResource.Namespace = "default"
+	rr.Spec.SignalName = "HighMemoryUsage"
+	return rr
+}
+
+// captureStatusFrames subscribes against the real StatusHandler and returns
+// the parsed SSE data payloads keyed by event name — production writer
+// output (status_handler.go writeStatusUpdate/writeStatusClosing), not a
+// test reconstruction. A terminal RR yields a single final update; a
+// non-terminal RR with a deadlineCtx yields the initial update plus the
+// token-expiry closing frame (the pre-warning timer fires deadline-5s in).
+func captureStatusFrames(rr *remediationv1.RemediationRequest, deadlineCtx context.Context) map[string]map[string]any {
+	GinkgoHelper()
+	client := fake.NewClientBuilder().
+		WithScheme(bridgeTestScheme()).
+		WithIndex(&remediationv1.RemediationRequest{}, "metadata.name", func(obj crclient.Object) []string {
+			return []string{obj.GetName()}
+		}).
+		WithObjects(rr).
+		Build()
+	// 1h heartbeat: keep-alive comment frames would add nothing here.
+	h := handler.NewStatusHandlerForTest(client, rr.Namespace, logr.Discard(), time.Hour)
+
+	body := `{"jsonrpc":"2.0","id":"cap-1","method":"status/subscribe","params":{"rr_id":"` + rr.Name + `"}}`
+	req := httptest.NewRequest(http.MethodPost, "/a2a/status", strings.NewReader(body))
+	req = req.WithContext(deadlineCtx)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeHTTP(rec, req)
+	}()
+	Eventually(done, 30*time.Second).Should(BeClosed(), "the stream must terminate")
+
+	frames := map[string]map[string]any{}
+	for _, block := range strings.Split(rec.Body.String(), "\n\n") {
+		var event, data string
+		for _, line := range strings.Split(block, "\n") {
+			if strings.HasPrefix(line, "event: ") {
+				event = strings.TrimPrefix(line, "event: ")
+			}
+			if strings.HasPrefix(line, "data: ") {
+				data = strings.TrimPrefix(line, "data: ")
+			}
+		}
+		if event == "" || data == "" {
+			continue
+		}
+		var payload map[string]any
+		Expect(json.Unmarshal([]byte(data), &payload)).To(Succeed())
+		frames[event] = payload
+	}
+	return frames
+}
 
 // statusSSESpecPath resolves the committed OAS relative to this file, so
 // the spec does not depend on the test's working directory.
@@ -57,21 +144,6 @@ func statusSubscribeRequestSchema(doc *openapi3.T) *openapi3.Schema {
 	return content.Schema.Value
 }
 
-// statusFrameEnvelope mirrors the production SSE data payload
-// (status_handler.go:459-462 and 478-483): a JSON-RPC notification envelope
-// with no id, carrying the marshaled params of the real Go frame types.
-func statusFrameEnvelope(method string, params any) map[string]any {
-	data, err := json.Marshal(params)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred())
-	var decoded map[string]any
-	ExpectWithOffset(1, json.Unmarshal(data, &decoded)).To(Succeed())
-	return map[string]any{
-		"jsonrpc": "2.0",
-		"method":  method,
-		"params":  decoded,
-	}
-}
-
 // statusSchemaAccepts validates v against the schema with JSON Schema
 // 2020-12 semantics (const, minLength) — the spec is OpenAPI 3.1.
 func statusSchemaAccepts(schema *openapi3.Schema, v any) bool {
@@ -79,38 +151,43 @@ func statusSchemaAccepts(schema *openapi3.Schema, v any) bool {
 }
 
 var _ = Describe("UT-AF-2971: /a2a/status SSE frame contract in the OAS", func() {
-	It("UT-AF-2971-001 [BR-API-001, FedRAMP SI-10]: status/update frames from the real Go types satisfy the documented SSE schema", func() {
+	It("UT-AF-2971-001 [BR-API-001, FedRAMP SI-10]: status/update frames captured from the production writer satisfy the documented SSE schema", func() {
 		doc := loadStatusSSEOpenAPI()
 		schema := statusSSEResponseSchema(doc)
 
-		By("mid-stream update with metadata")
-		update := statusFrameEnvelope("status/update", handler.StatusUpdateParams{
-			RRID:      "rr-0fd7ce7b49a7-784e8ea4",
-			Phase:     "Executing",
-			Timestamp: "2026-12-29T10:00:00Z",
-			Final:     false,
-			Metadata:  map[string]any{"namespace": "default", "target": "Pod/api-nginx"},
-		})
-		Expect(statusSchemaAccepts(schema, update)).To(BeTrue())
-
-		By("terminal update: final=true, metadata omitted per omitempty")
-		terminal := statusFrameEnvelope("status/update", handler.StatusUpdateParams{
-			RRID:      "rr-0fd7ce7b49a7-784e8ea4",
-			Phase:     "Completed",
-			Timestamp: "2026-12-29T10:05:00Z",
-			Final:     true,
-		})
+		By("terminal RR: a single final update emitted by writeStatusUpdate, then close")
+		frames := captureStatusFrames(statusTestRR("rr-cap-terminal", remediationv1.PhaseCompleted), context.Background())
+		Expect(frames).To(HaveKey("status/update"))
+		Expect(frames).NotTo(HaveKey("status/closing"), "a terminal stream carries no closing frame")
+		terminal := frames["status/update"]
+		Expect(terminal["method"]).To(Equal("status/update"))
 		Expect(statusSchemaAccepts(schema, terminal)).To(BeTrue())
+
+		By("non-terminal RR: the initial mid-stream update (final=false) from the same writer")
+		deadlineCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		midStream := captureStatusFrames(statusTestRR("rr-cap-exec", remediationv1.PhaseExecuting), deadlineCtx)
+		Expect(midStream).To(HaveKey("status/update"))
+		update := midStream["status/update"]
+		params := update["params"].(map[string]any)
+		Expect(params["final"]).To(BeFalse())
+		Expect(params["rr_id"]).To(Equal("rr-cap-exec"))
+		Expect(statusSchemaAccepts(schema, update)).To(BeTrue())
 	})
 
-	It("UT-AF-2971-002 [BR-API-001, FedRAMP SI-10]: status/closing frames satisfy the documented SSE schema; wrong-method and unknown-member frames are rejected", func() {
+	It("UT-AF-2971-002 [BR-API-001, FedRAMP SI-10]: the production status/closing frame satisfies the documented SSE schema; wrong-method and unknown-member frames are rejected", func() {
 		doc := loadStatusSSEOpenAPI()
 		schema := statusSSEResponseSchema(doc)
 
-		closing := statusFrameEnvelope("status/closing", handler.StatusClosingParams{
-			Reason:    "token deadline approaching",
-			Reconnect: true,
-		})
+		By("deadline pre-warning: the closing frame captured from writeStatusClosing")
+		deadlineCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		frames := captureStatusFrames(statusTestRR("rr-cap-closing", remediationv1.PhaseExecuting), deadlineCtx)
+		Expect(frames).To(HaveKey("status/closing"))
+		closing := frames["status/closing"]
+		params := closing["params"].(map[string]any)
+		Expect(params["reason"]).To(Equal("token_expiry"))
+		Expect(params["reconnect"]).To(BeTrue())
 		Expect(statusSchemaAccepts(schema, closing)).To(BeTrue())
 
 		By("a frame with an undocumented method matches no oneOf member")
