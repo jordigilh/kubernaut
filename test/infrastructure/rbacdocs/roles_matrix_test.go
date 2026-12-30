@@ -165,7 +165,7 @@ func projectRoot() string {
 // function-local const whose value happens to match toolNameShape must
 // never become a grantable console-read capability in the generated
 // roles matrix. Parametrized over every readAdapterDirs entry
-// (DD-TEST-023/#2970): each adapter gets the same const-only contract.
+// (DD-TEST-023): each adapter gets the same const-only contract.
 // BR-RBAC-012; FedRAMP AC-6.
 var _ = Describe("scanReadAdapters const-only contract (UT-INFRA-RBAC-004)", func() {
 	for _, adapter := range readAdapterDirs {

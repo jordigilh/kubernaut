@@ -24,8 +24,8 @@ import (
 // UT-INFRA-2970-001: every console read adapter's package-level const
 // capability literals are grantable production surface and MUST be
 // registered by ProductionAuthorizableTools on the console-read
-// surface (#2970, DD-TEST-023; DD-AF-018/DD-AF-020 establish the
-// family shape). A const-declared capability an adapter's routes SAR
+// surface (DD-TEST-023; DD-AF-018/DD-AF-020 establish the family
+// shape). A const-declared capability an adapter's routes SAR
 // against is as grantable as an agent or MCP tool; leaving it out of
 // the registry silently omits it from the user-facing roles matrix.
 // BR-RBAC-012; FedRAMP AC-6.
@@ -35,23 +35,23 @@ var _ = Describe("read-adapter registry coverage (UT-INFRA-2970-001)", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		expected := map[string]string{
-			// workflowread (#2751)
+			// workflowread: workflow catalog read
 			"kubernaut_list_workflows": "workflowread",
 			"kubernaut_get_workflow":   "workflowread",
-			// executionread live pair (#2766)
+			// executionread live pair: live execution reads
 			"kubernaut_list_workflow_executions": "executionread",
 			"kubernaut_get_workflow_execution":   "executionread",
-			// executionread history pair (#2837) — deliberately distinct
+			// executionread history pair — deliberately distinct
 			// from the live pair: a live-only grant must never widen a
 			// reconstruction read and vice versa.
 			"kubernaut_list_workflow_execution_history": "executionread",
 			"kubernaut_get_workflow_execution_history":  "executionread",
-			// policyread (DD-AF-018, #2772)
-			"kubernaut_read_policy_context":   "policyread",
-			"kubernaut_read_policy_scope":     "policyread",
+			// policyread: policy context/scope and managed resources
+			"kubernaut_read_policy_context":    "policyread",
+			"kubernaut_read_policy_scope":      "policyread",
 			"kubernaut_list_managed_resources": "policyread",
-			"kubernaut_get_managed_resource":  "policyread",
-			// remediationcase (#2757)
+			"kubernaut_get_managed_resource":   "policyread",
+			// remediationcase: remediation case read
 			"kubernaut_list_remediation_cases": "remediationcase",
 			"kubernaut_get_remediation_case":   "remediationcase",
 		}

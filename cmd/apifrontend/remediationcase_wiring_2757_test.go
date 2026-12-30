@@ -356,11 +356,11 @@ var _ = Describe("IT-AF-2757-ROLESDOC: console-roles documentation", func() {
 		Expect(text).To(ContainSubstring("kubernaut_get_remediation_case"))
 
 		// The capabilities are console SAR capabilities, not agent/MCP
-		// tools: since DD-TEST-023 (#2970) they appear in the generated
+		// tools: since DD-TEST-023 they appear in the generated
 		// roles matrix with the console-read surface qualifier — the
 		// presence checks are scoped to the generated section so a
-		// handwritten footer entry can never satisfy them (#2763
-		// review finding shape).
+		// handwritten footer entry can never satisfy them (same
+		// scoping discipline as the sibling ROLESDOC cells).
 		consoleRolesSection := text[textIndex(text, consoleRolesMarker):textIndex(text, "## Composing your own role")]
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_list_remediation_cases"))
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_get_remediation_case"))
@@ -370,7 +370,7 @@ var _ = Describe("IT-AF-2757-ROLESDOC: console-roles documentation", func() {
 			"kubernaut_list_remediation_cases", "kubernaut_get_remediation_case",
 		} {
 			Expect(generatedMatrixSection).To(ContainSubstring(capability),
-				"DD-TEST-023 (#2970): read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
+				"DD-TEST-023: read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
 		}
 		Expect(generatedMatrixSection).To(ContainSubstring("console read adapter only"),
 			"the remediation-case pair is console-read-only; the generated matrix must carry the surface qualifier")

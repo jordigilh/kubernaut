@@ -57,9 +57,8 @@ var FocusAreaCatalog = []FocusArea{
 			{Tool: "kubernaut_watch", Action: "Follow a remediation's live progress"},
 			{Tool: "kubernaut_await_session", Action: "Wait for an agent session to become ready"},
 			{Tool: "kubernaut_get_remediation_history", Action: "Read a remediation's execution history"},
-			// Console read adapter capabilities (#2757, DD-TEST-023/#2970):
-			// grantable console SAR capabilities alongside their agent-tool
-			// siblings.
+			// Console read adapter capabilities (DD-TEST-023): grantable
+			// console SAR capabilities alongside their agent-tool siblings.
 			{Tool: "kubernaut_list_remediation_cases", Action: "List remediation cases (console read)"},
 			{Tool: "kubernaut_get_remediation_case", Action: "Read one remediation case and its workspace relationship (console read)"},
 		},
@@ -108,8 +107,8 @@ var FocusAreaCatalog = []FocusArea{
 			{Tool: "kubernaut_get_effectiveness", Action: "Read effectiveness metrics for a remediation or workflow"},
 			{Tool: "kubernaut_get_audit_trail", Action: "Read the audit trail of a remediation"},
 			{Tool: "kubernaut_followup_query", Action: "Ask a terminal remediation a follow-up question from recorded context (#2884)"},
-			// Audit-reconstructed execution history (console read adapter,
-			// #2837, DD-TEST-023/#2970): deliberately distinct from the
+			// Audit-reconstructed execution history (console read
+			// adapter, DD-TEST-023): deliberately distinct from the
 			// live execution-read pair below.
 			{Tool: "kubernaut_list_workflow_execution_history", Action: "List audit-reconstructed execution history for remediations (console read)"},
 			{Tool: "kubernaut_get_workflow_execution_history", Action: "Read one audit-reconstructed execution history record (console read)"},
@@ -119,8 +118,7 @@ var FocusAreaCatalog = []FocusArea{
 		Name:        "Execution visibility",
 		Description: "Read live workflow executions as they run. Deliberately separate from the audit-reconstructed history above: a live-only grant never widens a reconstruction read and vice versa.",
 		Tools: []ToolAction{
-			// Live execution read (console read adapter, #2766,
-			// DD-TEST-023/#2970).
+			// Live execution read (console read adapter, DD-TEST-023).
 			{Tool: "kubernaut_list_workflow_executions", Action: "List live workflow executions (console read)"},
 			{Tool: "kubernaut_get_workflow_execution", Action: "Read one live workflow execution and its verification subresource (console read)"},
 		},
@@ -138,8 +136,7 @@ var FocusAreaCatalog = []FocusArea{
 		Name:        "Policy and inventory read",
 		Description: "Read-only console projection of resolved policy context, policy scope, and managed resources. Maps onto the operator-rendered kubernaut-console-reader role.",
 		Tools: []ToolAction{
-			// Policy/inventory read adapter (DD-AF-018, #2772,
-			// DD-TEST-023/#2970).
+			// Policy/inventory read adapter (DD-AF-018, DD-TEST-023).
 			{Tool: "kubernaut_read_policy_context", Action: "Read the resolved policy context for a target (console read)"},
 			{Tool: "kubernaut_read_policy_scope", Action: "Read the policy scope projection for a target (console read)"},
 			{Tool: "kubernaut_list_managed_resources", Action: "List managed resources (console read)"},

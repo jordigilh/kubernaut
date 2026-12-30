@@ -33,8 +33,8 @@ var _ = Describe("IT-AF-2881-ROLESDOC: execution-history console-roles documenta
 		Expect(text).To(ContainSubstring("kubernaut_get_workflow_execution_history"))
 
 		// The history capabilities are console SAR capabilities, not
-		// agent/MCP tools: since DD-TEST-023 (#2970) they appear in
-		// the generated roles matrix with the console-read surface
+		// agent/MCP tools: since DD-TEST-023 they appear in the
+		// generated roles matrix with the console-read surface
 		// qualifier — the presence checks are scoped to the generated
 		// section so a handwritten footer entry can never satisfy them
 		// (same shape as IT-AF-2757-ROLESDOC).
@@ -47,7 +47,7 @@ var _ = Describe("IT-AF-2881-ROLESDOC: execution-history console-roles documenta
 			"kubernaut_list_workflow_execution_history", "kubernaut_get_workflow_execution_history",
 		} {
 			Expect(generatedMatrixSection).To(ContainSubstring(capability),
-				"DD-TEST-023 (#2970): read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
+				"DD-TEST-023: read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
 		}
 		Expect(generatedMatrixSection).To(ContainSubstring("console read adapter only"),
 			"the history pair is console-read-only; the generated matrix must carry the surface qualifier")

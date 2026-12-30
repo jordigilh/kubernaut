@@ -24,7 +24,7 @@ func repoRoot() string {
 
 // consoleReadCapabilities derives the console read adapters' grantable
 // capability set from the production registry scanner, keeping only the
-// console-read surface (DD-TEST-023/#2970). Fail-fast on scanner error:
+// console-read surface (DD-TEST-023). Fail-fast on scanner error:
 // a vacuous set would silently break TC-A-RBAC-01a's fixture alignment.
 func consoleReadCapabilities() map[string]bool {
 	registry, err := rbacdocs.ProductionAuthorizableTools(repoRoot())
@@ -221,7 +221,7 @@ var _ = Describe("RBAC tool name alignment", func() {
 	}
 
 	// The console read adapters' capability constants (workflowread,
-	// executionread, policyread, remediationcase — DD-TEST-023/#2970)
+	// executionread, policyread, remediationcase — DD-TEST-023)
 	// authorize console routes via the same kubernaut.ai/tools SAR;
 	// granted like any other capability but not registered as an
 	// agent/MCP tool. Derived from the production registry scanner so

@@ -1,9 +1,9 @@
 # DD-TEST-023: Read-Adapter Registry Coverage
 
-**Status**: ✅ Accepted — ratified on [issue #2970](https://github.com/jordigilh/kubernaut/issues/2970) (2026-12-29)
+**Status**: ✅ Accepted — ratified on kubernaut issue 2970 (2026-12-29)
 **Date**: 2026-12-29
-**Issue**: kubernaut #2970 (origin: OCR finding `d291fe6ab6717295` on the #2969 slice, declined in-loop as beyond DD-TEST-022's ratified scope)
-**Related**: [DD-TEST-022](DD-TEST-022-persona-rbac-binding-lifecycle.md) (the workflowread scanner this generalizes), [DD-AF-018](DD-AF-018-console-policy-scope-read-projection.md), [DD-AF-020](DD-AF-020-console-read-contract-beyond-a2a-mcp.md), #2751, #2757, #2766, #2837, #2772
+**Issue**: kubernaut 2970 (origin: OCR finding `d291fe6ab6717295` on the 2969 slice, declined in-loop as beyond DD-TEST-022's ratified scope)
+**Related**: [DD-TEST-022](DD-TEST-022-persona-rbac-binding-lifecycle.md) (the workflowread scanner this generalizes), [DD-AF-018](DD-AF-018-console-policy-scope-read-projection.md), [DD-AF-020](DD-AF-020-console-read-contract-beyond-a2a-mcp.md), issues 2751, 2757, 2766, 2837, 2772
 
 ---
 

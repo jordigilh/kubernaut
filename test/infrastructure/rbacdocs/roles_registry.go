@@ -34,7 +34,7 @@ const (
 	surfaceAgent = "agent" // AF's LLM agent (ADK / chat A2A path)
 	surfaceMCP   = "mcp"   // raw MCP bridge (also proxied by Console)
 	// surfaceConsoleRead is the console read adapters (workflowread,
-	// executionread, policyread, remediationcase — DD-TEST-023/#2970):
+	// executionread, policyread, remediationcase — DD-TEST-023):
 	// console routes whose authorization is a kubernaut.ai/tools
 	// capability SAR, granted to personas like any other capability.
 	surfaceConsoleRead = "console-read"
@@ -77,7 +77,7 @@ func goLiteralValue(lit *ast.BasicLit) (string, bool) {
 //     MCP bridge surface)
 //   - pkg/apifrontend/{workflowread,executionread,policyread,
 //     remediationcase}: package-level const capability literals (the
-//     console read adapters, DD-TEST-023/#2970)
+//     console read adapters, DD-TEST-023)
 func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 	surfaces := make(map[string]map[string]bool)
 
@@ -123,7 +123,7 @@ func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 	}
 
 	// The console read adapters (workflowread, executionread,
-	// policyread, remediationcase — DD-TEST-023/#2970) authorize
+	// policyread, remediationcase — DD-TEST-023) authorize
 	// console routes via kubernaut.ai/tools capability SARs; their
 	// capability constants are grantable production surface, not
 	// agent/MCP tools.
@@ -229,7 +229,7 @@ func addLiteral(expr ast.Expr, add func(name, surface string)) {
 
 // readAdapterDirs are the console read adapter packages whose
 // package-level const capability literals authorize production console
-// routes via kubernaut.ai/tools capability SARs (DD-TEST-023/#2970).
+// routes via kubernaut.ai/tools capability SARs (DD-TEST-023).
 var readAdapterDirs = []string{
 	"workflowread",    // #2751: workflow catalog read
 	"executionread",   // #2766 live pair + #2837 history pair

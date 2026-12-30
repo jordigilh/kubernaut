@@ -30,8 +30,8 @@ var _ = Describe("IT-AF-2886-ROLESDOC: live execution-read console-roles documen
 		text := string(content)
 
 		// The live execution-read capabilities are console SAR
-		// capabilities, not agent/MCP tools: since DD-TEST-023 (#2970)
-		// they appear in the generated roles matrix with the
+		// capabilities, not agent/MCP tools: since DD-TEST-023 they
+		// appear in the generated roles matrix with the
 		// console-read surface qualifier — the presence checks are
 		// scoped to the generated section so a handwritten footer
 		// entry can never satisfy them (same shape as
@@ -51,7 +51,7 @@ var _ = Describe("IT-AF-2886-ROLESDOC: live execution-read console-roles documen
 			"kubernaut_list_workflow_executions", "kubernaut_get_workflow_execution",
 		} {
 			Expect(generatedMatrixSection).To(ContainSubstring(capability),
-				"DD-TEST-023 (#2970): read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
+				"DD-TEST-023: read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix")
 		}
 		Expect(generatedMatrixSection).To(ContainSubstring("console read adapter only"),
 			"the live execution pair is console-read-only; the generated matrix must carry the surface qualifier")
