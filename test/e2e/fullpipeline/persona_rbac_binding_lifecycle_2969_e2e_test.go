@@ -15,7 +15,10 @@ import (
 // denial and re-binding must converge it. Pre-fix the bind was one-shot
 // `kubectl apply` verified by a single SAR (sre/kubernaut_investigate), so
 // drift on any other capability was invisible until teardown (~100 min).
-var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
+// Serial: the drift injection deletes a cluster-global binding the
+// parallel A2A specs' SRE-grouped personas depend on; this spec must run
+// alone, after the parallel peers finish.
+var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", Serial, func() {
 	It("E2E-INFRA-2969-001 [BR-SECURITY-001]: full-contract probe surfaces mid-run drift as a named denial and re-binding converges it", func(ctx SpecContext) {
 		By("baseline: bind converges and full-contract verification passes")
 		Expect(infrastructure.BindAFPersonaRBAC(ctx, kubeconfigPath, GinkgoWriter)).To(Succeed())
@@ -26,9 +29,12 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 		delOut, delErr := delCmd.CombinedOutput()
 		Expect(delErr).NotTo(HaveOccurred(), "drift injection failed: %s", string(delOut))
 		// If a later step fails, the suite must not inherit the deleted
-		// binding — converge the drift on cleanup.
+		// binding — converge the drift on cleanup, under a bounded context
+		// so a hung kubectl/apiserver cannot block the suite forever.
 		DeferCleanup(func() error {
-			return infrastructure.BindAFPersonaRBAC(context.Background(), kubeconfigPath, GinkgoWriter)
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			return infrastructure.BindAFPersonaRBAC(cleanupCtx, kubeconfigPath, GinkgoWriter)
 		})
 
 	By("mid-run can-i probe: the drift must fail fast naming persona and capability, never pass silently")
