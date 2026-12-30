@@ -60,6 +60,7 @@ const (
 	bedrockClaude1582  = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 	bedrockRuntime1582 = "openai.gpt-oss-20b-1:0"
 	bedrockMantle1582  = "openai.gpt-oss-20b"
+	initialInput1582   = "initial input"
 	bedrockChatReply   = `{"id":"chatcmpl-test","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"sunny"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11}}`
 )
 
@@ -94,8 +95,31 @@ func claudeToolStream1582(mode string) *http.Response {
 		emit(`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null},"usage":{"output_tokens":2}}`)
 		emit(`{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":9,"outputTokenCount":2}}`)
 	} else {
-		emit(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"first","name":"ping","input":{}}}`)
-		emit(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}`)
+		initial := "{}"
+		if mode == "conflicting input" || mode == initialInput1582 {
+			initial = `{"filter":"previous"}`
+		}
+		emit(fmt.Sprintf(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"first","name":"ping","input":%s}}`, initial))
+		fragments := []string{"{}"}
+		switch mode {
+		case "no arguments", initialInput1582:
+			fragments = nil
+		case "split object":
+			fragments = []string{"{", "}"}
+		case "broken input":
+			fragments = []string{`{"filter":`, "["}
+		case "two values":
+			fragments = []string{"{}", "{}"}
+		case "unindexed delta":
+			emit(`{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{}"}}`)
+			fragments = nil
+		case "object delta":
+			emit(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":{}}}`)
+			fragments = nil
+		}
+		for _, part := range fragments {
+			emit(fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, part))
+		}
 		if mode == "unknown event" {
 			emit(`{"type":"future_event","data":"fixture-private-value"}`)
 		}
@@ -243,8 +267,8 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 
 	const (
 		chatStart1582 = "data: " + `{"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}` + "\n\n"
-		first1582     = `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ping","arguments":"{"}}]},"finish_reason":null}]}` + "\n\ndata: "
-		last1582      = `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}`
+		first1582     = `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ping","arguments":"{"}}]},"index":0,"finish_reason":null}]}` + "\n\ndata: "
+		last1582      = `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"index":0,"finish_reason":"tool_calls"}]}`
 	)
 	DescribeTable("IT-KA-1582-006, UT-KA-1582-006 checks full and streamed tool handoff before returning the turn",
 		func(ctx SpecContext, model, body string, stream, valid bool) {
@@ -275,7 +299,11 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(res.ToolCalls).To(HaveLen(1))
 				Expect(res.ToolCalls[0].ID).To(Equal("first"))
-				Expect(res.ToolCalls[0].Arguments).To(MatchJSON("{}"))
+				want := "{}"
+				if body == initialInput1582 {
+					want = `{"filter":"previous"}`
+				}
+				Expect(res.ToolCalls[0].Arguments).To(MatchJSON(want))
 				Expect(done).To(Equal(stream))
 				return
 			}
@@ -288,19 +316,30 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		Entry("Chat user role", bedrockRuntime1582, `{"choices":[{"message":{"role":"user","tool_calls":[{"id":"first","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, false, false),
 		Entry("Chat stream user role", bedrockRuntime1582, strings.Replace(first1582, `"tool_calls":`, `"role":"user","tool_calls":`, 1)+last1582, true, false),
 		Entry("Claude complete", bedrockClaude1582, "complete", true, true),
+		Entry("Claude no argument deltas", bedrockClaude1582, "no arguments", true, true),
+		Entry("Claude split object", bedrockClaude1582, "split object", true, true),
+		Entry("Claude broken input", bedrockClaude1582, "broken input", true, false),
+		Entry("Claude two values", bedrockClaude1582, "two values", true, false),
+		Entry("Claude conflicting input", bedrockClaude1582, "conflicting input", true, false),
+		Entry("Claude initial input", bedrockClaude1582, initialInput1582, true, true),
+		Entry("Claude unindexed delta", bedrockClaude1582, "unindexed delta", true, false),
+		Entry("Claude object delta", bedrockClaude1582, "object delta", true, false),
 		Entry("Claude missing final event", bedrockClaude1582, "missing stop", true, false),
 		Entry("Claude unclosed tool", bedrockClaude1582, "open block", true, false),
 		Entry("Chat valid fragments", bedrockRuntime1582, first1582+last1582, true, true),
+		Entry("Runtime switches choices", bedrockRuntime1582, first1582+strings.Replace(last1582, `"index":0,"finish_reason"`, `"index":1,"finish_reason"`, 1), true, false),
+		Entry("Mantle starts another choice", bedrockMantle1582, strings.Replace(first1582, `"index":0,"finish_reason"`, `"index":1,"finish_reason"`, 1)+last1582, true, false),
+		Entry("Chat missing choice index", bedrockRuntime1582, first1582+strings.Replace(last1582, `"index":0,"finish_reason"`, `"finish_reason"`, 1), true, false),
 		Entry("Chat replaced identity", bedrockRuntime1582, first1582+strings.Replace(last1582, `"index":0`, `"index":0,"id":"second"`, 1), true, false),
 		Entry("Chat fragment missing index", bedrockRuntime1582, first1582+strings.Replace(last1582, `"index":0,`, "", 1), true, false),
 		Entry("Chat replaced name", bedrockRuntime1582, strings.Replace(first1582, `"name":"ping"`, `"name":"other"`, 1)+strings.Replace(last1582, `"arguments":"}"`, `"name":"ping","arguments":"}"`, 1), true, false),
 		Entry("Chat service error", bedrockRuntime1582, first1582+last1582+"\n\ndata: "+`{"error":{"message":"synthetic","type":"server_error"}}`, true, false),
-		Entry("Chat invalid late delta", bedrockRuntime1582, first1582+last1582+"\n\ndata: "+`{"choices":[{"delta":{"content":"unexpected"}}]}`, true, false),
+		Entry("Chat invalid late delta", bedrockRuntime1582, first1582+last1582+"\n\ndata: "+`{"choices":[{"index":0,"delta":{"content":"unexpected"}}]}`, true, false),
 		Entry("Claude limit", bedrockClaude1582, `{"id":"msg_limit","role":"assistant","type":"message","content":[{"type":"tool_use","id":"first","name":"ping","input":{}}],"stop_reason":"max_tokens"}`, false, false),
 		Entry("Chat non-object", bedrockRuntime1582, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"first","function":{"name":"ping","arguments":"[]"}}]},"finish_reason":"tool_calls"}]}`, false, false),
-		Entry("Chat stream bad stop", bedrockMantle1582, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"content_filter"}]}`, true, false),
-		Entry("Chat stream missing ID", bedrockRuntime1582, `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, true, false),
-		Entry("Chat stream parameterless tool", bedrockRuntime1582, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, true, true),
+		Entry("Chat stream bad stop", bedrockMantle1582, `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"content_filter"}]}`, true, false),
+		Entry("Chat stream missing ID", bedrockRuntime1582, `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, true, false),
+		Entry("Chat stream parameterless tool", bedrockRuntime1582, `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, true, true),
 	)
 
 	It("IT-KA-1582-001 rotates the key file but rejects a model change on reload", func(ctx SpecContext) {
@@ -628,6 +667,33 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		Expect(err).To(MatchError(ContainSubstring("not offered")))
 	})
 
+	DescribeTable("UT-KA-1582-006 validates original numbers before returning either sibling",
+		func(arguments string, valid bool) {
+			tools, err := llm.ResolveBedrockTools([]llm.ToolDefinition{
+				{Name: "ping"},
+				{Name: "logs", Parameters: json.RawMessage(`{"type":"object","properties":{"tailLines":{"type":"integer"}}}`)},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			reply := llm.ChatResponse{FinishReason: llm.FinishReasonToolCalls, ToolCalls: []llm.ToolCall{
+				{ID: "first", Name: "ping", Arguments: "{}"},
+				{ID: "second", Name: "logs", Arguments: arguments},
+			}}
+			result, err := llm.CheckToolTurn(reply, tools)
+			if valid {
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.ToolCalls).To(Equal(reply.ToolCalls))
+				return
+			}
+			Expect(err).To(HaveOccurred())
+			Expect(llm.IsRetryable(err)).To(BeFalse())
+			Expect(result.ToolCalls).To(BeEmpty())
+		},
+		Entry("integer", `{"tailLines":1}`, true),
+		Entry("fraction rounded by float64", `{"tailLines":1.00000000000000001}`, false),
+		Entry("second object", `{"tailLines":1} {}`, false),
+		Entry("trailing garbage", `{"tailLines":1} !`, false),
+	)
+
 	DescribeTable("UT-KA-1582-009 distinguishes terminal refusals from malformed tool turns",
 		func(reason string) {
 			reply := llm.ChatResponse{
@@ -722,6 +788,10 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		Entry("Claude authentication", bedrockClaude1582, "error:authentication_error", "authentication_error", 1),
 		Entry("Claude permission", bedrockClaude1582, "error:permission_error", "permission_error", 1),
 		Entry("Claude missing resource", bedrockClaude1582, "error:not_found_error", "not_found_error", 1),
+		Entry("Claude billing error", bedrockClaude1582, "error:billing_error", "billing_error", 1),
+		Entry("Claude timeout", bedrockClaude1582, "error:timeout_error", "provider stream error", 2),
+		Entry("Claude rate limit", bedrockClaude1582, "error:rate_limit_error", "provider stream error", 2),
+		Entry("Claude service error", bedrockClaude1582, "error:api_error", "provider stream error", 2),
 		Entry("Claude overloaded", bedrockClaude1582, "error:overloaded_error", "provider stream error", 2),
 		Entry("Claude unknown event", bedrockClaude1582, "unknown event", "event order", 1),
 		Entry("Claude open tool", bedrockClaude1582, "open block", "event order", 1),

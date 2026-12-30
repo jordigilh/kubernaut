@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -106,8 +107,13 @@ func CheckToolTurn(reply ChatResponse, offered BedrockToolSchemas) (ChatResponse
 
 func validateToolInput(schema *jsonschema.Resolved, arguments string) error {
 	var input map[string]any
-	if err := json.Unmarshal([]byte(arguments), &input); err != nil || input == nil {
+	decoder := json.NewDecoder(strings.NewReader(arguments))
+	decoder.UseNumber() // Keep fractional arguments from rounding into integers.
+	if err := decoder.Decode(&input); err != nil || input == nil {
 		return fmt.Errorf("expected a JSON object")
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("expected a single JSON object")
 	}
 	if schema == nil || schema.Validate(input) != nil {
 		return fmt.Errorf("arguments do not match the tool schema")
