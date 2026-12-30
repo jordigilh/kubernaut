@@ -117,7 +117,8 @@ Read-only postmortem and compliance access: workflow catalog, effectiveness metr
 
 | Action | Tool | Surfaces |
 |---|---|---|
-| List available workflows | `kubernaut_list_workflows` | *(raw MCP bridge only)* |
+| List available workflows | `kubernaut_list_workflows` | *(raw MCP bridge and the console read adapter)* |
+| Read one workflow's definition at an exact version | `kubernaut_get_workflow` | *(console read adapter only)* |
 | Read effectiveness metrics for a remediation or workflow | `kubernaut_get_effectiveness` | |
 | Read the audit trail of a remediation | `kubernaut_get_audit_trail` | |
 | Ask a terminal remediation a follow-up question from recorded context (#2884) | `kubernaut_followup_query` | *(raw MCP bridge only)* |
@@ -127,6 +128,7 @@ Grant this area:
 ```yaml
 resourceNames:
   - "kubernaut_list_workflows"
+  - "kubernaut_get_workflow"
   - "kubernaut_get_effectiveness"
   - "kubernaut_get_audit_trail"
   - "kubernaut_followup_query"

@@ -991,6 +991,9 @@ func LoadPersonaTools() (map[string][]string, error) {
 			"kubernaut_cancel_remediation", "kubernaut_watch", "kubernaut_await_session",
 			"kubernaut_investigate", "kubernaut_discover_workflows", "kubernaut_select_workflow",
 			"kubernaut_present_decision", "kubernaut_list_workflows", "kubernaut_get_remediation_history",
+			// The workflow-read pair's get half; the console live lane
+			// consumes it as sre.
+			"kubernaut_get_workflow",
 			"kubernaut_get_effectiveness", "kubernaut_get_audit_trail", "kubernaut_message",
 			"kubernaut_complete", "kubernaut_cancel", "kubernaut_status", "kubernaut_reconnect",
 			// #2734: kubectl_get/kubectl_list/kubectl_list_events/list_clusters are
@@ -1340,7 +1343,11 @@ metadata:
 	if err != nil {
 		return fmt.Errorf("failed to generate persona tool ClusterRoles: %w", err)
 	}
-	if err := kubectlApplyStdinAF(ctx, kubeconfigPath, personaToolRBAC, writer); err != nil {
+	// Auth reconcile, not apply — the AF-only lane owns the same persona
+	// RBAC lifecycle as the operator-managed lanes; a re-run must converge
+	// drift, then verify the FULL persona×tool contract.
+	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, personaToolRBAC,
+		"--remove-extra-permissions", "--remove-extra-subjects"); err != nil {
 		return fmt.Errorf("failed to deploy persona tool ClusterRoles: %w", err)
 	}
 
@@ -1351,6 +1358,11 @@ metadata:
 	}
 	if err := kubectlApplyStdinAF(ctx, kubeconfigPath, string(data), writer); err != nil {
 		return fmt.Errorf("failed to deploy E2E user RBAC: %w", err)
+	}
+	// Full persona×tool SAR verification — the AF-only lane must never
+	// apply persona RBAC without proving every grant.
+	if err := waitForAFPersonaRBAC(ctx, kubeconfigPath, writer); err != nil {
+		return fmt.Errorf("failed to verify persona tool RBAC: %w", err)
 	}
 	return nil
 }

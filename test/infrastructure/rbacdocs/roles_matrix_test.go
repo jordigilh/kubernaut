@@ -122,6 +122,24 @@ var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 	})
 })
 
+// UT-INFRA-RBAC-005: surfaceLabel must never emit a false statement
+// into the user-facing roles doc — an agent+console-read tool IS on the
+// console read adapter, and a three-surface tool must not lose its
+// console mention. Both combinations are unreachable with today's
+// registry; the cell pins them anyway.
+var _ = Describe("surfaceLabel console-read accuracy (UT-INFRA-RBAC-005)", func() {
+	It("UT-INFRA-RBAC-005: console-read registration is never rendered as absence", func() {
+		agentAndConsole := surfaceLabel([]string{surfaceAgent, surfaceConsoleRead})
+		Expect(agentAndConsole).To(ContainSubstring("console read adapter"))
+		Expect(agentAndConsole).NotTo(ContainSubstring("not on the console read adapter"),
+			"agent+console-read tools ARE on the console read adapter; the label must not deny it")
+
+		threeSurfaces := surfaceLabel([]string{surfaceAgent, surfaceMCP, surfaceConsoleRead})
+		Expect(threeSurfaces).To(ContainSubstring("console read adapter"),
+			"an agent+MCP+console-read tool must mention the console read adapter, mirroring the MCP+console-read branch")
+	})
+})
+
 // projectRoot locates the repository root by walking up from the working
 // directory to the go.mod file.
 func projectRoot() string {
@@ -140,3 +158,44 @@ func projectRoot() string {
 		dir = parent
 	}
 }
+
+// UT-INFRA-RBAC-004: scanWorkflowRead registers only package-level
+// const-declared string literals — a var default, error fixture, or
+// function-local const whose value happens to match toolNameShape must
+// never become a grantable console-read capability in the generated
+// roles matrix. BR-RBAC-012; FedRAMP AC-6.
+var _ = Describe("scanWorkflowRead const-only contract (UT-INFRA-RBAC-004)", func() {
+	It("UT-INFRA-RBAC-004: registers package-level const literals only", func() {
+		root, err := os.MkdirTemp("", "scanworkflowread-*")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { Expect(os.RemoveAll(root)).To(Succeed()) })
+
+		pkgDir := filepath.Join(root, "pkg", "apifrontend", "workflowread")
+		Expect(os.MkdirAll(pkgDir, 0o750)).To(Succeed())
+		source := `package workflowread
+
+const CapabilityGet = "kubernaut_get_workflow"
+const CapabilityList = "kubernaut_list_workflows"
+
+var Placeholder = "kubernaut_get_remediation"
+
+func helper() {
+	const Local = "kubernaut_approve"
+	_ = Local
+	_ = Placeholder
+}
+`
+		Expect(os.WriteFile(filepath.Join(pkgDir, "types.go"), []byte(source), 0o644)).To(Succeed())
+
+		registered := map[string]bool{}
+		Expect(scanWorkflowRead(root, func(name, _ string) { registered[name] = true })).To(Succeed())
+		Expect(registered).To(HaveLen(2),
+			"only the package-level consts must register; var and function-local literals are not capability declarations: %v", registered)
+		Expect(registered).To(HaveKey("kubernaut_get_workflow"))
+		Expect(registered).To(HaveKey("kubernaut_list_workflows"))
+		Expect(registered).NotTo(HaveKey("kubernaut_get_remediation"),
+			"a package-level var literal must not register as a grantable capability")
+		Expect(registered).NotTo(HaveKey("kubernaut_approve"),
+			"a function-local const literal must not register as a grantable capability")
+	})
+})

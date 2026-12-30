@@ -33,6 +33,10 @@ import (
 const (
 	surfaceAgent = "agent" // AF's LLM agent (ADK / chat A2A path)
 	surfaceMCP   = "mcp"   // raw MCP bridge (also proxied by Console)
+	// surfaceConsoleRead is the workflowread read adapter: console
+	// routes whose authorization is a kubernaut.ai/tools capability SAR,
+	// granted to personas like any other capability.
+	surfaceConsoleRead = "console-read"
 )
 
 // toolNameShape matches the authorizable tool names registered by the
@@ -111,6 +115,13 @@ func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 	}
 
 	if err := scanMCPBridge(repoRoot, add); err != nil {
+		return nil, err
+	}
+
+	// The workflowread read adapter authorizes console routes via
+	// kubernaut.ai/tools capability SARs; its capability constants are
+	// grantable production surface, not agent/MCP tools.
+	if err := scanWorkflowRead(repoRoot, add); err != nil {
 		return nil, err
 	}
 
@@ -208,6 +219,46 @@ func addLiteral(expr ast.Expr, add func(name, surface string)) {
 	if value, ok := goLiteralValue(lit); ok {
 		add(value, surfaceMCP)
 	}
+}
+
+// scanWorkflowRead extracts the workflowread read adapter's capability
+// constants: the const-assigned tool names a console route's
+// authorization SARs against. It scans every Go file under
+// pkg/apifrontend/workflowread, not just types.go. Only package-level
+// const-declared string literals count (UT-INFRA-RBAC-004, both raw and
+// interpreted quote forms): const-references and concatenations, var declarations, and
+// function-local literals are silently ignored; literals outside
+// toolNameShape are dropped by the ProductionAuthorizableTools add filter.
+func scanWorkflowRead(repoRoot string, add func(name, surface string)) error {
+	dir := filepath.Join(repoRoot, "pkg", "apifrontend", "workflowread")
+	err := scanGoFiles(dir, func(file *ast.File, _ *token.FileSet, _ string) error {
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for _, val := range vs.Values {
+					lit, ok := val.(*ast.BasicLit)
+					if !ok {
+						continue
+					}
+					if value, ok := goLiteralValue(lit); ok {
+						add(value, surfaceConsoleRead)
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to scan workflowread capabilities: %w", err)
+	}
+	return nil
 }
 
 // scanGoFiles walks dir (non-test .go files only) and invokes visit on

@@ -867,9 +867,10 @@ func runFullPipelineGoManagedInfrastructure(ctx context.Context, namespace, kube
 	// #2702 (kubernaut-operator#682): the operator no longer renders the
 	// kubernaut-tool-<persona> ClusterRoles, so the harness owns both halves
 	// -- these bindings plus the ClusterRoles that BindAFPersonaRBAC applies
-	// post-reconciliation (idempotent kubectl apply, so re-applying the
-	// bindings there is safe). Applied unconditionally: works for any IdP's
-	// "groups" claim, not just DEX's, and must not depend on DEX being up.
+	// post-reconciliation (both via kubectl auth reconcile, so re-applying
+	// here is convergent). Applied unconditionally: works
+	// for any IdP's "groups" claim, not just DEX's, and must not depend on
+	// DEX being up.
 	go func() {
 		err := bindAFPersonaToolClusterRoles(ctx, kubeconfigPath, writer)
 		allResults <- waveResult{"AF-Persona-RBAC-Bindings", err}
