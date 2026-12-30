@@ -2314,9 +2314,11 @@ components:
           description: >-
             Client request id, string or integer (null-tolerant JSON-RPC ids
             are deliberately excluded, matching JsonRpcRequest). The error
-            envelope echoes this request id byte-for-byte (PR #2887); the
-            backend keeps it as raw bytes, so large integers lose no
-            precision.
+            envelope echoes this id byte-for-byte on the wire (PR #2887);
+            the backend keeps it as raw bytes, so large integers survive
+            the round-trip intact. Clients that parse JSON numbers as
+            IEEE doubles must read the echoed id as raw text to preserve
+            values above 2^53.
           oneOf:
             - type: string
             - type: integer
