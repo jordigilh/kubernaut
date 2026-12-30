@@ -26,9 +26,9 @@ var _ = Describe("Persona RBAC binding lifecycle (DD-TEST-022, #2969)", func() {
 
 		By("mid-run can-i probe: the drift must fail fast naming persona and capability, never pass silently")
 		probeErr := infrastructure.ProbeAFPersonaRBAC(ctx, kubeconfigPath)
-		Expect(probeErr).To(HaveOccurred(), "a deleted sre binding must surface as a denial")
-		Expect(probeErr.Error()).To(ContainSubstring("sre/"),
-			"the denial must name the persona whose grant drifted, got: %s", probeErr.Error())
+		// Discriminates the SAR-denial class (fullpipeline_e2e_helm.go:746
+		// prefix) from client-creation or contract-load failures.
+		Expect(probeErr).To(MatchError(ContainSubstring("persona RBAC SAR denied sre/")))
 
 		By("re-binding converges the drift (kubectl auth reconcile recreates the missing binding)")
 		Expect(infrastructure.BindAFPersonaRBAC(ctx, kubeconfigPath, GinkgoWriter)).To(Succeed())
