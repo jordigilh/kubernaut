@@ -246,12 +246,7 @@ func (h *handler) handleGeminiLegacySubmitTranslate(w http.ResponseWriter, cfg s
 	if hasFunctionResults && !repeatAllowed {
 		return false
 	}
-	// The scripted args carry the RCA-only legacy payload; the split
-	// variant's payload is rebuilt from typed fields (mirrors the OpenAI
-	// path's ToolCallArgs nil-ing in respondWithSubmitToolCall).
-	responseCfg := cfg
-	responseCfg.ToolCallArgs = nil
-	h.respondGeminiWithSubmitToolCall(w, responseCfg)
+	h.respondGeminiWithSubmitToolCall(w, cfg)
 	return true
 }
 
@@ -303,13 +298,19 @@ func (h *handler) handleGeminiDiscoveryPlan(
 }
 
 // respondGeminiWithSubmitToolCall writes the appropriate submit_result tool call in Gemini format.
+// The split variant's payload is rebuilt from typed fields: scripted ToolCallArgs are
+// cleared here so every caller is protected — buildToolArguments returns scripted args
+// verbatim whenever non-empty, and a scenario with a stale scripted payload must not
+// leak it into the submit (mirrors the OpenAI builder's reset; kubernaut#2969 OCR round-3).
 func (h *handler) respondGeminiWithSubmitToolCall(w http.ResponseWriter, cfg scenarios.MockScenarioConfig) {
 	toolName := openai.ToolSubmitResultWithWorkflow
 	if cfg.WorkflowID == "" || cfg.DeclineWorkflow {
 		toolName = openai.ToolSubmitResultNoWorkflow
 	}
+	responseCfg := cfg
+	responseCfg.ToolCallArgs = nil
 	h.trackToolCall(toolName)
-	writeJSON(w, http.StatusOK, response.BuildGeminiToolCallResponse(toolName, cfg))
+	writeJSON(w, http.StatusOK, response.BuildGeminiToolCallResponse(toolName, responseCfg))
 }
 
 // geminiHasSubmitWithWorkflowTool checks if the Gemini tools contain the split submit tools.
