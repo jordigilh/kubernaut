@@ -219,20 +219,21 @@ kubernaut-operator#691, implemented in #694):
 | ClusterRole | Grants |
 |---|---|
 | `kubernaut-console-access` | Passing the console login gate |
-| `kubernaut-console-reader` | Console reads: `kubernaut_read_policy_scope`, `kubernaut_list/get_managed_resource(s)` (the `kubernaut_list_remediation_cases` / `kubernaut_get_remediation_case` grants below are pending) |
+| `kubernaut-console-reader` | Console reads: `kubernaut_read_policy_scope`, `kubernaut_list_managed_resources`, `kubernaut_get_managed_resource`, `kubernaut_read_policy_context`, `kubernaut_list_fleet_clusters`, `kubernaut_get_fleet_cluster`, `kubernaut_list_workflows`, `kubernaut_get_workflow`, `kubernaut_list_remediation_cases`, `kubernaut_get_remediation_case` (verified against the operator's rendered `ConsoleReaderClusterRole`) |
 | `kubernaut-console-inventory-reader` | Local-target `get`/`list` for the console inventory projection |
 
 The two remediation-case capabilities (Issue #2757) are console SAR
 capabilities, not agent tools: `kubernaut_list_remediation_cases`
 authorizes the case list read and `kubernaut_get_remediation_case`
 authorizes the exact case read and its workspace-relationship
-subresource. **Pending cross-repo follow-up:** the operator's rendered
-`kubernaut-console-reader` ClusterRole does not yet carry these two
-resourceNames; until the operator repo adds them, grant them manually
-with a ClusterRole whose single rule is `kubernaut.ai` / `tools` /
-`use` with both capability names in resourceNames (deny-by-default
-without it — the documented default). Like every console read capability
-they use the `kubernaut.ai` / `tools` / `use` / resourceName SAR shape.
+subresource. The operator's rendered `kubernaut-console-reader`
+ClusterRole has carried both resourceNames since kubernaut-operator
+#706; an operator release older than that renders the role without
+them, in which case grant them manually with a ClusterRole whose
+single rule is `kubernaut.ai` / `tools` / `use` with both
+capability names in resourceNames (deny-by-default without it — the
+documented default). Like every console read capability they use the
+`kubernaut.ai` / `tools` / `use` / resourceName SAR shape.
 
 The two audit-reconstructed execution-history capabilities (Issue #2837)
 are likewise console SAR capabilities, not agent tools: `kubernaut_list_workflow_execution_history`
