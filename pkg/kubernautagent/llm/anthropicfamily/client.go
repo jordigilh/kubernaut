@@ -336,7 +336,7 @@ func (c *Client) Chat(ctx context.Context, req llm.ChatRequest) (llm.ChatRespons
 		return llm.ChatResponse{}, c.classifyErr(fmt.Errorf("anthropicfamily: %w", err))
 	}
 
-	return c.checkedResponse(msg, schemas)
+	return c.checkedResponse(msg, schemas, &params, false)
 }
 
 const (
@@ -344,7 +344,7 @@ const (
 	toolUse       = "tool_use"
 )
 
-func (c *Client) checkedResponse(msg *anthropic.Message, schemas llm.BedrockToolSchemas) (llm.ChatResponse, error) {
+func (c *Client) checkedResponse(msg *anthropic.Message, schemas llm.BedrockToolSchemas, params *anthropic.MessageNewParams, streaming bool) (llm.ChatResponse, error) {
 	reply := c.mapResponse(msg)
 	if c.bedrock {
 		if msg.Role != assistantRole {
@@ -352,6 +352,13 @@ func (c *Client) checkedResponse(msg *anthropic.Message, schemas llm.BedrockTool
 		}
 		if msg.StopReason == "" {
 			return llm.ChatResponse{}, llm.MarkNonRetryable(errors.New("bedrock response missing stop reason"))
+		}
+		if thinking := params.Thinking.OfEnabled; thinking != nil && reply.FinishReason == llm.FinishReasonLength {
+			// Double only the answer allowance. The generic retry cap can
+			// otherwise be smaller than the thinking budget by itself.
+			answer := params.MaxTokens - thinking.BudgetTokens
+			limit := pkgconfig.BedrockClaudeOutputLimit(streaming)
+			reply.TruncationRetryMaxTokens = min(limit, int(params.MaxTokens+answer))
 		}
 		return llm.CheckToolTurn(reply, schemas)
 	}
@@ -782,6 +789,11 @@ func (s *bedrockStream) accept(acc *anthropic.Message, event anthropic.MessageSt
 	if s.open == nil || s.stopped {
 		return false
 	}
+	// The SDK has already applied the preceding message_delta. A model
+	// finish permits only the separate transport stop, never another block.
+	if acc.StopReason != "" && event.Type != "message_stop" {
+		return false
+	}
 	switch event.Type {
 	case "content_block_start", "content_block_delta", "content_block_stop":
 		return s.acceptBlock(acc, event)
@@ -842,7 +854,7 @@ func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, callback f
 	if c.bedrock && !guard.stopped {
 		return llm.ChatResponse{}, llm.MarkNonRetryable(errors.New("bedrock: Claude stream missing message_stop"))
 	}
-	final, err := c.checkedResponse(&acc, schemas)
+	final, err := c.checkedResponse(&acc, schemas, &params, true)
 	if err != nil {
 		return llm.ChatResponse{}, err
 	}

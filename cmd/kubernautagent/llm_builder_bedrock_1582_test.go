@@ -33,11 +33,13 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/jordigilh/kubernaut/internal/kubernautagent/alignment"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/audit"
 	kaconfig "github.com/jordigilh/kubernaut/internal/kubernautagent/config"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/investigator"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/parser"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/prompt"
+	"github.com/jordigilh/kubernaut/internal/kubernautagent/session"
 	pkgconfig "github.com/jordigilh/kubernaut/pkg/kubernautagent/config"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/llm"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/tools/alertmanager"
@@ -73,6 +75,7 @@ const (
 	roleEnv1582        = "AWS_ROLE_ARN"
 	webTokenEnv1582    = "AWS_WEB_IDENTITY_TOKEN_FILE"
 	initialInput1582   = "initial input"
+	lateTool1582       = "tool after finish"
 	bedrockChatReply   = `{"id":"chatcmpl-test","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"sunny"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11}}`
 )
 
@@ -95,18 +98,31 @@ func claudeToolStream1582(mode string) *http.Response {
 		role = "user"
 	}
 	emit(fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_test","type":"message","role":%q,"content":[],"stop_reason":null,"usage":{"input_tokens":9,"output_tokens":1}}}`, role))
-	if code, ok := strings.CutPrefix(mode, "exception:"); ok {
+	exception, isException := strings.CutPrefix(mode, "exception:")
+	code, isError := strings.CutPrefix(mode, "error:")
+	switch {
+	case isException:
 		msg := eventstream.Message{Payload: []byte(`{"message":"fixture-private-value"}`)}
 		msg.Headers.Set(":message-type", eventstream.StringValue("exception"))
-		msg.Headers.Set(":exception-type", eventstream.StringValue(code))
+		msg.Headers.Set(":exception-type", eventstream.StringValue(exception))
 		msg.Headers.Set(":content-type", eventstream.StringValue("application/json"))
 		Expect(encoder.Encode(&body, msg)).To(Succeed())
-	} else if code, ok := strings.CutPrefix(mode, "error:"); ok {
+	case isError:
 		emit(fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"fixture-private-value"}}`, code))
-	} else if mode == "refusal" {
+	case mode == "max_tokens" || mode == "end_turn":
+		emit(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)
+		emit(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"answer"}}`)
+		emit(`{"type":"content_block_stop","index":0}`)
+		emit(fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q},"usage":{"output_tokens":24096}}`, mode))
+		emit(`{"type":"message_stop"}`)
+	case mode == "refusal":
 		emit(`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null},"usage":{"output_tokens":2}}`)
 		emit(`{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":9,"outputTokenCount":2}}`)
-	} else {
+	default:
+		const finish = `{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":8}}`
+		if mode == lateTool1582 {
+			emit(finish)
+		}
 		initial := "{}"
 		if mode == "conflicting input" || mode == initialInput1582 {
 			initial = `{"filter":"previous"}`
@@ -138,7 +154,9 @@ func claudeToolStream1582(mode string) *http.Response {
 		if mode != "open block" {
 			emit(`{"type":"content_block_stop","index":0}`)
 		}
-		emit(`{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":8}}`)
+		if mode != lateTool1582 {
+			emit(finish)
+		}
 		if mode != "missing stop" {
 			emit(`{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":9,"outputTokenCount":8}}`)
 		}
@@ -475,6 +493,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		Entry("Chat user role", bedrockRuntime1582, `{"choices":[{"message":{"role":"user","tool_calls":[{"id":"first","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, false, false),
 		Entry("Chat stream user role", bedrockRuntime1582, strings.Replace(first1582, `"tool_calls":`, `"role":"user","tool_calls":`, 1)+last1582, true, false),
 		Entry("Claude complete", bedrockClaude1582, "complete", true, true),
+		Entry("Claude tool after finish", bedrockClaude1582, lateTool1582, true, false),
 		Entry("Claude no argument deltas", bedrockClaude1582, "no arguments", true, true),
 		Entry("Claude split object", bedrockClaude1582, "split object", true, true),
 		Entry("Claude broken input", bedrockClaude1582, "broken input", true, false),
@@ -524,13 +543,48 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		_, err = swap.Chat(ctx, helloChatRequest())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(os.WriteFile(path, []byte("second\n"), 0o600)).To(Succeed())
-		Expect(reload(doc)).To(Succeed())
+		Expect(reload(doc + "# key rotation 2\n")).To(Succeed())
 		Expect(os.WriteFile(path, nil, 0o600)).To(Succeed())
 		Expect(reload(doc)).To(MatchError(ContainSubstring("empty")))
 		Expect(reload(strings.Replace(doc, bedrockRuntime1582, bedrockMantle1582, 1))).To(MatchError(ContainSubstring("restart")))
 		_, err = swap.Chat(ctx, helloChatRequest())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(keys).To(Equal([]string{"Bearer first", "Bearer second"}))
+	})
+
+	It("IT-KA-1582-001 reads a dedicated alignment key again only at startup", func(ctx SpecContext) {
+		cfg := kaconfig.DefaultConfig()
+		cfg.AI.LLM.Provider = "bedrock"
+		cfg.AI.LLM.BedrockRegion = "us-east-1"
+		cfg.AI.LLM.BedrockAuth = pkgconfig.BedrockAuthAPIKey
+		baseDoc := fmt.Sprintf("model: %q\napiKeyFile: %q\n", bedrockRuntime1582, writeProfileKey2515("base"))
+		rt, err := kaconfig.LoadLLMRuntime([]byte(baseDoc))
+		Expect(err).NotTo(HaveOccurred())
+		shadow := cfg.AI.LLM
+		shadow.Model = bedrockMantle1582
+		shadow.APIKeyFile = writeProfileKey2515("before")
+		cfg.AI.AlignmentCheck.Enabled = true
+		cfg.AI.AlignmentCheck.LLM = &shadow
+		var keys []string
+		http.DefaultTransport = bedrockPeer(func(r *http.Request) (*http.Response, error) {
+			keys = append(keys, r.Header.Get("Authorization"))
+			return bedrockReply(strings.Replace(bedrockChatReply, "sunny", `{\"suspicious\":false}`, 1)), nil
+		})
+		base, _ := buildLLMClients(cfg, rt, logr.Discard())
+		DeferCleanup(base.Close)
+		build := func() *alignment.Evaluator {
+			_, _, evaluator, _ := buildAlignmentStack(cfg, rt, base, registry.New(), audit.NopAuditStore{}, logr.Discard())
+			Expect(evaluator).NotTo(BeNil())
+			return evaluator
+		}
+		original := build()
+		Expect(os.WriteFile(shadow.APIKeyFile, []byte("after"), 0o600)).To(Succeed())
+		reload := llmRuntimeReloadCallback(cfg, base, logr.Discard(), nil, rt)
+		Expect(reload(baseDoc + "# rotated\n")).To(Succeed())
+		step := alignment.Step{Kind: alignment.StepKindToolResult, Content: "hello"}
+		_ = original.EvaluateStep(ctx, step)
+		_ = build().EvaluateStep(ctx, step)
+		Expect(keys).To(Equal([]string{"Bearer before", "Bearer after"}))
 	})
 
 	It("IT-KA-1582-002 signs Claude and preserves thinking across a tool turn", func(ctx SpecContext) {
@@ -585,6 +639,55 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(calls).To(Equal(3))
 	})
+
+	DescribeTable("IT-KA-1582-016 retries truncated Claude answers within the current route limit",
+		func(ctx SpecContext, budget, first, retry int, stream bool) {
+			cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm:\n    provider: bedrock\n    bedrockRegion: us-east-1\n    bedrockAuth: podIdentity\n    reasoning: {enabled: true, budgetTokens: %d}\n", budget))
+			Expect(err).NotTo(HaveOccurred())
+			rt := &kaconfig.LLMRuntimeConfig{Model: bedrockClaude1582}
+			var totals []int
+			http.DefaultTransport = bedrockPeer(func(r *http.Request) (*http.Response, error) {
+				var request struct {
+					Max      int `json:"max_tokens"`
+					Thinking struct {
+						Budget int `json:"budget_tokens"`
+					} `json:"thinking"`
+				}
+				Expect(json.NewDecoder(r.Body).Decode(&request)).To(Succeed())
+				Expect(request.Thinking.Budget).To(Equal(budget))
+				totals = append(totals, request.Max)
+				stop := "max_tokens"
+				if len(totals) > 1 {
+					stop = "end_turn"
+				}
+				if stream {
+					return claudeToolStream1582(stop), nil
+				}
+				return bedrockReply(fmt.Sprintf(`{"id":"msg_test","type":"message","role":"assistant","content":[{"type":"text","text":"answer"}],"stop_reason":%q,"usage":{"input_tokens":9,"output_tokens":%d}}`, stop, first)), nil
+			})
+			client, _ := buildLLMClients(cfg, rt, logr.Discard())
+			DeferCleanup(client.Close)
+			builder, err := prompt.NewBuilder()
+			Expect(err).NotTo(HaveOccurred())
+			inv := investigator.New(investigator.Config{
+				Client: client, Builder: builder, ResultParser: parser.NewResultParser(),
+				AuditStore: audit.NopAuditStore{}, Logger: logr.Discard(), MaxTurns: 2,
+				ModelName: bedrockClaude1582, Registry: registry.New(),
+			})
+			var callCtx context.Context = ctx
+			if stream {
+				callCtx = session.WithEventSink(ctx, make(chan session.InvestigationEvent, 32))
+			}
+			result, err := inv.RunInteractiveTurn(callCtx, helloChatRequest().Messages, "bedrock-truncated")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(BeAssignableToTypeOf(&investigator.TextResult{}))
+			Expect(totals).To(Equal([]int{first, retry}))
+		},
+		Entry("at the generic cap", 16384, 20480, 21333, false),
+		Entry("above the generic cap", 20000, 21333, 21333, false),
+		Entry("one answer token", 21332, 21333, 21333, false),
+		Entry("stream keeps headroom", 20000, 24096, 28192, true),
+	)
 
 	DescribeTable("IT-KA-1582-007, UT-KA-1582-007 applies Bedrock Claude thinking after runtime options",
 		func(ctx SpecContext, reasoning string, requested, wantBudget, wantMax int, stream bool) {
@@ -646,6 +749,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		Entry("explicit total cap", "enabled: true, budgetTokens: 1024", 2400, 1024, 2400, false),
 		Entry("explicit total cap streamed", "enabled: true, budgetTokens: 1024", 2400, 1024, 2400, true),
 		Entry("budget exhausts cap", "enabled: true, budgetTokens: 2048", 2048, 2048, 0, false),
+		Entry("caller cap stays strict", "enabled: true, budgetTokens: 20000", 16384, 20000, 0, false),
 		Entry("budget above cap", "enabled: true", 4096, 10000, 0, true),
 		Entry("last valid profile budget", "enabled: true, budgetTokens: 21332", 0, 21332, 21333, false),
 		Entry("maximum regular reply", "enabled: true, budgetTokens: 20000", 0, 20000, 21333, false),

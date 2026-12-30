@@ -86,6 +86,10 @@ up to 4,096 reply tokens in addition to the thinking budget, within the
 override can use Haiku's larger 64,000-token total limit. An explicit
 total cap must exceed the budget. The agent omits temperature
 while thinking is active. With thinking off it retains a configured zero.
+If a text reply is truncated, the investigator retries once. For manual
+thinking, the retry preserves the budget and allows up to twice the
+previous answer space within the route limit. At the limit the retry
+uses the same total. A second truncation ends the investigation loop.
 
 ## GPT OSS using a Bedrock API key
 
@@ -108,9 +112,16 @@ apiKeyFile: /etc/kubernaut-agent/credentials/bedrock-key
 
 For Mantle select `openai.gpt-oss-20b` before starting the agent. Runtime
 uses `/openai/v1/chat/completions` and Mantle uses `/v1/chat/completions`.
-The agent reads the named file at startup and runtime configuration reload.
-After rotating the key, reload the runtime configuration or restart the
-agent. Missing and empty files fail validation.
+Missing and empty key files fail validation. After the new key is mounted,
+choose the rotation procedure for the profile.
+
+- For the base and phase profiles, change the runtime YAML **contents**
+  or restart the agent. For example, update a rotation comment in the
+  runtime YAML. Touching the file or reapplying identical content leaves
+  the hash unchanged, so the watcher skips the reload.
+- For a dedicated `ai.alignmentCheck.llm` profile, restart the agent.
+  Only startup builds that client. A shared alignment client follows the
+  base profile.
 
 ## Configuration boundaries
 

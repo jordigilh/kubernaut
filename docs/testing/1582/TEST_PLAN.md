@@ -1,6 +1,6 @@
 # Test plan for Kubernaut Agent on Amazon Bedrock
 
-TP-1582-v1.3 follows the [IEEE 829 hybrid template](../TEST_PLAN_TEMPLATE.md).
+TP-1582-v1.4 follows the [IEEE 829 hybrid template](../TEST_PLAN_TEMPLATE.md).
 BumaldaOverTheWater94, 2026-12-29, branch `BumaldaOverTheWater94/bedrock`.
 
 ## 1. Introduction
@@ -82,7 +82,7 @@ existing investigation audit tests.
 | IT-KA-1582-004 | Mantle accepts a final usage frame after a model finish. Runtime still requires the transport terminator | Yes |
 | UT-KA-1582-006 | Reject malformed or multiple JSON values, fractional arguments for integer fields, mismatched finishes, duplicate IDs and unoffered tools | Yes |
 | IT-KA-1582-005 | The actual agent executes both valid calls once and executes neither when the second is invalid | Yes |
-| IT-KA-1582-006 | Reject incomplete Claude input before SDK normalization, missing stops, mixed Chat choices, service errors and changed tool IDs | Yes |
+| IT-KA-1582-006 | Reject incomplete Claude input before SDK normalization, content after a model finish, missing stops, mixed Chat choices, service errors and changed tool IDs | Yes |
 | UT-KA-1582-007 | The Claude thinking budget allows room for the answer and honors an explicit cap | Yes |
 | IT-KA-1582-007 | Resolved thinking and runtime temperature produce valid signed requests in both modes | Yes |
 | UT-KA-1582-008 | All seven noncommercial partition families are excluded. Diagnostics identify the affected profile once. | Yes |
@@ -96,8 +96,9 @@ existing investigation audit tests.
 | IT-KA-1582-013 | Every constraint reaches Claude and both Chat endpoints. Replay preserves the schema and call ID. Invalid arguments cannot reach dispatch. | Yes |
 | IT-KA-1582-014 | Missing injection or a competing source stops construction and reload before swap. A mounted AWS profile supplies no fallback. | Yes |
 | IT-KA-1582-015 | Capture the exact projected token and role or agent address, rotate the file and verify renewed SigV4 credentials. | Yes |
+| IT-KA-1582-016 | Run the investigation loop through a truncated answer and a successful retry. Test budgets at 16,384, 20,000 and 21,332, both transport limits and a conflicting explicit cap. | Yes |
 
-Require 10/10 unit scenarios and 15/15 wiring points. A focused AWS journey
+Require 10/10 unit scenarios and 16/16 wiring points. A focused AWS journey
 checks external wire behavior. It does not certify a deployed cluster.
 
 ## 9. Test cases
@@ -167,6 +168,7 @@ make test
 | Tool replay | Claude and Chat request builders and response checks | Preserve the full input schema for the proposal, the tool result and the next reply | IT-KA-1582-013 |
 | Identity preflight | Startup and `llmRuntimeReloadCallback` | Validate the selected pair before publishing the client | IT-KA-1582-014 |
 | Temporary credentials | `buildHostedClaudeClient` | `NewBedrock` selects one provider for the SigV4 signer | IT-KA-1582-015 |
+| Truncation recovery | `RunInteractiveTurn` | Use the Claude reply allowance and transport limit when retrying manual thinking | IT-KA-1582-016 |
 
 ### Residual risk outside Bedrock
 
@@ -183,7 +185,7 @@ make test
 | Empty tool registry | The investigator still supplies the phase's result tool or both workflow result tools. A request with no offers accepts text and rejects any returned tool. |
 | First and subsequent tool offers | Each adapter resolves the current tools before writing a request. It retains only this call's schema map for the reply. The next turn resolves its own list. Invalid declarations never start a stream or invoke a callback. |
 | First and subsequent requests | Each stream owns its buffers. The model finish supplies the pending reply. Final usage updates token counts. Runtime needs the transport marker. Mantle can end after a usage record following the model finish. |
-| Reload | Validation precedes the base swap. An invalid phase budget rejects the candidate and keeps the previous client. Valid profiles retain the established client replacement and phase removal paths. A pinned call keeps its own schemas. |
+| Reload | The watcher skips unchanged runtime content. Base and phase clients refresh on a successful reload. A dedicated alignment key requires a restart. An invalid phase budget rejects the candidate and keeps the previous client. |
 | Failure and shutdown | Malformed streams and refusals return no tool calls and no final callback. The existing client and stream owners still close resources. The schema map needs no goroutine, registry entry or shutdown hook. |
 
 The regular and streamed requests use the production builder. Tests

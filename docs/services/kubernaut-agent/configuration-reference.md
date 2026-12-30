@@ -228,7 +228,9 @@ The legacy `vertex` provider is still rejected during client construction. See `
 
 ### 5.2 API key resolution (runtime)
 
-Bedrock bypasses directory fallback. Its Chat Completions routes read an explicit `apiKeyFile` at startup and on runtime configuration reload. Claude uses the selected service-account identity. Other providers can use the following preferred files in `/etc/kubernaut-agent/credentials` during startup.
+Bedrock bypasses directory fallback. Chat Completions reads each explicit `apiKeyFile` at startup. After rotation, change the runtime YAML contents or restart the agent to refresh base and phase keys. The watcher skips unchanged content. A dedicated `ai.alignmentCheck.llm` key always requires an agent restart. See [Bedrock key rotation](bedrock.md#gpt-oss-using-a-bedrock-api-key). Claude uses the selected service-account identity.
+
+Other providers can use the following preferred files in `/etc/kubernaut-agent/credentials` during startup.
 
 | Provider | Preferred secret key file under credentials dir |
 |----------|------------------------------------------------|
