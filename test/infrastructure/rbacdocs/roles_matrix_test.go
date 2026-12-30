@@ -161,11 +161,13 @@ func projectRoot() string {
 }
 
 // UT-INFRA-RBAC-004: scanReadAdapters registers only package-level
-// const-declared string literals — a var default, error fixture, or
-// function-local const whose value happens to match toolNameShape must
-// never become a grantable console-read capability in the generated
-// roles matrix. Parametrized over every readAdapterDirs entry
-// (DD-TEST-023): each adapter gets the same const-only contract.
+// const-declared string literals whose const identifier ends in
+// Capability — a var default, error fixture, function-local const, or
+// non-capability const (an agent-tool name reference) whose value
+// happens to match toolNameShape must never become a grantable
+// console-read capability in the generated roles matrix. Parametrized
+// over every readAdapterDirs entry (DD-TEST-023): each adapter gets
+// the same contract.
 // BR-RBAC-012; FedRAMP AC-6.
 var _ = Describe("scanReadAdapters const-only contract (UT-INFRA-RBAC-004)", func() {
 	for _, adapter := range readAdapterDirs {
@@ -183,8 +185,9 @@ var _ = Describe("scanReadAdapters const-only contract (UT-INFRA-RBAC-004)", fun
 			pkgDir := filepath.Join(root, "pkg", "apifrontend", adapter)
 			source := `package ` + adapter + `
 
-const CapabilityGet = "kubernaut_get_workflow"
-const CapabilityList = "kubernaut_list_workflows"
+const GetCapability = "kubernaut_get_workflow"
+const ListCapability = "kubernaut_list_workflows"
+const presentDecisionTool = "kubernaut_present_decision"
 
 var Placeholder = "kubernaut_get_remediation"
 
@@ -199,9 +202,11 @@ func helper() {
 			registered := map[string]bool{}
 			Expect(scanReadAdapters(root, func(name, _ string) { registered[name] = true })).To(Succeed())
 			Expect(registered).To(HaveLen(2),
-				"only the package-level consts must register; var and function-local literals are not capability declarations: %v", registered)
+				"only the capability consts must register; var, function-local, and non-Capability-named literals are not capability declarations: %v", registered)
 			Expect(registered).To(HaveKey("kubernaut_get_workflow"))
 			Expect(registered).To(HaveKey("kubernaut_list_workflows"))
+			Expect(registered).NotTo(HaveKey("kubernaut_present_decision"),
+				"a const literal whose identifier does not name a capability must not register as one")
 			Expect(registered).NotTo(HaveKey("kubernaut_get_remediation"),
 				"a package-level var literal must not register as a grantable capability")
 			Expect(registered).NotTo(HaveKey("kubernaut_approve"),

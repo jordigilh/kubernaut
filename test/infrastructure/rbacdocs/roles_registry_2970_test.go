@@ -60,6 +60,24 @@ var _ = Describe("read-adapter registry coverage (UT-INFRA-2970-001)", func() {
 			// sessiontranscript: agent session transcript read
 			"kubernaut_get_session_transcript": "sessiontranscript",
 		}
+		// Exactness: the console-read surface is exactly the expected
+		// adapter capability set — presence alone cannot catch
+		// over-registration (an agent-tool name const in an adapter
+		// package must never gain grantable console-read surface).
+		consoleRead := map[string]bool{}
+		for tool, surfaces := range registry {
+			for _, surface := range surfaces {
+				if surface == surfaceConsoleRead {
+					consoleRead[tool] = true
+				}
+			}
+		}
+		expectedConsoleRead := map[string]bool{}
+		for capability := range expected {
+			expectedConsoleRead[capability] = true
+		}
+		Expect(consoleRead).To(Equal(expectedConsoleRead),
+			"the console-read surface must carry exactly the read-adapter capability consts; extras or missing entries are both drift")
 		for capability, adapter := range expected {
 			Expect(registry).To(HaveKey(capability),
 				"#2970: %s capability %q must be registered as grantable production surface", adapter, capability)

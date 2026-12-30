@@ -34,9 +34,10 @@ const (
 	surfaceAgent = "agent" // AF's LLM agent (ADK / chat A2A path)
 	surfaceMCP   = "mcp"   // raw MCP bridge (also proxied by Console)
 	// surfaceConsoleRead is the console read adapters (workflowread,
-	// executionread, policyread, remediationcase — DD-TEST-023):
-	// console routes whose authorization is a kubernaut.ai/tools
-	// capability SAR, granted to personas like any other capability.
+	// executionread, policyread, remediationcase, clusterread,
+	// sessiontranscript — DD-TEST-023): console routes whose
+	// authorization is a kubernaut.ai/tools capability SAR, granted to
+	// personas like any other capability.
 	surfaceConsoleRead = "console-read"
 )
 
@@ -76,8 +77,9 @@ func goLiteralValue(lit *ast.BasicLit) (string, bool) {
 //     (registerTool / shouldRegister / mcp.AddTool Name fields -- the raw
 //     MCP bridge surface)
 //   - pkg/apifrontend/{workflowread,executionread,policyread,
-//     remediationcase}: package-level const capability literals (the
-//     console read adapters, DD-TEST-023)
+//     remediationcase,clusterread,sessiontranscript}: package-level
+//     const capability literals (the console read adapters,
+//     DD-TEST-023)
 func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 	surfaces := make(map[string]map[string]bool)
 
@@ -123,10 +125,10 @@ func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 	}
 
 	// The console read adapters (workflowread, executionread,
-	// policyread, remediationcase — DD-TEST-023) authorize
-	// console routes via kubernaut.ai/tools capability SARs; their
-	// capability constants are grantable production surface, not
-	// agent/MCP tools.
+	// policyread, remediationcase, clusterread, sessiontranscript —
+	// DD-TEST-023) authorize console routes via kubernaut.ai/tools
+	// capability SARs; their capability constants are grantable
+	// production surface, not agent/MCP tools.
 	if err := scanReadAdapters(repoRoot, add); err != nil {
 		return nil, err
 	}
@@ -242,8 +244,9 @@ var readAdapterDirs = []string{
 // scanReadAdapters extracts every console read adapter's capability
 // constants: the const-assigned tool names a console route's
 // authorization SARs against. It scans every Go file under each
-// readAdapterDirs package; the const-only extraction contract lives in
-// addConstCapabilities (UT-INFRA-RBAC-004).
+// readAdapterDirs package; the capability-const extraction contract
+// (identifier suffix "Capability", package-level const literals only)
+// lives in addConstCapabilities (UT-INFRA-RBAC-004).
 func scanReadAdapters(repoRoot string, add func(name, surface string)) error {
 	for _, adapter := range readAdapterDirs {
 		dir := filepath.Join(repoRoot, "pkg", "apifrontend", adapter)
@@ -259,11 +262,15 @@ func scanReadAdapters(repoRoot string, add func(name, surface string)) error {
 }
 
 // addConstCapabilities registers every package-level const-declared
-// string literal in file on the console-read surface. Only const
-// literals count (UT-INFRA-RBAC-004): const-references and
-// concatenations, var declarations, and function-local literals are
-// silently ignored; literals outside toolNameShape are dropped by the
-// ProductionAuthorizableTools add filter.
+// string literal in file whose const identifier ends in Capability on
+// the console-read surface. The identifier suffix is the capability
+// declaration convention shared by every read adapter; a literal
+// carried only to recognize a stored tool name (e.g. a transcript
+// renderer's agent-tool reference) must never gain grantable surface.
+// Beyond that: const-references and concatenations, var declarations,
+// and function-local literals are silently ignored; literals outside
+// toolNameShape are dropped by the ProductionAuthorizableTools add
+// filter (UT-INFRA-RBAC-004).
 func addConstCapabilities(file *ast.File, add func(name, surface string)) {
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
@@ -275,7 +282,10 @@ func addConstCapabilities(file *ast.File, add func(name, surface string)) {
 			if !ok {
 				continue
 			}
-			for _, val := range vs.Values {
+			for i, val := range vs.Values {
+				if i >= len(vs.Names) || !strings.HasSuffix(vs.Names[i].Name, "Capability") {
+					continue
+				}
 				lit, ok := val.(*ast.BasicLit)
 				if !ok {
 					continue
