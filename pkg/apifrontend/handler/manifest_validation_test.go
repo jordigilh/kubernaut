@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +10,7 @@ import (
 
 	agentpkg "github.com/jordigilh/kubernaut/pkg/apifrontend/agent"
 	kinfra "github.com/jordigilh/kubernaut/test/infrastructure"
+	"github.com/jordigilh/kubernaut/test/infrastructure/rbacdocs"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gopkg.in/yaml.v3"
@@ -18,6 +20,29 @@ import (
 func repoRoot() string {
 	_, f, _, _ := runtime.Caller(0)
 	return filepath.Join(filepath.Dir(f), "..", "..", "..")
+}
+
+// consoleReadCapabilities derives the console read adapters' grantable
+// capability set from the production registry scanner, keeping only the
+// console-read surface (DD-TEST-023). Fail-fast on scanner error AND on
+// a vacuous result: an empty set (e.g. after a surface-constant rename)
+// would silently break TC-A-RBAC-01a's fixture alignment while pointing
+// the failure at fixture drift instead of the drift cause.
+func consoleReadCapabilities() map[string]bool {
+	registry, err := rbacdocs.ProductionAuthorizableTools(repoRoot())
+	if err != nil {
+		panic(fmt.Sprintf("failed to scan production tool registry: %v", err))
+	}
+	capabilities := map[string]bool{}
+	for tool, surfaces := range registry {
+		if slices.Contains(surfaces, "console-read") {
+			capabilities[tool] = true
+		}
+	}
+	if len(capabilities) == 0 {
+		panic("no console-read capabilities found in the production registry; the console-read surface filter has drifted from the scanner's surface constant")
+	}
+	return capabilities
 }
 
 // ---------------------------------------------------------------------------
@@ -200,13 +225,13 @@ var _ = Describe("RBAC tool name alignment", func() {
 		"kubernaut_investigate_alert":          true,
 	}
 
-	// The workflowread read adapter's capability constants
-	// (pkg/apifrontend/workflowread/types.go) authorize console routes via
-	// the same kubernaut.ai/tools SAR; granted like any other capability
-	// but not registered as an agent/MCP tool.
-	readAdapterCapabilities := map[string]bool{
-		"kubernaut_get_workflow": true,
-	}
+	// The console read adapters' capability constants (workflowread,
+	// executionread, policyread, remediationcase — DD-TEST-023)
+	// authorize console routes via the same kubernaut.ai/tools SAR;
+	// granted like any other capability but not registered as an
+	// agent/MCP tool. Derived from the production registry scanner so
+	// this set cannot drift from the scanned adapters.
+	readAdapterCapabilities := consoleReadCapabilities()
 
 	// Agent-internal triage instruments (#2734, BR-INTERACTIVE-002): the four
 	// kubectl/cluster-discovery tools are authorized via the acting user's

@@ -355,21 +355,26 @@ var _ = Describe("IT-AF-2757-ROLESDOC: console-roles documentation", func() {
 		Expect(text).To(ContainSubstring("kubernaut_list_remediation_cases"))
 		Expect(text).To(ContainSubstring("kubernaut_get_remediation_case"))
 
-		// The capabilities are Console SAR capabilities, not MCP tools:
-		// they must appear only in the hand-written console-roles section
-		// and never in the generated roles matrix (rbacdocs.
-		// FocusAreaCatalog parity, UT-INFRA-RBAC-003) — the absence
-		// checks are scoped to the generated section so a handwritten
-		// entry can never satisfy them (#2763 review finding).
+		// The capabilities are console SAR capabilities, not agent/MCP
+		// tools: since DD-TEST-023 they appear in the generated
+		// roles matrix with the console-read surface qualifier — the
+		// presence checks are scoped to the generated section so a
+		// handwritten footer entry can never satisfy them (same
+		// scoping discipline as the sibling ROLESDOC cells).
 		consoleRolesSection := text[textIndex(text, consoleRolesMarker):textIndex(text, "## Composing your own role")]
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_list_remediation_cases"))
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_get_remediation_case"))
 
 		generatedMatrixSection := text[:textIndex(text, consoleRolesMarker)]
-		Expect(generatedMatrixSection).NotTo(ContainSubstring("kubernaut_list_remediation_cases"),
-			"console SAR capabilities are not MCP tools and must not appear in the generated matrix")
-		Expect(generatedMatrixSection).NotTo(ContainSubstring("kubernaut_get_remediation_case"),
-			"console SAR capabilities are not MCP tools and must not appear in the generated matrix")
+		for _, capability := range []string{
+			"kubernaut_list_remediation_cases", "kubernaut_get_remediation_case",
+		} {
+			// Row-anchored (tool + surface qualifier) so a handwritten
+			// footer entry or resourceNames-block mention cannot satisfy
+			// the cell.
+			Expect(generatedMatrixSection).To(ContainSubstring("`" + capability + "` | *(console read adapter only)* |"),
+				"DD-TEST-023: read-adapter capabilities are grantable console-read surface and MUST appear in the generated matrix with the surface qualifier")
+		}
 	})
 })
 

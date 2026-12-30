@@ -33,8 +33,10 @@ import (
 const (
 	surfaceAgent = "agent" // AF's LLM agent (ADK / chat A2A path)
 	surfaceMCP   = "mcp"   // raw MCP bridge (also proxied by Console)
-	// surfaceConsoleRead is the workflowread read adapter: console
-	// routes whose authorization is a kubernaut.ai/tools capability SAR,
+	// surfaceConsoleRead is the console read adapters (workflowread,
+	// executionread, policyread, remediationcase, clusterread,
+	// sessiontranscript, auditlifecycle — DD-TEST-023): console routes
+	// whose authorization is a kubernaut.ai/tools capability SAR,
 	// granted to personas like any other capability.
 	surfaceConsoleRead = "console-read"
 )
@@ -74,6 +76,10 @@ func goLiteralValue(lit *ast.BasicLit) (string, bool) {
 //   - pkg/apifrontend/handler/mcp_bridge.go: registration literals
 //     (registerTool / shouldRegister / mcp.AddTool Name fields -- the raw
 //     MCP bridge surface)
+//   - pkg/apifrontend/{workflowread,executionread,policyread,
+//     remediationcase,clusterread,sessiontranscript,auditlifecycle}:
+//     package-level const capability literals (the console read
+//     adapters, DD-TEST-023)
 func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 	surfaces := make(map[string]map[string]bool)
 
@@ -118,10 +124,12 @@ func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 		return nil, err
 	}
 
-	// The workflowread read adapter authorizes console routes via
-	// kubernaut.ai/tools capability SARs; its capability constants are
-	// grantable production surface, not agent/MCP tools.
-	if err := scanWorkflowRead(repoRoot, add); err != nil {
+	// The console read adapters (workflowread, executionread,
+	// policyread, remediationcase, clusterread, sessiontranscript,
+	// auditlifecycle — DD-TEST-023) authorize console routes via
+	// kubernaut.ai/tools capability SARs; their capability constants
+	// are grantable production surface, not agent/MCP tools.
+	if err := scanReadAdapters(repoRoot, add); err != nil {
 		return nil, err
 	}
 
@@ -221,44 +229,74 @@ func addLiteral(expr ast.Expr, add func(name, surface string)) {
 	}
 }
 
-// scanWorkflowRead extracts the workflowread read adapter's capability
+// readAdapterDirs are the console read adapter packages whose
+// package-level const capability literals authorize production console
+// routes via kubernaut.ai/tools capability SARs (DD-TEST-023).
+var readAdapterDirs = []string{
+	"workflowread",      // workflow catalog read
+	"executionread",     // live execution pair + audit-reconstructed history pair
+	"policyread",        // policy context/scope + managed resources
+	"remediationcase",   // remediation case read
+	"clusterread",       // fleet cluster identity/classification read
+	"sessiontranscript", // agent session transcript read
+	"auditlifecycle",    // correlation-scoped console audit read
+}
+
+// scanReadAdapters extracts every console read adapter's capability
 // constants: the const-assigned tool names a console route's
-// authorization SARs against. It scans every Go file under
-// pkg/apifrontend/workflowread, not just types.go. Only package-level
-// const-declared string literals count (UT-INFRA-RBAC-004, both raw and
-// interpreted quote forms): const-references and concatenations, var declarations, and
-// function-local literals are silently ignored; literals outside
-// toolNameShape are dropped by the ProductionAuthorizableTools add filter.
-func scanWorkflowRead(repoRoot string, add func(name, surface string)) error {
-	dir := filepath.Join(repoRoot, "pkg", "apifrontend", "workflowread")
-	err := scanGoFiles(dir, func(file *ast.File, _ *token.FileSet, _ string) error {
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.CONST {
+// authorization SARs against. It scans every Go file under each
+// readAdapterDirs package; the capability-const extraction contract
+// (identifier suffix "Capability", package-level const literals only)
+// lives in addConstCapabilities (UT-INFRA-RBAC-004).
+func scanReadAdapters(repoRoot string, add func(name, surface string)) error {
+	for _, adapter := range readAdapterDirs {
+		dir := filepath.Join(repoRoot, "pkg", "apifrontend", adapter)
+		err := scanGoFiles(dir, func(file *ast.File, _ *token.FileSet, _ string) error {
+			addConstCapabilities(file, add)
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("failed to scan %s capabilities: %w", adapter, err)
+		}
+	}
+	return nil
+}
+
+// addConstCapabilities registers every package-level const-declared
+// string literal in file whose const identifier ends in Capability on
+// the console-read surface. The identifier suffix is the capability
+// declaration convention shared by every read adapter; a literal
+// carried only to recognize a stored tool name (e.g. a transcript
+// renderer's agent-tool reference) must never gain grantable surface.
+// Beyond that: const-references and concatenations, var declarations,
+// and function-local literals are silently ignored; literals outside
+// toolNameShape are dropped by the ProductionAuthorizableTools add
+// filter (UT-INFRA-RBAC-004).
+func addConstCapabilities(file *ast.File, add func(name, surface string)) {
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
 				continue
 			}
-			for _, spec := range gen.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
+			for i, val := range vs.Values {
+				if i >= len(vs.Names) || !strings.HasSuffix(vs.Names[i].Name, "Capability") {
+					continue
+				}
+				lit, ok := val.(*ast.BasicLit)
 				if !ok {
 					continue
 				}
-				for _, val := range vs.Values {
-					lit, ok := val.(*ast.BasicLit)
-					if !ok {
-						continue
-					}
-					if value, ok := goLiteralValue(lit); ok {
-						add(value, surfaceConsoleRead)
-					}
+				if value, ok := goLiteralValue(lit); ok {
+					add(value, surfaceConsoleRead)
 				}
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("failed to scan workflowread capabilities: %w", err)
 	}
-	return nil
 }
 
 // scanGoFiles walks dir (non-test .go files only) and invokes visit on
