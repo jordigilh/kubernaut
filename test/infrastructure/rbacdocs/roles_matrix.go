@@ -151,13 +151,15 @@ func surfaceLabel(surfaces []string) string {
 	}
 	switch {
 	case hasAgent && hasMCP:
+		if hasConsoleRead {
+			return " *(also on the console read adapter)*"
+		}
 		return ""
 	case hasAgent:
-		label := " *(agent/chat surface only; not on the raw MCP bridge"
 		if hasConsoleRead {
-			label += " and not on the console read adapter"
+			return " *(agent/chat and console read adapter; not on the raw MCP bridge)*"
 		}
-		return label + ")*"
+		return " *(agent/chat surface only; not on the raw MCP bridge)*"
 	case hasMCP:
 		label := " *(raw MCP bridge"
 		if hasConsoleRead {

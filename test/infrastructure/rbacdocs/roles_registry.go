@@ -231,7 +231,7 @@ func addLiteral(expr ast.Expr, add func(name, surface string)) {
 // toolNameShape are dropped by the ProductionAuthorizableTools add filter.
 func scanWorkflowRead(repoRoot string, add func(name, surface string)) error {
 	dir := filepath.Join(repoRoot, "pkg", "apifrontend", "workflowread")
-	return scanGoFiles(dir, func(file *ast.File, _ *token.FileSet, _ string) error {
+	err := scanGoFiles(dir, func(file *ast.File, _ *token.FileSet, _ string) error {
 		for _, decl := range file.Decls {
 			gen, ok := decl.(*ast.GenDecl)
 			if !ok || gen.Tok != token.CONST {
@@ -255,6 +255,10 @@ func scanWorkflowRead(repoRoot string, add func(name, surface string)) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return fmt.Errorf("failed to scan workflowread capabilities: %w", err)
+	}
+	return nil
 }
 
 // scanGoFiles walks dir (non-test .go files only) and invokes visit on

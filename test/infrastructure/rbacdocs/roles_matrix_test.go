@@ -122,6 +122,24 @@ var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 	})
 })
 
+// UT-INFRA-RBAC-005: surfaceLabel must never emit a false statement
+// into the user-facing roles doc — an agent+console-read tool IS on the
+// console read adapter, and a three-surface tool must not lose its
+// console mention. OCR #2969 round-4 sig=dad7dd6 (both combinations
+// unreachable with today's registry; the cell pins them anyway).
+var _ = Describe("surfaceLabel console-read accuracy (UT-INFRA-RBAC-005)", func() {
+	It("UT-INFRA-RBAC-005: console-read registration is never rendered as absence", func() {
+		agentAndConsole := surfaceLabel([]string{surfaceAgent, surfaceConsoleRead})
+		Expect(agentAndConsole).To(ContainSubstring("console read adapter"))
+		Expect(agentAndConsole).NotTo(ContainSubstring("not on the console read adapter"),
+			"agent+console-read tools ARE on the console read adapter; the label must not deny it")
+
+		threeSurfaces := surfaceLabel([]string{surfaceAgent, surfaceMCP, surfaceConsoleRead})
+		Expect(threeSurfaces).To(ContainSubstring("console read adapter"),
+			"an agent+MCP+console-read tool must mention the console read adapter, mirroring the MCP+console-read branch")
+	})
+})
+
 // projectRoot locates the repository root by walking up from the working
 // directory to the go.mod file.
 func projectRoot() string {
