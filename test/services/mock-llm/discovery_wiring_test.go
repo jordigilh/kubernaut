@@ -753,8 +753,8 @@ func (s *configuredTestScenario) DAG() *conversation.DAG { return nil }
 func (s *configuredTestScenario) Config() scenarios.MockScenarioConfig { return s.config }
 
 // notifyingConfiguredTestScenario extends configuredTestScenario with the
-// submit-notify contract so cells can assert the OpenAI translation fires
-// MarkSubmitSent exactly as the split path does (kubernaut#2969 OCR round-2).
+// ScenarioWithSubmitNotify contract: the translated submit must fire
+// MarkSubmitSent exactly as the split path does.
 type notifyingConfiguredTestScenario struct {
 	configuredTestScenario
 	submitSent bool

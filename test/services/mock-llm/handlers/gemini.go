@@ -196,9 +196,9 @@ func (h *handler) handleGeminiConfiguredToolCalls(w http.ResponseWriter, cfg sce
 		writeJSON(w, http.StatusOK, response.BuildGeminiMultiToolCallResponse(cfg.MultiToolCalls))
 		return true
 	}
-	// kubernaut#2969 (run 52682390733 wire receipt): same legacy
-	// submit_result translation as the OpenAI path — a split-protocol
-	// request must receive the split variant, rebuilt from typed fields.
+	// A scenario scripted with the legacy submit_result name must receive the
+	// split-submit variant the request advertises, rebuilt from typed fields
+	// (same contract as the OpenAI path).
 	if h.handleGeminiLegacySubmitTranslate(w, cfg, tools, discoveryOverride, hasFunctionResults, repeatAllowed) {
 		return true
 	}
@@ -232,10 +232,9 @@ func (h *handler) handleGeminiToolChain(w http.ResponseWriter, cfg scenarios.Moc
 // handleGeminiLegacySubmitTranslate serves a scenario scripted with the legacy
 // submit_result name using the split-submit variant the request advertises,
 // rebuilt from typed fields. KA's workflow-selection requests advertise the
-// #760 split tools and never the legacy name; serving the legacy script
-// verbatim is rejected by KA's phase guard and the selection never completes
-// (kubernaut#2969, run 52682390733 wire receipt). discoveryOverride keeps the
-// membership planner's authority, mirroring every sibling branch.
+// split tools and never the legacy name; serving the legacy script verbatim
+// is rejected by KA's phase guard and the selection never completes.
+// discoveryOverride keeps the membership planner's authority, like every sibling branch.
 func (h *handler) handleGeminiLegacySubmitTranslate(w http.ResponseWriter, cfg scenarios.MockScenarioConfig, tools []response.GeminiToolDecl, discoveryOverride, hasFunctionResults, repeatAllowed bool) bool {
 	if discoveryOverride {
 		return false
@@ -298,10 +297,10 @@ func (h *handler) handleGeminiDiscoveryPlan(
 }
 
 // respondGeminiWithSubmitToolCall writes the appropriate submit_result tool call in Gemini format.
-// The split variant's payload is rebuilt from typed fields: scripted ToolCallArgs are
-// cleared here so every caller is protected — buildToolArguments returns scripted args
-// verbatim whenever non-empty, and a scenario with a stale scripted payload must not
-// leak it into the submit (mirrors the OpenAI builder's reset; kubernaut#2969 OCR round-3).
+// The split variant's payload is always rebuilt from typed fields: scripted
+// ToolCallArgs are cleared here because buildToolArguments returns them
+// verbatim whenever non-empty, and a stale scripted payload must never leak
+// into the submit.
 func (h *handler) respondGeminiWithSubmitToolCall(w http.ResponseWriter, cfg scenarios.MockScenarioConfig) {
 	toolName := openai.ToolSubmitResultWithWorkflow
 	if cfg.WorkflowID == "" || cfg.DeclineWorkflow {

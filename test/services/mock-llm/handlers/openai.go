@@ -267,15 +267,14 @@ func (h *handler) handleOpenAIConfiguredToolCall(w http.ResponseWriter, model st
 		writeChatCompletion(w, req.Stream, streamUsageRequested(req.StreamOptions), response.BuildMultiToolCallResponse(model, cfg.MultiToolCalls, cfg))
 		return true
 	}
-	// kubernaut#2969 (run 52682390733 wire receipt): a scenario scripted with
-	// the legacy submit_result name must never be served verbatim to a
-	// request advertising the split-submit protocol — KA's phase guard
-	// rejects the legacy name in the workflow_selection phase and the
-	// selection never completes. Route through the split-tool builder, which
-	// selects the advertised variant and rebuilds the payload from typed
-	// fields (the scripted args carry no selected_workflow by design).
-	// discoveryOverride keeps the planner's authority: an override scenario
-	// routes through membership planning like every sibling branch.
+	// A scenario scripted with the legacy submit_result name must never be
+	// served verbatim to a request advertising the split-submit protocol:
+	// KA's phase guard rejects the legacy name in the workflow_selection
+	// phase and the selection never completes. Route through the split-tool
+	// builder, which selects the advertised variant and rebuilds the payload
+	// from typed fields (scripted args carry no selected_workflow by design).
+	// An override scenario routes through membership planning like every
+	// sibling branch.
 	if !discoveryOverride && cfg.ToolCallName == openai.ToolSubmitResult &&
 		conversation.HasSubmitWithWorkflowTool(req.Tools) &&
 		(!hasToolResults(req.Messages) || repeatAllowed) {
