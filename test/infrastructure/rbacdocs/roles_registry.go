@@ -225,8 +225,8 @@ func addLiteral(expr ast.Expr, add func(name, surface string)) {
 // constants (#2751): the const-assigned tool names a console route's
 // authorization SARs against. It scans every Go file under
 // pkg/apifrontend/workflowread, not just types.go. Only package-level
-// const-declared raw string literals count (UT-INFRA-RBAC-004):
-// const-references and concatenations, var declarations, and
+// const-declared string literals count (UT-INFRA-RBAC-004, both raw and
+// interpreted quote forms): const-references and concatenations, var declarations, and
 // function-local literals are silently ignored; literals outside
 // toolNameShape are dropped by the ProductionAuthorizableTools add filter.
 func scanWorkflowRead(repoRoot string, add func(name, surface string)) error {
