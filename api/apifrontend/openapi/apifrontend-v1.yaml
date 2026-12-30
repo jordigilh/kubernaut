@@ -326,9 +326,12 @@ paths:
         comment frames (`: heartbeat`) carrying no data payload; watch
         reconnection is transparent to the client. Each data frame is a
         JSON-RPC 2.0 notification envelope (no id) whose method names the
-        frame type. Failures are HTTP-level, never in-stream frames: parse,
-        body-limit, unknown-method, and unknown-rr_id rejections use the
-        documented 400 JSON-RPC response (error-code table in DD-AF-008).
+        frame type. Failures are HTTP-level, never in-stream frames: parse
+        and body-limit rejections return invalid_request, a wrong method
+        returns method_not_found, an empty rr_id returns invalid_params,
+        and an unknown RemediationRequest returns rr_not_found, all via
+        the documented 400 JSON-RPC response (error-code table in
+        DD-AF-008).
       tags: [a2a]
       security:
         - bearerAuth: []
@@ -2315,10 +2318,10 @@ components:
             Client request id, string or integer (null-tolerant JSON-RPC ids
             are deliberately excluded, matching JsonRpcRequest). The error
             envelope echoes this id byte-for-byte on the wire (PR #2887);
-            the backend keeps it as raw bytes, so large integers survive
-            the round-trip intact. Clients that parse JSON numbers as
-            IEEE doubles must read the echoed id as raw text to preserve
-            values above 2^53.
+            an absent id is echoed as null. The backend keeps it as raw
+            bytes, so large integers survive the round-trip intact.
+            Clients that parse JSON numbers as IEEE doubles must read the
+            echoed id as raw text to preserve values above 2^53.
           oneOf:
             - type: string
             - type: integer
