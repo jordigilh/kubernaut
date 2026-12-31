@@ -24,8 +24,8 @@ import (
 // IT-AF-2983-OPENAPI: the pinned spec declares on every emitted console
 // cursor field the wire shape its derivation guarantees, so any served
 // value is a representable cursor for its route's request param and the
-// paging walk cannot strand mid-list (FedRAMP SI-10). Same class as the
-// #2977 SessionEvent.message_id parity pin; shape validation is not
+// paging walk cannot strand mid-list (FedRAMP SI-10). Same shape-parity
+// class as the SessionEvent.message_id pin; shape validation is not
 // parsing — the values stay fully opaque.
 var _ = Describe("IT-AF-2983-OPENAPI: emitted console cursor shape parity", func() {
 	canonicalIDPattern := `^r-[0-9a-f]{64}$`
