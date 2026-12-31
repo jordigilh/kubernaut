@@ -2896,7 +2896,7 @@ components:
           # SI-10 shape parity with the route's ConsoleCursor param
           # (DD-AF-028): AssemblePage emits the last item's canonical
           # resource ID, so every served value is a representable cursor.
-          pattern: '^r-[0-9a-f]{64}$'
+          pattern: "^r-[0-9a-f]{64}$"
           description: >-
             Opaque continuation token: the last served item's canonical
             resource ID, echoed back unchanged as the cursor. The
@@ -4468,7 +4468,7 @@ components:
           # (DD-AF-028): encodeCursor emits v1: with a strictly positive
           # offset — the same shape the remediation-case and execution
           # paging siblings pin.
-          pattern: '^v1:[1-9][0-9]*$'
+          pattern: "^v1:[1-9][0-9]*$"
           description: >-
             Opaque continuation token present when more records remain.
             The derivation guarantees the wire shape (FedRAMP SI-10);
@@ -4726,7 +4726,7 @@ components:
           # SI-10 shape parity with the route's ConsoleCursor param
           # (DD-AF-028): the walk emits the last item's canonical
           # resource ID, so every served value is a representable cursor.
-          pattern: '^r-[0-9a-f]{64}$'
+          pattern: "^r-[0-9a-f]{64}$"
           description: >-
             Opaque continuation token: the last served item's canonical
             resource ID, echoed back unchanged as the cursor. The
