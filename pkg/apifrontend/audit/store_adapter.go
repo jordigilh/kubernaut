@@ -377,6 +377,14 @@ const (
 	consoleReadPartialState = "partial"
 )
 
+// consoleReadFailedState is the shared honest-degradation predicate for the
+// console read families that treat partial as a non-failure: #2749 paged
+// audit-lifecycle reads, #2757 case reads, #2766 verification reads, and
+// #2833 history reconstructions.
+func consoleReadFailedState(state string) bool {
+	return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+}
+
 func isConsoleReadFailure(e *Event) bool {
 	switch e.Type {
 	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead,
@@ -395,30 +403,26 @@ func isConsoleReadFailure(e *Event) bool {
 		// #2749 review finding 2: a partial page (has_more=true) is normal
 		// paging behavior, not a failed read -- persisting it as failure
 		// would corrupt the CC7.2 monitoring signal on every paged read.
-		state := consoleResultState(e)
-		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+		return consoleReadFailedState(consoleResultState(e))
 	case EventConsoleRemediationCaseListRead, EventConsoleRemediationCaseGetRead, EventConsoleRemediationCaseWorkspaceRead:
 		// #2757: a partial case read (degraded-optional DS attribution
 		// enrichment) still served the primary K8s source -- the same
 		// honest-degradation precedent as #2749's paged reads, not a
 		// failed read.
-		state := consoleResultState(e)
-		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+		return consoleReadFailedState(consoleResultState(e))
 	case EventConsoleExecutionListRead, EventConsoleExecutionGetRead, EventConsoleExecutionVerificationRead:
 		// #2766: a partial verification read (degraded-optional DS
 		// effectiveness enrichment) still served the primary K8s-recorded
 		// states -- the same honest-degradation precedent as #2749/#2757,
 		// not a failed read.
-		state := consoleResultState(e)
-		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+		return consoleReadFailedState(consoleResultState(e))
 	case EventConsoleExecutionHistoryListRead, EventConsoleExecutionHistoryGetRead:
 		// #2833 Milestone C: a partial reconstruction read (at least one
 		// recordable dimension missing from the audit events, or a
 		// degraded-optional DS effectiveness enrichment) still served the
 		// reconstructed states -- the same honest-degradation precedent as
 		// #2749/#2757/#2766, not a failed read.
-		state := consoleResultState(e)
-		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+		return consoleReadFailedState(consoleResultState(e))
 	default:
 		return false
 	}
