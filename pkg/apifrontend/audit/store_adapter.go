@@ -68,10 +68,6 @@ func (a *StoreAdapter) Emit(ctx context.Context, e *Event) {
 	if e == nil {
 		return
 	}
-	// #2946: drain (and reset) whatever containment fallbacks the payload
-	// builders record for this event, on every return path — the fallback
-	// must stay observable even when the build or store call below fails.
-	defer a.observeContainmentFallbacks(e)
 
 	req := &ogenclient.AuditEventRequest{
 		Version:        "1.0",
@@ -98,6 +94,14 @@ func (a *StoreAdapter) Emit(ctx context.Context, e *Event) {
 	if e.ClusterID != "" {
 		req.ClusterID.SetTo(e.ClusterID)
 	}
+
+	// #2946: drain (and reset) whatever containment fallbacks the payload
+	// builders record for this event, on every return path — the fallback
+	// must stay observable even when the build or store call below fails.
+	// req.CorrelationID is captured at defer time: the log line must join to
+	// the persisted event's correlation id, never re-derive it (a second
+	// correlationID(e) call would mint a fresh uuid for id-less events).
+	defer a.observeContainmentFallbacks(e, req.CorrelationID)
 
 	if !hasTypedPayload(e.Type) {
 		a.logger.V(2).Info("skipping store for event without typed payload schema (logged only)",
@@ -182,8 +186,10 @@ func recordContainmentFallback(e *Event, site, field, raw string) {
 // observeContainmentFallbacks drains the per-event containment-fallback
 // records (#2946): one log line (site, field, raw value, event type,
 // correlation id) and one observer increment per fallback. Draining rather
-// than just reading keeps a re-emitted *Event from double-counting.
-func (a *StoreAdapter) observeContainmentFallbacks(e *Event) {
+// than just reading keeps a re-emitted *Event from double-counting; the
+// correlation id is the caller's req value so the log joins to the persisted
+// event instead of re-deriving (and re-generating) one.
+func (a *StoreAdapter) observeContainmentFallbacks(e *Event, correlation string) {
 	fallbacks := e.containmentFallbacks
 	e.containmentFallbacks = nil
 	for _, f := range fallbacks {
@@ -192,7 +198,7 @@ func (a *StoreAdapter) observeContainmentFallbacks(e *Event) {
 			"field", f.field,
 			"raw_value", f.raw,
 			"event_type", eventTypePrefix+string(e.Type),
-			"correlation_id", correlationID(e))
+			"correlation_id", correlation)
 		if a.fallbackObserver != nil {
 			a.fallbackObserver.ObserveAuditEnumFallback(f.site, f.field)
 		}

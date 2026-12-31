@@ -176,4 +176,32 @@ var _ = Describe("UT-AF-2946 enum containment fallback observability", func() {
 		Expect(matched).To(BeTrue(),
 			"the fallback log must carry site, field, raw value and correlation id for CC7.2 reconstruction")
 	})
+
+	It("UT-AF-2946-008: the fallback log's correlation id equals the persisted event's, even when the event carries none (no per-fallback uuid divergence)", func() {
+		core, logs := observer.New(zap.InfoLevel)
+		store := &validatingStore{validate: sharedaudit.ValidateAuditEventRequest}
+		adapter := NewStoreAdapter(store, zapr.NewLogger(zap.New(core)))
+		adapter.Emit(context.Background(), &Event{
+			Type:   EventSessionCompleted,
+			UserID: "operator@corp",
+			// no CorrelationID, no RequestID: the stored event and the
+			// fallback log must both carry the ONE generated correlation id.
+			Detail: map[string]string{
+				"session_id": "sess-1", "total_duration_ms": "12345", "terminal_phase": "bogus-value",
+			},
+		})
+		Expect(store.stored).To(HaveLen(1))
+		storedCorrelation := store.stored[0].CorrelationID
+
+		var logged []interface{}
+		for _, entry := range logs.All() {
+			fields := entry.ContextMap()
+			if fields["field"] == "terminal_phase" {
+				logged = append(logged, fields["correlation_id"])
+			}
+		}
+		Expect(logged).To(HaveLen(1), "exactly one fallback log line for one producer bug")
+		Expect(logged[0]).To(Equal(storedCorrelation),
+			"the log's correlation id must join to the persisted event, never a freshly generated one")
+	})
 })
