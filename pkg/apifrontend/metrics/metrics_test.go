@@ -164,8 +164,23 @@ var _ = Describe("AF Metrics Registry (DD-TEST-005 Compliant — GA Set)", func(
 		})
 	})
 
+	Context("Audit Containment Fallback Metrics — observation verification (#2946)", func() {
+		It("UT-AF-MET-015: af_audit_enum_fallback_total records a fallback observation by site and field", func() {
+			before := getCounterValue(reg.AuditEnumFallbacks.WithLabelValues("detail_enum", "join_mode"))
+
+			reg.ObserveAuditEnumFallback("detail_enum", "join_mode")
+			reg.ObserveAuditEnumFallback("detail_enum", "join_mode")
+			reg.ObserveAuditEnumFallback("console_result_state", "result_state")
+
+			after := getCounterValue(reg.AuditEnumFallbacks.WithLabelValues("detail_enum", "join_mode"))
+			other := getCounterValue(reg.AuditEnumFallbacks.WithLabelValues("console_result_state", "result_state"))
+			Expect(after - before).To(Equal(float64(2)))
+			Expect(other).To(Equal(float64(1)))
+		})
+	})
+
 	Context("Registry Completeness — all GA metrics wired after construction", func() {
-		It("UT-AF-MET-014: Gather returns exactly 16 af_* metric families after observation", func() {
+		It("UT-AF-MET-014: Gather returns exactly 17 af_* metric families after observation", func() {
 			reg.HTTPRequestsTotal.WithLabelValues("GET", "/", "200").Inc()
 			reg.HTTPRequestDuration.WithLabelValues("GET", "/", "200").Observe(0.01)
 			reg.HTTPPanicsTotal.Inc()
@@ -182,6 +197,7 @@ var _ = Describe("AF Metrics Registry (DD-TEST-005 Compliant — GA Set)", func(
 			reg.A2ABridgeWriteFailures.Inc()
 			reg.A2ABridgeStatusEventsTotal.Inc()
 			reg.A2ABridgeStatusWriteFailures.Inc()
+			reg.AuditEnumFallbacks.WithLabelValues("detail_enum", "join_mode").Inc()
 
 			families, err := reg.Gather()
 			Expect(err).NotTo(HaveOccurred())
@@ -199,6 +215,7 @@ var _ = Describe("AF Metrics Registry (DD-TEST-005 Compliant — GA Set)", func(
 				"af_a2a_bridge_status_events_total",
 				"af_a2a_bridge_status_write_failures_total",
 				"af_a2a_bridge_write_failures_total",
+				"af_audit_enum_fallback_total",
 				"af_http_requests_total",
 				"af_http_request_duration_seconds",
 				"af_http_panics_total",

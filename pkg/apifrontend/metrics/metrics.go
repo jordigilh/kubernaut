@@ -59,6 +59,14 @@ type Registry struct {
 	// AlertInvestigationValidationFailures tracks input validation failures
 	// for kubernaut_investigate_alert, partitioned by failure reason (#1372).
 	AlertInvestigationValidationFailures *prometheus.CounterVec
+
+	// AuditEnumFallbacks counts enum-containment fallbacks taken while
+	// building audit payloads (#2946): a producer value for a schema-required
+	// enum field was missing or not an allowed member and the lineage default
+	// was substituted, so the AU-12 event stays persistable but semantically
+	// corrected — an emitter regression signal that must stay observable
+	// (BR-AUDIT-005 corruption detectability, AU-3, SI-10).
+	AuditEnumFallbacks *prometheus.CounterVec
 }
 
 // NewRegistry creates and registers all AF Prometheus metrics.
@@ -180,6 +188,11 @@ func newA2ABridgeCollectors(r *Registry) {
 		Name:      "alert_investigation_validation_failures_total",
 		Help:      "Input validation failures for kubernaut_investigate_alert (#1372).",
 	}, []string{"reason"})
+	r.AuditEnumFallbacks = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "af",
+		Name:      "audit_enum_fallback_total",
+		Help:      "Audit payload enum containment fallbacks (producer value missing or out of contract) by site and field (#2946).",
+	}, []string{"site", "field"})
 }
 
 // registerAllCollectors registers every AF-specific collector in r against
@@ -204,6 +217,7 @@ func registerAllCollectors(reg *prometheus.Registry, r *Registry) {
 	reg.MustRegister(r.A2ABridgeStatusWriteFailures)
 	reg.MustRegister(r.SessionTTLActions)
 	reg.MustRegister(r.AlertInvestigationValidationFailures)
+	reg.MustRegister(r.AuditEnumFallbacks)
 }
 
 // Handler returns an HTTP handler for the /metrics endpoint.
@@ -236,4 +250,12 @@ func (r *Registry) IncBridgeStatusWriteFailures() {
 // Gather collects all metric families from the underlying Prometheus registry.
 func (r *Registry) Gather() ([]*dto.MetricFamily, error) {
 	return r.registry.Gather()
+}
+
+// ObserveAuditEnumFallback increments the containment-fallback counter for
+// one fallback drained by the audit StoreAdapter (#2946). It deliberately
+// satisfies audit.EnumFallbackObserver structurally; the raw producer value
+// rides the adapter's log line, not this bounded-label metric.
+func (r *Registry) ObserveAuditEnumFallback(site, field string) {
+	r.AuditEnumFallbacks.WithLabelValues(site, field).Inc()
 }

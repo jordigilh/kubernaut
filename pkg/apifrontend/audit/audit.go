@@ -164,6 +164,15 @@ type Event struct {
 	Detail        map[string]string         `json:"detail,omitempty"`
 	ErrorDetails  *sharedaudit.ErrorDetails `json:"error_details,omitempty"`
 	Approval      *ApprovalAudit            `json:"approval,omitempty"`
+
+	// containmentFallbacks (#2946, BR-AUDIT-005/AU-3/SI-10) accumulates the
+	// enum-containment fallbacks the typed-payload builders take while
+	// constructing this event's payload (missing/out-of-contract producer
+	// values defaulted per the #2930/#2918/DD-AF-012 precedent). Unexported:
+	// written only by this package's builders and drained (reset) by
+	// StoreAdapter.Emit, which logs each fallback and counts it on the AF
+	// registry — a fallback must never be silent.
+	containmentFallbacks []containmentFallback
 }
 
 // ApprovalAudit carries a reviewed approval snapshot to the typed audit adapter.
