@@ -62,11 +62,13 @@ injection names the required variable and stops startup. A failed
 reload retains the previous client. The provider reads the projected
 token on credential retrieval and picks up rotations automatically.
 
-Pod Identity sends the projected token directly to the node's link-local
-agent over HTTP, bypassing proxies. IRSA uses HTTPS to reach regional STS
-through the default HTTP transport. If your cluster uses `HTTPS_PROXY`,
-include the regional STS hostname in `NO_PROXY` when it requires direct
-access. Neither credential exchange follows redirects.
+Pod Identity bypasses proxies because the node's link-local agent receives
+the projected token over plain HTTP. IRSA sends the token to regional STS
+over HTTPS and honors `HTTPS_PROXY` and `NO_PROXY`. With a standard
+[CONNECT tunnel](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.6),
+TLS keeps the token encrypted through the proxy. If the proxy inspects TLS,
+add the regional STS hostname to `NO_PROXY` to keep the exchange direct.
+Neither credential exchange follows redirects.
 
 Remove the other mode's variables and all ambient credential sources.
 Both modes reject the following nonempty variables.
@@ -81,9 +83,9 @@ Both modes reject the following nonempty variables.
 - Endpoint and trust overrides include `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_STS`,
   `AWS_ENDPOINT_URL_BEDROCK`, `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` and `AWS_CA_BUNDLE`.
 
-Both modes also reject `AWS_BEARER_TOKEN_BEDROCK` because the
-Anthropic SDK prefers it to
-signed requests. Shared `~/.aws` files and node credentials are ignored.
+Both modes also reject `AWS_BEARER_TOKEN_BEDROCK` because the Anthropic
+SDK prefers it to signed requests. Shared `~/.aws` files and node
+credentials are ignored.
 
 To enable reasoning, set `ai.llm.reasoning` to
 `{enabled: true, budgetTokens: 1024}`. With `enabled: true` alone, the
