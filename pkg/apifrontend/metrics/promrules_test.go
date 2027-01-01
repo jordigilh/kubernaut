@@ -1,6 +1,7 @@
 package metrics_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +10,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	promparser "github.com/prometheus/prometheus/promql/parser"
+	"github.com/prometheus/prometheus/promql/promqltest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -117,6 +119,7 @@ var _ = Describe("SLO Conformance — Prometheus Rules", func() {
 			"af_auth_duration_seconds":                      true,
 			"af_auth_duration_seconds_bucket":               true,
 			"af_sse_active_connections":                     true,
+			"af_audit_enum_fallback_total":                  true,
 			"up":                                            true,
 		}
 
@@ -159,5 +162,49 @@ var _ = Describe("SLO Conformance — Prometheus Rules", func() {
 			Expect(found).To(BeTrue(),
 				"SLO threshold %f has no aligned DefBucket within 50%%", threshold)
 		}
+	})
+
+	// UT-AF-SLO-006: the enum-fallback alert fires for a fallback even when
+	// the (site, field) series has no scraped zero baseline — CounterVec
+	// children are created lazily, so the first fallback scrapes as absent
+	// → 1 → 1, which increase() alone misses. The behavioral cases run on
+	// the alert expression loaded from the rules fixture, not a copy.
+	//
+	// Timeline: detail_enum has a zero baseline and increments at 5m
+	// (increase() detects it); degraded_marker exists from t=0 with value 1
+	// and no earlier history (the no-baseline shape — at eval 3m its
+	// offset-5m lookup predates the series); ambiguity_reason stays 0.
+	It("UT-AF-SLO-006: the enum-fallback alert expression detects a new label pair without a zero baseline", func() {
+		prf := loadPrometheusRules()
+		var alertExpr string
+		for _, group := range prf.Spec.Groups {
+			for _, r := range group.Rules {
+				if r.Alert == "ApifrontendAuditEnumFallback" {
+					alertExpr = strings.TrimSpace(r.Expr)
+				}
+			}
+		}
+		Expect(alertExpr).NotTo(BeEmpty(), "the ApifrontendAuditEnumFallback alert must exist in the rules fixture")
+		// promqltest eval lines are single-line: collapse the fixture's
+		// multi-line expression (parsed verbatim from the yaml) to one line.
+		singleLineExpr := strings.Join(strings.Fields(alertExpr), " ")
+
+		testInput := fmt.Sprintf(`
+load 1m
+  af_audit_enum_fallback_total{job="apifrontend",site="detail_enum",field="join_mode"} 0+0x4 1+0x10
+  af_audit_enum_fallback_total{job="apifrontend",site="degraded_marker",field="degraded"} 1+0x15
+  af_audit_enum_fallback_total{job="apifrontend",site="ambiguity_reason",field="ambiguity_reason"} 0+0x15
+
+eval instant at 3m %s
+  af_audit_enum_fallback_total{job="apifrontend",site="degraded_marker",field="degraded"} 1
+
+eval instant at 6m %s
+  {job="apifrontend",site="detail_enum",field="join_mode"} 1
+
+eval instant at 11m %s
+`, singleLineExpr, singleLineExpr, singleLineExpr)
+
+		engine := promqltest.NewTestEngine(suiteT, false, 0, promqltest.DefaultMaxSamplesPerQuery)
+		promqltest.RunTest(suiteT, testInput, engine)
 	})
 })

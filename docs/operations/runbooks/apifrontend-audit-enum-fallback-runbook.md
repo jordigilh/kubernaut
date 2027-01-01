@@ -1,0 +1,85 @@
+# API Frontend — Audit Enum Containment Fallback Runbook
+
+**Version**: v1.0
+**Last Updated**: 2027-01-01
+**Status**: Production Ready
+**Alert**: `ApifrontendAuditEnumFallback` (severity: critical)
+**Controls**: BR-AUDIT-005 (audit completeness / corruption detectability), AU-3, SI-10
+
+---
+
+## What this alert means
+
+A producer value for a **schema-required audit enum field** was missing or not an
+allowed enum member when the API Frontend built an event's typed audit payload. The
+adapter's containment logic substituted the lineage default (or skipped an optional
+marker) so the AU-12 event stayed persistable — but the stored audit record now
+carries a **semantically corrected value, not what the emitter actually produced**.
+
+Any firing means an emitter regression is live: either a constant was renamed or
+retyped without updating the payload schema, or an emission path stopped setting a
+required key. All current producers write compile-time constants or typed values, so
+this alert can only fire on a code defect — never on user input.
+
+Metric: `af_audit_enum_fallback_total{site, field}`, incremented once per event per
+distinct fallback (deduplicated within an event). Sites:
+
+| Site | Meaning | Default applied |
+|------|---------|-----------------|
+| `detail_enum` | One of the nine required enum payload fields (`join_mode`, `terminal_phase`, `triage_outcome`, `tool_outcome`, …) | Per-field lineage default (e.g. `terminal_phase` → `Failed`) |
+| `degraded_marker` | The session phase-change `degraded` marker was present but out of contract | Field skipped (left unset) |
+| `ambiguity_reason` | The severity-triage ambiguity reason was missing or unknown | `cluster_scoped_only` |
+| `console_result_state` | A console read's `result_state` was missing or outside the vocabulary | `unavailable` |
+
+## Diagnosis
+
+1. **Identify the site and field**:
+
+   ```promql
+   sum by (site, field) (increase(af_audit_enum_fallback_total[10m]))
+   ```
+
+2. **Find the raw producer value and the affected event type** in the apifrontend
+   logs. Each fallback also logs one line carrying everything needed to trace the
+   event:
+
+   ```
+   audit enum containment fallback: producer value missing or out of contract, lineage default applied
+   site=<site> field=<field> raw_value=<raw> event_type=<apifrontend.*> correlation_id=<id>
+   ```
+
+   The `correlation_id` joins the fallback to the stored audit event (CC7.2
+   reconstruction queries).
+
+3. **Map the event type + field to the emitting code**. The emitting services all
+   live in this repo: session lifecycle in `pkg/apifrontend/session/`, severity
+   triage in `pkg/apifrontend/severity/`, the console read families under
+   `pkg/apifrontend/{policyread,clusterread,workflowread,executionread,remediationcase,auditlifecycle,sessiontranscript}/`,
+   and the adapter-side containment in `pkg/apifrontend/audit/store_adapter.go`.
+
+4. **Assess blast radius**: query the audit trail for the affected event types over
+   the firing window. Remember the stored `event_data` for the affected field is the
+   lineage default — for `terminal_phase` the default is `Failed`, so genuine
+   completions during the regression window may be misrecorded.
+
+## Remediation
+
+1. Fix the emitting constant or the missing emission key at its source (the
+   adapter's default is a backstop, not the contract — producers must write valid
+   enum members).
+2. If the new producer value is legitimate (vocabulary extension), extend the
+   OpenAPI enum in `api/openapi/data-storage-v1.yaml` FIRST — see the contract note
+   on `consoleResultState` in `pkg/apifrontend/audit/store_adapter.go` for why
+   emitting an unlisted value loses the audit record wholesale (AU-9).
+3. Deploy the fix and confirm the counter stops increasing:
+
+   ```promql
+   increase(af_audit_enum_fallback_total[5m])
+   ```
+
+## Escalation
+
+Audit-trail corruption of compliance-category events: if the affected window
+overlaps a compliance-relevant operation, involve the audit owner before
+dismissing the alert — the misrecorded values may need a documented correction
+rather than just a code fix.

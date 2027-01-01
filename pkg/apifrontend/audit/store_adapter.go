@@ -20,19 +20,45 @@ const (
 	consoleResultStateUnavailable = "unavailable"
 )
 
+// EnumFallbackObserver receives containment-fallback observations drained
+// by StoreAdapter.Emit after payload construction: each call means a
+// producer value for a schema-required enum field was missing or not an
+// allowed member and the lineage default was substituted (or the field
+// skipped), keeping the AU-12 event persistable but semantically corrected —
+// an emitter regression that must stay observable. metrics.Registry
+// satisfies this structurally; a nil observer means log-only.
+type EnumFallbackObserver interface {
+	ObserveAuditEnumFallback(site, field string)
+}
+
+// StoreAdapterOption customizes a StoreAdapter at construction.
+type StoreAdapterOption func(*StoreAdapter)
+
+// WithEnumFallbackObserver wires the containment-fallback observer: the
+// production wiring (cmd/apifrontend) passes the AF metrics.Registry, which
+// satisfies EnumFallbackObserver structurally.
+func WithEnumFallbackObserver(o EnumFallbackObserver) StoreAdapterOption {
+	return func(a *StoreAdapter) { a.fallbackObserver = o }
+}
+
 // StoreAdapter bridges the AF-internal audit.Emitter interface to the shared
 // pkg/audit.AuditStore, constructing per-event typed OpenAPI payloads.
 type StoreAdapter struct {
-	store  sharedaudit.AuditStore
-	logger logr.Logger
+	store            sharedaudit.AuditStore
+	logger           logr.Logger
+	fallbackObserver EnumFallbackObserver
 }
 
 // NewStoreAdapter creates a StoreAdapter wrapping the shared audit store.
-func NewStoreAdapter(store sharedaudit.AuditStore, logger logr.Logger) *StoreAdapter {
+func NewStoreAdapter(store sharedaudit.AuditStore, logger logr.Logger, opts ...StoreAdapterOption) *StoreAdapter {
 	if logger.GetSink() == nil {
 		logger = logr.Discard()
 	}
-	return &StoreAdapter{store: store, logger: logger.WithName("audit-adapter")}
+	adapter := &StoreAdapter{store: store, logger: logger.WithName("audit-adapter")}
+	for _, opt := range opts {
+		opt(adapter)
+	}
+	return adapter
 }
 
 // Emit converts an AF Event to an AuditEventRequest with a typed payload
@@ -67,6 +93,14 @@ func (a *StoreAdapter) Emit(ctx context.Context, e *Event) {
 	if e.ClusterID != "" {
 		req.ClusterID.SetTo(e.ClusterID)
 	}
+
+	// Drain (and reset) whatever containment fallbacks the payload builders
+	// record for this event, on every return path — the fallback must stay
+	// observable even when the build or store call below fails.
+	// req.CorrelationID is captured at defer time: the log line must join to
+	// the persisted event's correlation id, never re-derive it (a second
+	// correlationID(e) call would mint a fresh uuid for id-less events).
+	defer a.observeContainmentFallbacks(e, req.CorrelationID)
 
 	if !hasTypedPayload(e.Type) {
 		a.logger.V(2).Info("skipping store for event without typed payload schema (logged only)",
@@ -114,21 +148,81 @@ func detailInt(d map[string]string, key string) int {
 	return v
 }
 
+// containmentFallback is one enum-containment fallback taken while building
+// an event's typed payload: the producer value for a field was missing or
+// not an allowed enum member, and the lineage default was substituted (or
+// the field skipped) to keep the AU-12 event persistable — an emitter bug
+// recorded as a semantically different value unless made observable
+// (corruption detectability, AU-3, SI-10).
+type containmentFallback struct {
+	site  string
+	field string
+	raw   string
+}
+
+// Containment-site label values (the af_audit_enum_fallback_total "site"
+// label): one per containment family in this file.
+const (
+	containmentSiteDetailEnum         = "detail_enum"
+	containmentSiteDegradedMarker     = "degraded_marker"
+	containmentSiteAmbiguityReason    = "ambiguity_reason"
+	containmentSiteConsoleResultState = "console_result_state"
+)
+
+// recordContainmentFallback appends a containment-fallback observation to
+// the event. Deduplicated per (site, field, raw) within one event so the
+// envelope classifier and the payload builder normalizing the same producer
+// bug (e.g. tool_outcome) count once.
+func recordContainmentFallback(e *Event, site, field, raw string) {
+	for _, f := range e.containmentFallbacks {
+		if f.site == site && f.field == field && f.raw == raw {
+			return
+		}
+	}
+	e.containmentFallbacks = append(e.containmentFallbacks, containmentFallback{site: site, field: field, raw: raw})
+}
+
+// observeContainmentFallbacks drains the per-event containment-fallback
+// records: one log line (site, field, raw value, event type, correlation
+// id) and one observer increment per fallback. Draining rather than just
+// reading keeps a re-emitted *Event from double-counting; the correlation
+// id is the caller's req value so the log joins to the persisted event
+// instead of re-deriving (and re-generating) one.
+func (a *StoreAdapter) observeContainmentFallbacks(e *Event, correlation string) {
+	fallbacks := e.containmentFallbacks
+	e.containmentFallbacks = nil
+	for _, f := range fallbacks {
+		a.logger.Info("audit enum containment fallback: producer value missing or out of contract, lineage default applied",
+			"site", f.site,
+			"field", f.field,
+			"raw_value", f.raw,
+			"event_type", eventTypePrefix+string(e.Type),
+			"correlation_id", correlation)
+		if a.fallbackObserver != nil {
+			a.fallbackObserver.ObserveAuditEnumFallback(f.site, f.field)
+		}
+	}
+}
+
 // detailEnum returns the Detail value for key as enum type E when it is one
 // of the generated enum's own allowed values, otherwise def (#2930: all
 // consumers are schema-required fields, so a skipped field would drop the
 // AU-12 event at persist-path validation exactly like the bare cast;
 // validate-and-default per the ambiguityReasonValue DD-AF-012 precedent).
+// The default path records a containment-fallback observation on the event
+// so a producer bug stays observable (log + af_audit_enum_fallback_total)
+// instead of silently persisting a semantically different value.
 func detailEnum[E interface {
 	AllValues() []E
 	~string
-}](d map[string]string, key string, def E) E {
-	v := E(detailStr(d, key))
+}](e *Event, key string, def E) E {
+	v := E(detailStr(e.Detail, key))
 	for _, allowed := range def.AllValues() {
 		if v == allowed {
 			return v
 		}
 	}
+	recordContainmentFallback(e, containmentSiteDetailEnum, key, string(v))
 	return def
 }
 
@@ -258,7 +352,7 @@ func eventOutcome(e *Event) ogenclient.AuditEventRequestEventOutcome {
 			// #2930 (CodeRabbit PR #2944): classify from the same normalized
 			// value the payload persists, so the envelope cannot claim
 			// success over a payload normalized to failure.
-			toolOutcome = string(detailEnum(e.Detail, "tool_outcome",
+			toolOutcome = string(detailEnum(e, "tool_outcome",
 				ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure))
 		}
 		switch toolOutcome {
@@ -287,8 +381,15 @@ const (
 	consoleReadPartialState = "partial"
 )
 
+// consoleReadFailedState is the shared honest-degradation predicate for the
+// console read families that treat partial as a non-failure: paged
+// audit-lifecycle reads, case reads, verification reads, and history
+// reconstructions.
+func consoleReadFailedState(state string) bool {
+	return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+}
+
 func isConsoleReadFailure(e *Event) bool {
-	state := consoleResultState(e)
 	switch e.Type {
 	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead,
 		EventConsoleWorkflowListRead, EventConsoleWorkflowGetRead, EventConsolePolicyContextRead,
@@ -297,31 +398,35 @@ func isConsoleReadFailure(e *Event) bool {
 		// success and empty are non-failure outcomes (truncated completeness
 		// rides the payload, not the state).
 		EventConsoleSessionTranscriptRead:
+		// state is computed per arm (never for non-console events) so
+		// consoleResultState's fallback observation only fires for events
+		// whose contract carries a result_state.
+		state := consoleResultState(e)
 		return state != consoleReadSuccessState && state != consoleReadEmptyState
 	case EventConsoleAuditLifecycleRead:
 		// #2749 review finding 2: a partial page (has_more=true) is normal
 		// paging behavior, not a failed read -- persisting it as failure
 		// would corrupt the CC7.2 monitoring signal on every paged read.
-		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+		return consoleReadFailedState(consoleResultState(e))
 	case EventConsoleRemediationCaseListRead, EventConsoleRemediationCaseGetRead, EventConsoleRemediationCaseWorkspaceRead:
 		// #2757: a partial case read (degraded-optional DS attribution
 		// enrichment) still served the primary K8s source -- the same
 		// honest-degradation precedent as #2749's paged reads, not a
 		// failed read.
-		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+		return consoleReadFailedState(consoleResultState(e))
 	case EventConsoleExecutionListRead, EventConsoleExecutionGetRead, EventConsoleExecutionVerificationRead:
 		// #2766: a partial verification read (degraded-optional DS
 		// effectiveness enrichment) still served the primary K8s-recorded
 		// states -- the same honest-degradation precedent as #2749/#2757,
 		// not a failed read.
-		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+		return consoleReadFailedState(consoleResultState(e))
 	case EventConsoleExecutionHistoryListRead, EventConsoleExecutionHistoryGetRead:
 		// #2833 Milestone C: a partial reconstruction read (at least one
 		// recordable dimension missing from the audit events, or a
 		// degraded-optional DS effectiveness enrichment) still served the
 		// reconstructed states -- the same honest-degradation precedent as
 		// #2749/#2757/#2766, not a failed read.
-		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+		return consoleReadFailedState(consoleResultState(e))
 	default:
 		return false
 	}
@@ -470,7 +575,7 @@ func buildAuthSuccessPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
 	return ogenclient.NewApifrontendAuthSuccessPayloadAuditEventRequestEventData(ogenclient.ApifrontendAuthSuccessPayload{
 		EventType:  ogenclient.ApifrontendAuthSuccessPayloadEventTypeApifrontendAuthSuccess,
-		AuthMethod: detailEnum(d, "auth_method", ogenclient.ApifrontendAuthSuccessPayloadAuthMethodJwt),
+		AuthMethod: detailEnum(e, "auth_method", ogenclient.ApifrontendAuthSuccessPayloadAuthMethodJwt),
 		Issuer:     ogenclient.NewOptString(detailStr(d, "issuer")),
 		Groups:     detailStrSlice(d, "groups"),
 	})
@@ -480,7 +585,7 @@ func buildAuthFailurePayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
 	return ogenclient.NewApifrontendAuthFailurePayloadAuditEventRequestEventData(ogenclient.ApifrontendAuthFailurePayload{
 		EventType:     ogenclient.ApifrontendAuthFailurePayloadEventTypeApifrontendAuthFailure,
-		AuthMethod:    detailEnum(d, "auth_method", ogenclient.ApifrontendAuthFailurePayloadAuthMethodJwt),
+		AuthMethod:    detailEnum(e, "auth_method", ogenclient.ApifrontendAuthFailurePayloadAuthMethodJwt),
 		FailureReason: detailStr(d, "failure_reason"),
 	})
 }
@@ -517,7 +622,7 @@ func buildSessionCreatedPayload(e *Event) ogenclient.AuditEventRequestEventData 
 		EventType:    ogenclient.ApifrontendSessionCreatedPayloadEventTypeApifrontendSessionCreated,
 		SessionID:    detailStr(d, "session_id"),
 		A2aTaskID:    detailStr(d, "a2a_task_id"),
-		JoinMode:     detailEnum(d, "join_mode", ogenclient.ApifrontendSessionCreatedPayloadJoinModeStart),
+		JoinMode:     detailEnum(e, "join_mode", ogenclient.ApifrontendSessionCreatedPayloadJoinModeStart),
 		UserIdentity: detailStr(d, "user_identity"),
 		RrRef:        ogenclient.NewOptString(detailStr(d, "rr_ref")),
 	})
@@ -541,13 +646,16 @@ func buildSessionPhaseChangedPayload(e *Event) ogenclient.AuditEventRequestEvent
 	// Containment follows the ambiguityReasonValue precedent (DD-AF-012):
 	// the marker has no safe default semantic, so an out-of-contract value
 	// (including "") is skipped and the AU-12 event for the transition stays
-	// persistable.
+	// persistable. The skip is recorded so a producer bug does not
+	// silently drop the degraded attribution from the stored trail.
 	if v, ok := d["degraded"]; ok {
 		switch ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v) {
 		case ogenclient.ApifrontendSessionPhaseChangedPayloadDegradedUnresolved,
 			ogenclient.ApifrontendSessionPhaseChangedPayloadDegradedTrue:
 			p.Degraded = ogenclient.NewOptApifrontendSessionPhaseChangedPayloadDegraded(
 				ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v))
+		default:
+			recordContainmentFallback(e, containmentSiteDegradedMarker, "degraded", v)
 		}
 	}
 	return ogenclient.NewApifrontendSessionPhaseChangedPayloadAuditEventRequestEventData(p)
@@ -583,7 +691,7 @@ func buildSessionCompletedPayload(e *Event) ogenclient.AuditEventRequestEventDat
 	return ogenclient.NewApifrontendSessionCompletedPayloadAuditEventRequestEventData(ogenclient.ApifrontendSessionCompletedPayload{
 		EventType:       ogenclient.ApifrontendSessionCompletedPayloadEventTypeApifrontendSessionCompleted,
 		SessionID:       detailStr(d, "session_id"),
-		TerminalPhase:   detailEnum(d, "terminal_phase", ogenclient.ApifrontendSessionCompletedPayloadTerminalPhaseFailed),
+		TerminalPhase:   detailEnum(e, "terminal_phase", ogenclient.ApifrontendSessionCompletedPayloadTerminalPhaseFailed),
 		TotalDurationMs: detailInt(d, "total_duration_ms"),
 	})
 }
@@ -1029,6 +1137,10 @@ func optionalConsoleClusterID(e *Event) ogenclient.NilString {
 func consoleResultState(e *Event) string {
 	state := detailStr(e.Detail, "result_state")
 	if state == "" {
+		// every console read emitter records an explicit result_state; an
+		// absent one is a producer bug — the unavailable default is
+		// recorded, never silent.
+		recordContainmentFallback(e, containmentSiteConsoleResultState, "result_state", "")
 		return consoleResultStateUnavailable
 	}
 	switch state {
@@ -1045,6 +1157,8 @@ func consoleResultState(e *Event) string {
 	case "success", "empty", "partial", "stale", consoleResultStateUnavailable, "forbidden", "not_found":
 		return state
 	default:
+		// same observability for an out-of-vocabulary value.
+		recordContainmentFallback(e, containmentSiteConsoleResultState, "result_state", state)
 		return consoleResultStateUnavailable
 	}
 }
@@ -1083,7 +1197,7 @@ func buildSeverityTriageAmbiguousPayload(e *Event) ogenclient.AuditEventRequestE
 	d := e.Detail
 	return ogenclient.NewApifrontendSeverityTriageAmbiguousPayloadAuditEventRequestEventData(ogenclient.ApifrontendSeverityTriageAmbiguousPayload{
 		EventType:          ogenclient.ApifrontendSeverityTriageAmbiguousPayloadEventTypeApifrontendSeverityTriageAmbiguous,
-		AmbiguityReason:    ambiguityReasonValue(detailStr(d, "ambiguity_reason")),
+		AmbiguityReason:    ambiguityReasonValue(e),
 		APIGroup:           ogenclient.NewOptString(detailStr(d, "api_group")),
 		Namespace:          ogenclient.NewOptString(detailStr(d, "namespace")),
 		Kind:               ogenclient.NewOptString(detailStr(d, "kind")),
@@ -1094,16 +1208,19 @@ func buildSeverityTriageAmbiguousPayload(e *Event) ogenclient.AuditEventRequestE
 	})
 }
 
-// ambiguityReasonValue maps the gate's reason strings onto the OpenAPI enum,
+// ambiguityReasonValue maps the gate's reason string onto the OpenAPI enum,
 // defaulting to cluster_scoped_only (the DD-AF-012 lineage value) so an
-// unexpected value stays persistable.
-func ambiguityReasonValue(reason string) ogenclient.ApifrontendSeverityTriageAmbiguousPayloadAmbiguityReason {
+// unexpected value stays persistable. The default path records a
+// containment-fallback observation so the correction is observable.
+func ambiguityReasonValue(e *Event) ogenclient.ApifrontendSeverityTriageAmbiguousPayloadAmbiguityReason {
+	reason := detailStr(e.Detail, "ambiguity_reason")
 	switch ogenclient.ApifrontendSeverityTriageAmbiguousPayloadAmbiguityReason(reason) {
 	case ogenclient.ApifrontendSeverityTriageAmbiguousPayloadAmbiguityReasonClusterScopedOnly,
 		ogenclient.ApifrontendSeverityTriageAmbiguousPayloadAmbiguityReasonGroupUnscopable,
 		ogenclient.ApifrontendSeverityTriageAmbiguousPayloadAmbiguityReasonAlertBelongsToSibling:
 		return ogenclient.ApifrontendSeverityTriageAmbiguousPayloadAmbiguityReason(reason)
 	default:
+		recordContainmentFallback(e, containmentSiteAmbiguityReason, "ambiguity_reason", reason)
 		return ogenclient.ApifrontendSeverityTriageAmbiguousPayloadAmbiguityReasonClusterScopedOnly
 	}
 }
@@ -1166,7 +1283,7 @@ func buildTriageCompletedPayload(e *Event) ogenclient.AuditEventRequestEventData
 	return ogenclient.NewApifrontendTriageCompletedPayloadAuditEventRequestEventData(ogenclient.ApifrontendTriageCompletedPayload{
 		EventType:        ogenclient.ApifrontendTriageCompletedPayloadEventTypeApifrontendTriageCompleted,
 		SessionID:        detailStr(d, "session_id"),
-		TriageOutcome:    detailEnum(d, "triage_outcome", ogenclient.ApifrontendTriageCompletedPayloadTriageOutcomeError),
+		TriageOutcome:    detailEnum(e, "triage_outcome", ogenclient.ApifrontendTriageCompletedPayloadTriageOutcomeError),
 		TriageDurationMs: detailInt(d, "triage_duration_ms"),
 	})
 }
@@ -1208,7 +1325,7 @@ func buildKADelegatedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 		EventType:       ogenclient.ApifrontendKADelegatedPayloadEventTypeApifrontendKaDelegated,
 		SessionID:       detailStr(d, "session_id"),
 		KaCorrelationID: detailStr(d, "ka_correlation_id"),
-		DelegationType:  detailEnum(d, "delegation_type", ogenclient.ApifrontendKADelegatedPayloadDelegationTypeInteractive),
+		DelegationType:  detailEnum(e, "delegation_type", ogenclient.ApifrontendKADelegatedPayloadDelegationTypeInteractive),
 	})
 }
 
@@ -1218,7 +1335,7 @@ func buildKAResultReceivedPayload(e *Event) ogenclient.AuditEventRequestEventDat
 		EventType:       ogenclient.ApifrontendKAResultReceivedPayloadEventTypeApifrontendKaResultReceived,
 		SessionID:       detailStr(d, "session_id"),
 		KaCorrelationID: detailStr(d, "ka_correlation_id"),
-		ResultType:      detailEnum(d, "result_type", ogenclient.ApifrontendKAResultReceivedPayloadResultTypeRcaFailed),
+		ResultType:      detailEnum(e, "result_type", ogenclient.ApifrontendKAResultReceivedPayloadResultTypeRcaFailed),
 	})
 }
 
@@ -1227,7 +1344,7 @@ func buildUserDecisionPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	return ogenclient.NewApifrontendUserDecisionPayloadAuditEventRequestEventData(ogenclient.ApifrontendUserDecisionPayload{
 		EventType:  ogenclient.ApifrontendUserDecisionPayloadEventTypeApifrontendUserDecision,
 		SessionID:  detailStr(d, "session_id"),
-		Decision:   detailEnum(d, "decision", ogenclient.ApifrontendUserDecisionPayloadDecisionInvestigateMore),
+		Decision:   detailEnum(e, "decision", ogenclient.ApifrontendUserDecisionPayloadDecisionInvestigateMore),
 		WorkflowID: ogenclient.NewOptString(detailStr(d, "workflow_id")),
 	})
 }
@@ -1260,7 +1377,7 @@ func buildToolExecutedPayloadChecked(e *Event) (ogenclient.AuditEventRequestEven
 		SessionID:           detailStr(d, "session_id"),
 		ToolName:            detailStr(d, "tool_name"),
 		ExecutionDurationMs: detailInt(d, "execution_duration_ms"),
-		ToolOutcome:         detailEnum(d, "tool_outcome", ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure),
+		ToolOutcome:         detailEnum(e, "tool_outcome", ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure),
 	}
 	applyToolExecutedOptionalFields(&payload, d)
 	if err := applyToolExecutedApprovalFields(&payload, e); err != nil {

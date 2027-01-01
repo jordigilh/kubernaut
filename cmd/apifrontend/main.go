@@ -83,7 +83,7 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	auditor, stopAuditWiring, err := buildAuditWiring(ctx, cfg, logger)
+	auditor, stopAuditWiring, err := buildAuditWiring(ctx, cfg, metricsReg, logger)
 	if err != nil {
 		return 1
 	}
@@ -466,11 +466,20 @@ func buildSARClient(logger logr.Logger, sarCacheTTL time.Duration, consoleAccess
 	return checker, nil
 }
 
+// Compile-time contract: the AF Registry must satisfy the audit adapter's
+// fallback-observer interface. The satisfaction is structural, so without
+// this assertion a Registry method rename would surface only at the
+// WithEnumFallbackObserver call in buildAuditWiring — dropping that call
+// would silently degrade the metric to log-only.
+var _ audit.EnumFallbackObserver = (*metrics.Registry)(nil)
+
 // buildAuditWiring wires AF's audit trail to the shared BufferedAuditStore
 // (#1156), including the optional CA-reloadable DS audit transport. Always
 // returns a non-nil cleanup func (a no-op if no watcher was started);
-// callers should defer it unconditionally.
-func buildAuditWiring(ctx context.Context, cfg *config.Config, logger logr.Logger) (audit.ClosableEmitter, func(), error) {
+// callers should defer it unconditionally. metricsReg feeds the StoreAdapter
+// the containment-fallback observer so an enum fallback is counted on the
+// AF registry, never silent.
+func buildAuditWiring(ctx context.Context, cfg *config.Config, metricsReg *metrics.Registry, logger logr.Logger) (audit.ClosableEmitter, func(), error) {
 	auditDSTransport, cleanup, err := buildAuditDSTransport(ctx, cfg, logger)
 	if err != nil {
 		return nil, cleanup, err
@@ -486,7 +495,7 @@ func buildAuditWiring(ctx context.Context, cfg *config.Config, logger logr.Logge
 		logger.Error(err, "failed to create buffered audit store")
 		return nil, cleanup, err
 	}
-	auditor := audit.NewStoreAdapter(auditStore, logger)
+	auditor := audit.NewStoreAdapter(auditStore, logger, audit.WithEnumFallbackObserver(metricsReg))
 	logger.Info("audit trail wired to shared BufferedAuditStore", "dsURL", cfg.Agent.DSBaseURL)
 	return auditor, cleanup, nil
 }
