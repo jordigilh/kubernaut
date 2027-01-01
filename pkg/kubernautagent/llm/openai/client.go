@@ -37,6 +37,7 @@ import (
 
 // Client implements llm.Client for OpenAI-protocol-compatible endpoints.
 type Client struct {
+	bedrock          bool
 	client           *openaicompat.Client
 	reasoningMode    openaicompat.ReasoningMode
 	effortDialect    openaicompat.EffortDialect
@@ -48,9 +49,15 @@ type Option func(*clientOpts)
 
 type clientOpts struct {
 	httpClient         *http.Client
+	bedrockOption      openaicompat.Option
 	capabilityOverride string
 	azureAPIVersion    string
 	defaultReasoning   *llm.ReasoningRequest
+}
+
+// WithBedrock selects Bedrock response and stream validation for KA.
+func WithBedrock(mantle bool) Option {
+	return func(o *clientOpts) { o.bedrockOption = openaicompat.WithBedrock(mantle) }
 }
 
 // WithHTTPClient injects a custom HTTP client for transport chain support
@@ -106,6 +113,9 @@ func New(model, endpoint, apiKey string, opts ...Option) *Client {
 	}
 
 	var compatOpts []openaicompat.Option
+	if o.bedrockOption != nil {
+		compatOpts = append(compatOpts, o.bedrockOption)
+	}
 	if o.httpClient != nil {
 		compatOpts = append(compatOpts, openaicompat.WithHTTPClient(o.httpClient))
 	}
@@ -114,6 +124,7 @@ func New(model, endpoint, apiKey string, opts ...Option) *Client {
 	}
 
 	return &Client{
+		bedrock:          o.bedrockOption != nil,
 		client:           openaicompat.New(model, endpoint, apiKey, compatOpts...),
 		reasoningMode:    openaicompat.DetectReasoningMode(model, o.capabilityOverride),
 		effortDialect:    openaicompat.DetectEffortDialectWithOverride(model, o.capabilityOverride),
@@ -128,7 +139,18 @@ func (c *Client) Chat(ctx context.Context, req llm.ChatRequest) (llm.ChatRespons
 	if err != nil {
 		return llm.ChatResponse{}, classifyErr(err)
 	}
-	return convertResponse(resp), nil
+	return c.checkedResponse(resp, req.Tools)
+}
+
+func (c *Client) checkedResponse(resp *openaicompat.Response, tools []llm.ToolDefinition) (llm.ChatResponse, error) {
+	reply := convertResponse(resp)
+	if c.bedrock {
+		if resp.FinishReason == "" {
+			return llm.ChatResponse{}, llm.MarkNonRetryable(errors.New("bedrock response missing finish reason"))
+		}
+		return llm.CheckToolTurn(reply, tools)
+	}
+	return reply, nil
 }
 
 // classifyErr marks err non-retryable (kubernaut#1585) when it unwraps to
@@ -159,7 +181,10 @@ func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, callback f
 			}
 		}
 		if ev.Done && ev.Final != nil {
-			final = convertResponse(ev.Final)
+			final, callbackErr = c.checkedResponse(ev.Final, req.Tools)
+			if callbackErr != nil {
+				return false
+			}
 			_ = callback(llm.ChatStreamEvent{Done: true})
 		}
 		return true

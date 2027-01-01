@@ -41,6 +41,7 @@ import (
 	sharedhealth "github.com/jordigilh/kubernaut/pkg/shared/health"
 	"github.com/jordigilh/kubernaut/pkg/shared/telemetry"
 	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
+	"github.com/jordigilh/kubernaut/pkg/shared/types"
 
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/audit"
 	kaconfig "github.com/jordigilh/kubernaut/internal/kubernautagent/config"
@@ -529,6 +530,11 @@ func bootstrapAmbientCATrust(logger logr.Logger, cfg *kaconfig.Config) error {
 // credentials when enabled. Terminates the process (os.Exit(1)) on OAuth2
 // resolution failure, matching the original inline main() behavior.
 func resolveLLMCredentials(cfg *kaconfig.Config, llmRuntime *kaconfig.LLMRuntimeConfig, logger logr.Logger) {
+	// Bedrock keys come only from the selected profile's apiKeyFile. Use
+	// ResolveEffectiveLLM at startup and reload, without a directory fallback.
+	if cfg.AI.LLM.Provider == types.LLMProviderBedrock {
+		return
+	}
 	if err := cfg.AI.LLM.ResolveAPIKey(); err != nil {
 		logger.Info("static apiKeyFile resolution failed", "error", err)
 	}

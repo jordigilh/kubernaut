@@ -16,8 +16,8 @@ limitations under the License.
 
 // Package anthropicfamily implements llm.Client for Claude models across
 // the Anthropic model family's auth modes, using the official Anthropic Go
-// SDK: Google Vertex AI (New) and the native Anthropic API (NewWithAPIKey).
-// Bedrock auth mode is planned separately (issue #1582, DD-LLM-006).
+// SDK with Google Vertex AI (New), the native API (NewWithAPIKey) or
+// Amazon Bedrock InvokeModel (NewBedrock, DD-LLM-006).
 //
 // The SDK's vertex package handles all Vertex-specific protocol differences
 // automatically: anthropic_version in the request body, model removal from
@@ -51,17 +51,22 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/Alcova-AI/adk-anthropic-go/converters"
 	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/bedrock"
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/vertex"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/go-logr/logr"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
+	pkgconfig "github.com/jordigilh/kubernaut/pkg/kubernautagent/config"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/llm"
 )
 
@@ -136,9 +141,9 @@ func WithReasoning(r llm.ReasoningRequest) Option {
 	return func(o *clientOpts) { o.defaultReasoning = &r }
 }
 
-// Client implements llm.Client for Claude on Vertex AI using the official
-// Anthropic Go SDK with the vertex middleware.
+// Client implements llm.Client for Claude through the official Anthropic Go SDK.
 type Client struct {
+	bedrock          bool
 	sdk              anthropic.Client
 	model            string
 	logger           logr.Logger
@@ -206,9 +211,35 @@ func NewWithAPIKey(apiKey, model string, opts ...Option) (*Client, error) {
 	return &Client{sdk: sdk, model: model, logger: o.logger, defaultReasoning: o.defaultReasoning}, nil
 }
 
-// newClientOpts applies functional Options over a clientOpts pre-populated
-// with defaults, shared by every auth-mode constructor (New, NewWithAPIKey,
-// and — per DD-LLM-006 — the planned Bedrock constructor).
+// NewBedrock uses InvokeModel with the AWS credential chain. The Anthropic
+// SDK translates both Messages requests and streamed Bedrock responses.
+func NewBedrock(ctx context.Context, model, region string, opts ...Option) (*Client, error) {
+	if err := pkgconfig.ValidateBedrockRegion(region); err != nil {
+		return nil, err
+	}
+	o := newClientOpts(opts...)
+	if o.baseURL != "" || len(o.extraSDKOpts) != 0 {
+		return nil, fmt.Errorf("bedrock uses its regional endpoint and SDK authentication")
+	}
+	// The SDK selects this token ahead of any configured AWS credentials.
+	if os.Getenv("AWS_BEARER_TOKEN_BEDROCK") != "" {
+		return nil, fmt.Errorf("bedrock iam requires removing AWS_BEARER_TOKEN_BEDROCK from the agent environment")
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	if err != nil {
+		return nil, fmt.Errorf("loading bedrock AWS configuration: %w", err)
+	}
+	auth := bedrock.WithConfig(aws.Config{Region: region, Credentials: cfg.Credentials})
+	client := &http.Client{
+		Transport:     o.baseTransport,
+		Timeout:       o.httpTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	sdk := anthropic.NewClient(auth, option.WithHTTPClient(client))
+	return &Client{bedrock: true, sdk: sdk, model: model, logger: o.logger, defaultReasoning: o.defaultReasoning}, nil
+}
+
+// newClientOpts applies functional options over the shared defaults.
 func newClientOpts(opts ...Option) *clientOpts {
 	o := &clientOpts{logger: logr.Discard()}
 	for _, fn := range opts {
@@ -269,10 +300,7 @@ func buildSDKOptions(o *clientOpts, vertexOpt option.RequestOption, tokenSource 
 //
 // When tokenSource is non-nil (Vertex auth), a caller-supplied baseTransport
 // is wrapped with OAuth2 Bearer token injection (#1342 enterprise mTLS).
-// When tokenSource is nil (native API-key auth, and — per DD-LLM-006 — the
-// planned Bedrock SigV4 auth), baseTransport is used as-is: authentication
-// for those modes is carried by a request header or signature, not a
-// Vertex-style bearer-token transport.
+// Native API key requests use the supplied transport as-is.
 func applyHTTPOptions(sdkOpts []option.RequestOption, o *clientOpts, tokenSource oauth2.TokenSource) []option.RequestOption {
 	if o.httpTimeout > 0 {
 		sdkOpts = append(sdkOpts, option.WithRequestTimeout(o.httpTimeout))
@@ -300,7 +328,23 @@ func (c *Client) Chat(ctx context.Context, req llm.ChatRequest) (llm.ChatRespons
 		return llm.ChatResponse{}, classifyErr(fmt.Errorf("anthropicfamily: %w", err))
 	}
 
-	return c.mapResponse(msg), nil
+	return c.checkedResponse(msg, req.Tools)
+}
+
+const assistantRole = "assistant"
+
+func (c *Client) checkedResponse(msg *anthropic.Message, tools []llm.ToolDefinition) (llm.ChatResponse, error) {
+	reply := c.mapResponse(msg)
+	if c.bedrock {
+		if msg.Role != assistantRole {
+			return llm.ChatResponse{}, llm.MarkNonRetryable(errors.New("bedrock expected a Claude assistant response"))
+		}
+		if msg.StopReason == "" {
+			return llm.ChatResponse{}, llm.MarkNonRetryable(errors.New("bedrock response missing stop reason"))
+		}
+		return llm.CheckToolTurn(reply, tools)
+	}
+	return reply, nil
 }
 
 // classifyErr marks err non-retryable (kubernaut#1585) when it unwraps to
@@ -404,7 +448,7 @@ func convertMessagesToAnthropic(messages []llm.Message) ([]anthropic.TextBlockPa
 			}
 		case "user":
 			msgs = append(msgs, anthropic.NewUserMessage(anthropic.NewTextBlock(m.Content)))
-		case "assistant":
+		case assistantRole:
 			if am, ok := convertAssistantMessage(m); ok {
 				msgs = append(msgs, am)
 			}
@@ -512,7 +556,7 @@ func parseInputSchema(raw json.RawMessage, logger logr.Logger) anthropic.ToolInp
 func (c *Client) mapResponse(msg *anthropic.Message) llm.ChatResponse {
 	resp := llm.ChatResponse{
 		Message: llm.Message{
-			Role: "assistant",
+			Role: assistantRole,
 		},
 		Usage: llm.TokenUsage{
 			PromptTokens:     int(msg.Usage.InputTokens),
@@ -612,15 +656,60 @@ func safeWithGoogleAuth(ctx context.Context, location, project string) (opt opti
 	return opt, nil
 }
 
+// The SDK accumulates a stop reason before the final Bedrock frame and
+// refreshes unfinished blocks on message_stop. Check both boundaries.
+type bedrockStream struct {
+	open    map[int64]bool
+	stopped bool
+}
+
+func (s *bedrockStream) accept(event anthropic.MessageStreamEventUnion) bool {
+	if event.Type == "message_start" && s.open == nil && event.Message.Role == assistantRole {
+		s.open = make(map[int64]bool)
+		return true
+	}
+	if s.open == nil || s.stopped {
+		return false
+	}
+	switch event.Type {
+	case "content_block_start":
+		s.open[event.Index] = true // The SDK also checks for duplicate starts.
+	case "content_block_delta":
+		return s.open[event.Index]
+	case "content_block_stop":
+		if !s.open[event.Index] {
+			return false
+		}
+		delete(s.open, event.Index)
+	case "message_delta":
+		return len(s.open) == 0
+	case "message_stop":
+		s.stopped = len(s.open) == 0
+		return s.stopped
+	default:
+		return false
+	}
+	return true
+}
+
 // StreamChat uses the Anthropic SDK's Messages.NewStreaming to deliver text
 // deltas incrementally. The final ChatResponse is built from the accumulated
 // message, reusing the existing mapResponse path.
 func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, callback func(llm.ChatStreamEvent) error) (llm.ChatResponse, error) {
 	params := c.buildParams(req)
 	stream := c.sdk.Messages.NewStreaming(ctx, params)
+	defer func() {
+		if closeErr := stream.Close(); closeErr != nil {
+			c.logger.Error(closeErr, "anthropicfamily: closing response stream")
+		}
+	}()
+	var guard bedrockStream
 	acc := anthropic.Message{}
 	for stream.Next() {
 		event := stream.Current()
+		if c.bedrock && !guard.accept(event) {
+			return llm.ChatResponse{}, errors.New("bedrock: invalid Claude stream event order")
+		}
 		if err := acc.Accumulate(event); err != nil {
 			return llm.ChatResponse{}, fmt.Errorf("anthropicfamily: accumulate error: %w", err)
 		}
@@ -633,8 +722,15 @@ func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, callback f
 	if err := stream.Err(); err != nil {
 		return llm.ChatResponse{}, classifyErr(fmt.Errorf("anthropicfamily: stream error: %w", err))
 	}
+	if c.bedrock && !guard.stopped {
+		return llm.ChatResponse{}, errors.New("bedrock: Claude stream missing message_stop")
+	}
+	final, err := c.checkedResponse(&acc, req.Tools)
+	if err != nil {
+		return llm.ChatResponse{}, err
+	}
 	_ = callback(llm.ChatStreamEvent{Done: true})
-	return c.mapResponse(&acc), nil
+	return final, nil
 }
 
 // extractTextDelta extracts the text delta from a content_block_delta event.

@@ -31,6 +31,7 @@ import (
 	kaconfig "github.com/jordigilh/kubernaut/internal/kubernautagent/config"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/investigator"
 	internaltransport "github.com/jordigilh/kubernaut/internal/kubernautagent/llm/transport"
+	pkgconfig "github.com/jordigilh/kubernaut/pkg/kubernautagent/config"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/llm"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/llm/anthropicfamily"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/llm/geminifamily"
@@ -56,7 +57,7 @@ func buildLLMClientFromConfig(ctx context.Context, cfg types.LLMConfig) (llm.Cli
 		// confusing SDK-level error (found in the #1778 GA readiness
 		// audit).
 		if types.IsAnthropicModel(cfg.Model) {
-			return buildAnthropicVertexClient(ctx, cfg)
+			return buildHostedClaudeClient(ctx, cfg)
 		}
 		if types.IsGeminiModel(cfg.Model) {
 			return buildGeminiVertexClient(ctx, cfg)
@@ -66,49 +67,68 @@ func buildLLMClientFromConfig(ctx context.Context, cfg types.LLMConfig) (llm.Cli
 		return buildAnthropicNativeClient(cfg) //nolint:contextcheck // LLM transport chain lazily builds an OAuth2 client-credentials token source shared across future requests
 	case types.LLMProviderGemini:
 		return buildGeminiNativeClient(cfg) //nolint:contextcheck // LLM transport chain lazily builds an OAuth2 client-credentials token source shared across future requests
-	case types.LLMProviderOpenAI, types.LLMProviderOpenAICompatible:
-		return buildOpenAICompatClient(cfg) //nolint:contextcheck // LLM transport chain lazily builds an OAuth2 client-credentials token source shared across future requests
+	case types.LLMProviderOpenAI, types.LLMProviderOpenAICompatible, types.LLMProviderBedrock:
+		var opts []kaopenai.Option
+		if cfg.Provider == types.LLMProviderBedrock {
+			route, err := pkgconfig.ResolveBedrockRoute(cfg)
+			if err != nil {
+				return nil, fmt.Errorf("bedrock route: %w", err)
+			}
+			if route.Claude {
+				return buildHostedClaudeClient(ctx, cfg)
+			}
+			if strings.TrimSpace(cfg.APIKey) == "" {
+				return nil, fmt.Errorf("bedrock apiKeyFile has not been resolved")
+			}
+			cfg.Endpoint = route.ChatEndpoint
+			opts = append(opts, kaopenai.WithBedrock(route.Mantle))
+		}
+		return buildOpenAICompatClient(cfg, opts...) //nolint:contextcheck // LLM transport chain lazily builds an OAuth2 client-credentials token source shared across future requests
 	default:
 		return nil, fmt.Errorf("unsupported LLM provider: %q", cfg.Provider)
 	}
 }
 
-// buildAnthropicVertexClient constructs an anthropicfamily.Client for a
-// Claude model hosted on Vertex AI. Extracted from buildLLMClientFromConfig
-// so the vertex_ai case can branch to either this or
-// buildGeminiVertexClient based on the configured model (#1778, #1792).
-func buildAnthropicVertexClient(ctx context.Context, cfg types.LLMConfig) (llm.Client, error) {
-	var vertexOpts []anthropicfamily.Option
-	timeout := 120 * time.Second
+// llmRequestTimeout keeps endpoint-specific client construction on the
+// same default even when an operator switches providers.
+func llmRequestTimeout(cfg types.LLMConfig) time.Duration {
 	if cfg.TimeoutSeconds > 0 {
-		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
+		return time.Duration(cfg.TimeoutSeconds) * time.Second
 	}
-	vertexOpts = append(vertexOpts, anthropicfamily.WithHTTPTimeout(timeout))
-	vertexOpts = append(vertexOpts, anthropicReasoningOptions(cfg)...)
+	return types.DefaultLLMTimeoutSeconds * time.Second
+}
+
+// buildHostedClaudeClient shares timeout, transport and reasoning settings
+// between Vertex and Bedrock. Each SDK adapter handles its own credentials.
+func buildHostedClaudeClient(ctx context.Context, cfg types.LLMConfig) (llm.Client, error) {
+	var opts []anthropicfamily.Option
+	timeout := llmRequestTimeout(cfg)
+	opts = append(opts, anthropicfamily.WithHTTPTimeout(timeout))
+	opts = append(opts, anthropicReasoningOptions(cfg)...)
 
 	chain, err := buildTransportChain(cfg) //nolint:contextcheck // LLM transport chain lazily builds an OAuth2 client-credentials token source shared across future requests
 	if err != nil {
-		return nil, fmt.Errorf("vertex_ai transport chain: %w", err)
+		return nil, fmt.Errorf("%s transport chain: %w", cfg.Provider, err)
 	}
 	if chain != nil {
-		vertexOpts = append(vertexOpts, anthropicfamily.WithBaseTransport(chain))
+		opts = append(opts, anthropicfamily.WithBaseTransport(chain))
 	}
 
+	if cfg.Provider == types.LLMProviderBedrock {
+		return anthropicfamily.NewBedrock(ctx, cfg.Model, cfg.BedrockRegion, opts...)
+	}
 	return anthropicfamily.New(ctx,
 		cfg.Model, []byte(cfg.APIKey),
 		cfg.VertexProject, cfg.VertexLocation,
-		vertexOpts...)
+		opts...)
 }
 
 // buildGeminiVertexClient constructs a geminifamily.Client for a Gemini
 // model hosted on Vertex AI (BR-AI-087, #1778, #1792), mirroring
-// buildAnthropicVertexClient's transport/timeout/reasoning wiring.
+// buildHostedClaudeClient's transport/timeout/reasoning wiring.
 func buildGeminiVertexClient(ctx context.Context, cfg types.LLMConfig) (llm.Client, error) {
 	var vertexOpts []geminifamily.Option
-	timeout := 120 * time.Second
-	if cfg.TimeoutSeconds > 0 {
-		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
-	}
+	timeout := llmRequestTimeout(cfg)
 	vertexOpts = append(vertexOpts, geminifamily.WithHTTPTimeout(timeout))
 	vertexOpts = append(vertexOpts, geminiReasoningOptions(cfg)...)
 
@@ -130,13 +150,10 @@ func buildGeminiVertexClient(ctx context.Context, cfg types.LLMConfig) (llm.Clie
 // Gemini API (generativelanguage.googleapis.com), issue #1778, BR-AI-087.
 // Distinct from buildGeminiVertexClient: no GCP project/location is
 // required or consulted, mirroring buildAnthropicNativeClient's split from
-// buildAnthropicVertexClient.
+// buildHostedClaudeClient.
 func buildGeminiNativeClient(cfg types.LLMConfig) (llm.Client, error) {
 	var opts []geminifamily.Option
-	timeout := 120 * time.Second
-	if cfg.TimeoutSeconds > 0 {
-		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
-	}
+	timeout := llmRequestTimeout(cfg)
 	opts = append(opts, geminifamily.WithHTTPTimeout(timeout))
 	opts = append(opts, geminiReasoningOptions(cfg)...)
 
@@ -189,10 +206,7 @@ func geminiReasoningOptions(cfg types.LLMConfig) []geminifamily.Option {
 // consulted.
 func buildAnthropicNativeClient(cfg types.LLMConfig) (llm.Client, error) {
 	var opts []anthropicfamily.Option
-	timeout := 120 * time.Second
-	if cfg.TimeoutSeconds > 0 {
-		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
-	}
+	timeout := llmRequestTimeout(cfg)
 	opts = append(opts, anthropicfamily.WithHTTPTimeout(timeout))
 	opts = append(opts, anthropicReasoningOptions(cfg)...)
 
@@ -241,12 +255,12 @@ func anthropicReasoningOptions(cfg types.LLMConfig) []anthropicfamily.Option {
 // for any OpenAI-Chat-Completions-compatible endpoint (OpenAI itself, Azure
 // OpenAI, Ollama, vLLM, LlamaStack, Mistral, HuggingFace TGI, DeepSeek —
 // issue #1581, DD-LLM-005).
-func buildOpenAICompatClient(cfg types.LLMConfig) (llm.Client, error) {
-	timeout := 120 * time.Second
-	if cfg.TimeoutSeconds > 0 {
-		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
-	}
+func buildOpenAICompatClient(cfg types.LLMConfig, providerOpts ...kaopenai.Option) (llm.Client, error) {
+	timeout := llmRequestTimeout(cfg)
 	httpClient := &http.Client{Timeout: timeout}
+	if cfg.Provider == types.LLMProviderBedrock {
+		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 
 	chain, err := buildTransportChain(cfg)
 	if err != nil {
@@ -257,6 +271,7 @@ func buildOpenAICompatClient(cfg types.LLMConfig) (llm.Client, error) {
 	}
 
 	opts := []kaopenai.Option{kaopenai.WithHTTPClient(httpClient)}
+	opts = append(opts, providerOpts...)
 	// CapabilityOverride only controls DetectReasoningMode's replay-mode
 	// auto-detection — reasoning-content CAPTURE for this family is
 	// unconditional and model-driven (DeepSeek-reasoner-class models always

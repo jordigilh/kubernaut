@@ -16,6 +16,7 @@ const (
 	LLMProviderAnthropic        = "anthropic"
 	LLMProviderOpenAI           = "openai"
 	LLMProviderOpenAICompatible = "openai_compatible"
+	LLMProviderBedrock          = "bedrock" // KA only. The API Frontend has no Bedrock dispatch.
 )
 
 // LLMConfig is the shared LLM configuration type used by both the API Frontend
@@ -37,24 +38,20 @@ type LLMConfig struct {
 	// Authorization: Bearer. There is no separate "azure" Provider value —
 	// matching this field's pre-langchaingo-removal behavior, which was
 	// layered the same way on top of the OpenAI backend.
-	//
-	// BedrockRegion is parsed but currently NOT consumed by either AF's or
-	// KA's LLM client dispatch (#1582). The "bedrock" Provider value is
-	// rejected at client construction until that issue lands. Retained
-	// here (rather than removed) because it is the intended re-entry point
-	// once wired.
-	AzureAPIVersion string              `yaml:"azureApiVersion,omitempty"`
-	BedrockRegion   string              `yaml:"bedrockRegion,omitempty"`
-	Temperature     *float64            `yaml:"temperature,omitempty"`
-	MaxRetries      *int                `yaml:"maxRetries,omitempty"`
-	TimeoutSeconds  int                 `yaml:"timeoutSeconds,omitempty"`
-	TLSCaFile       string              `yaml:"tlsCaFile,omitempty"`
-	TLSCertFile     string              `yaml:"tlsCertFile,omitempty"`
-	TLSKeyFile      string              `yaml:"tlsKeyFile,omitempty"`
-	OAuth2          LLMOAuth2Config     `yaml:"oauth2,omitempty"`
-	CircuitBreaker  LLMCircuitBreaker   `yaml:"circuitBreaker,omitempty"`
-	CustomHeaders   []LLMHeaderDef      `yaml:"customHeaders,omitempty"`
-	Reasoning       *LLMReasoningConfig `yaml:"reasoning,omitempty"`
+	AzureAPIVersion string `yaml:"azureApiVersion,omitempty"`
+	// Bedrock settings are validated by KA after resolving the model (#1582).
+	BedrockRegion  string              `yaml:"bedrockRegion,omitempty"`
+	BedrockAuth    string              `yaml:"bedrockAuth,omitempty"`
+	Temperature    *float64            `yaml:"temperature,omitempty"`
+	MaxRetries     *int                `yaml:"maxRetries,omitempty"`
+	TimeoutSeconds int                 `yaml:"timeoutSeconds,omitempty"`
+	TLSCaFile      string              `yaml:"tlsCaFile,omitempty"`
+	TLSCertFile    string              `yaml:"tlsCertFile,omitempty"`
+	TLSKeyFile     string              `yaml:"tlsKeyFile,omitempty"`
+	OAuth2         LLMOAuth2Config     `yaml:"oauth2,omitempty"`
+	CircuitBreaker LLMCircuitBreaker   `yaml:"circuitBreaker,omitempty"`
+	CustomHeaders  []LLMHeaderDef      `yaml:"customHeaders,omitempty"`
+	Reasoning      *LLMReasoningConfig `yaml:"reasoning,omitempty"`
 	// Resolved at runtime from APIKeyFile. Not serialized.
 	APIKey string `yaml:"-"`
 }
@@ -201,6 +198,15 @@ func (c *LLMConfig) Validate(prefix string) error {
 	if err := c.validateProviderRequiredFields(prefix); err != nil {
 		return err
 	}
+	if err := c.ValidateTransport(prefix); err != nil {
+		return err
+	}
+	return c.validateReasoning(prefix)
+}
+
+// ValidateTransport applies the shared path, endpoint and transport checks to
+// profiles whose model and credentials are selected by a service-specific router.
+func (c *LLMConfig) ValidateTransport(prefix string) error {
 	if err := c.validatePaths(prefix); err != nil {
 		return err
 	}
@@ -210,10 +216,7 @@ func (c *LLMConfig) Validate(prefix string) error {
 	if err := c.validateOAuth2(prefix); err != nil {
 		return err
 	}
-	if err := c.validateCircuitBreaker(prefix); err != nil {
-		return err
-	}
-	return c.validateReasoning(prefix)
+	return c.validateCircuitBreaker(prefix)
 }
 
 // validateReasoning checks the base LLMConfig's own Reasoning against the

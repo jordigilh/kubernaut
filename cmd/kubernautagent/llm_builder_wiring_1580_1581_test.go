@@ -247,7 +247,7 @@ var _ = Describe("buildLLMClientFromConfig — provider dispatch wiring (#1578 #
 		// this spec was updated accordingly, #1778.)
 		It("returns an explicit error for a provider with no registered case", func() {
 			cfg := types.LLMConfig{
-				Provider: "bedrock",
+				Provider: "unregistered",
 				Model:    "not-yet-migrated",
 			}
 
