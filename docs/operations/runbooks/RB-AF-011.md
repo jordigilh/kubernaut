@@ -25,9 +25,10 @@ degradation to the identity provider.
    Value `2` (open) means fetches are failing. Value `1` (half-open) means
    recovery is being attempted.
 
-2. Check auth duration distribution:
+2. Check auth duration distribution (match the alert's aggregation — the
+   alert sums buckets by `le` across all instances before the quantile):
    ```
-   histogram_quantile(0.99, rate(af_auth_duration_seconds_bucket[5m]))
+   histogram_quantile(0.99, sum(rate(af_auth_duration_seconds_bucket{job="apifrontend"}[5m])) by (le))
    ```
 
 3. Review pod logs for JWKS fetch errors:
@@ -43,9 +44,13 @@ degradation to the identity provider.
 ## Resolution
 
 - If JWKS endpoint is down: wait for circuit breaker recovery (30s timeout).
-  Cached keys will serve existing sessions (fail-open).
-- If network policy blocks egress: verify the `allow-egress-to-dex` NetworkPolicy
-  is applied and the issuer IP hasn't changed.
+  Cached keys serve existing sessions, but only within the cache's one-hour
+  staleness limit — beyond that, cached keys are rejected as expired and
+  authentication fails even for previously working sessions. If the outage
+  will exceed an hour, escalate immediately rather than waiting.
+- If network policy blocks egress: verify the `apifrontend` NetworkPolicy
+  (the AF egress policy permitting HTTPS to OIDC endpoints) is applied and
+  the issuer IP hasn't changed.
 - If CPU saturation: scale horizontally via HPA.
 
 ## Escalation

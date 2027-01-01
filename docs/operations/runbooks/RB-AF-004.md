@@ -12,24 +12,31 @@
 
 ## Diagnosis
 
-1. Check JWT validator readiness:
+1. Check JWT validator readiness (readiness is served on the health port, 8081
+   by default — 8443 is the API port):
    ```bash
-   curl -s http://<af-pod>:8443/readyz | jq .
+   curl -s http://<af-pod>:8081/readyz | jq .
    ```
 
 2. Check if OIDC issuer is reachable from the cluster:
    ```bash
-   kubectl exec -it <af-pod> -n kubernaut -- wget -q -O- <issuer-url>/.well-known/openid-configuration
+   kubectl exec -it <af-pod> -n kubernaut-system -- wget -q -O- <issuer-url>/.well-known/openid-configuration
    ```
 
-3. Check if JWKS cache is stale (provider limiter may be throttling fetches):
+3. Check if JWKS fetches are failing (the auth-duration histogram is exposed
+   as `_bucket`/`_sum`/`_count` series; the failure label distinguishes
+   failed validations from slow ones):
    ```promql
-   af_auth_duration_seconds{result="failure"}
+   rate(af_auth_duration_seconds_count{result="failure"}[5m])
    ```
 
-4. Check audit trail for patterns (single IP, single user, or distributed):
-   ```bash
-   kubectl logs -l app.kubernetes.io/name=kubernaut-apifrontend -n kubernaut | grep "auth_denied"
+4. Check audit trail for patterns (single IP, single user, or distributed) —
+   AF persists `apifrontend.auth.failure` audit events to Data Storage with
+   `failure_reason` and actor/IP attribution; query the audit store rather
+   than pod logs:
+   ```promql
+   # metric-side confirmation of the 401 share:
+   sum(rate(af_http_requests_total{status="401"}[5m])) / sum(rate(af_http_requests_total[5m]))
    ```
 
 ## Resolution

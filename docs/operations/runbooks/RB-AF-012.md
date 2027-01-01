@@ -9,8 +9,9 @@ automated attack tooling targeting the API Frontend.
 
 ## Indicators
 
-- `af_rate_limit_rejections_total` rate > 50/min
-- `af_http_requests_total{status="401"}` rate > 100/min
+The alert fires when BOTH rates exceed 5 per second (300/min) for 5+ minutes:
+`sum(rate(af_rate_limit_rejections_total{job="apifrontend"}[5m])) > 5` AND
+`sum(rate(af_http_requests_total{job="apifrontend",status="401"}[5m])) > 5`.
 - Correlation: same source IPs appear in both rate-limited and 401 responses
 
 ## Probable Cause
@@ -24,26 +25,30 @@ automated attack tooling targeting the API Frontend.
 
 ## Triage Steps
 
-1. Identify top source IPs:
-   ```
-   topk(10, sum by (source_ip) (rate(af_http_requests_total{status="401"}[5m])))
-   ```
+1. Identify top source IPs — `af_http_requests_total` carries only method,
+   path and status labels (no source IP), so query the stored audit events
+   instead: AF persists `apifrontend.ratelimit.denied` and
+   `apifrontend.auth.failure` events to Data Storage with source-IP and
+   actor attribution; group them by source IP there.
 
 2. Check if replay protection is triggering:
    ```
    rate(af_http_requests_total{status="401"}[5m])
    ```
-   Cross-reference with audit logs for `reason: "token_replayed"`.
+   Cross-reference the Data Storage audit trail for
+   `apifrontend.auth.failure` events with `failure_reason` indicating
+   replay (the audit adapter persists the reason under `failure_reason`).
 
 3. Review rate-limit tier distribution:
    ```
    sum by (tier) (rate(af_rate_limit_rejections_total[5m]))
    ```
 
-4. Check audit trail for attack pattern:
-   ```
-   kubectl logs -l app=apifrontend | jq 'select(.type=="auth_failure")'
-   ```
+4. Check the audit trail for the attack pattern (pod logs do not carry
+   these events; they are persisted via the audit store):
+   query Data Storage for `event_type` in
+   (`apifrontend.auth.failure`, `apifrontend.ratelimit.denied`) over the
+   firing window.
 
 ## Response
 
@@ -53,13 +58,16 @@ automated attack tooling targeting the API Frontend.
    cloud provider firewall for IP blocking.
 2. Verify rate limits are functioning correctly (the AF is already protecting
    itself via the IP tier limiter).
-3. If attack volume threatens service stability, enable stricter rate limits
-   via config hot-reload:
+3. If attack volume threatens service stability, raise the limits in the
+   ConfigMap using the ACTIVE config keys and restart AF to apply them
+   (the watcher is validate-only; the running process keeps the old limits
+   until restarted):
    ```yaml
    rateLimit:
-     perIP:
-       requestsPerSecond: 2  # reduce from default 10
-       burst: 5
+     ipRequestsPerSec: 2   # reduce from default 10; burst is derived from this
+   ```
+   ```bash
+   kubectl rollout restart deployment/apifrontend -n kubernaut-system
    ```
 
 ### Post-Incident

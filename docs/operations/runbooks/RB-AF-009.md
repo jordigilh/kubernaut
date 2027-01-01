@@ -20,8 +20,8 @@ KA REST/MCP, DataStorage). This runbook covers diagnosing failures in the bridge
 # Tool call breakdown by result
 sum by (tool, result) (rate(af_tool_calls_total[5m]))
 
-# RBAC denials by tool
-sum by (tool) (rate(af_mcp_rbac_denied_total[5m]))
+# RBAC denials by tool (denials are recorded with result="denied")
+sum by (tool) (rate(af_tool_calls_total{result="denied"}[5m]))
 
 # P99 latency per tool
 histogram_quantile(0.99, sum by (le, tool) (rate(af_tool_call_duration_seconds_bucket[5m])))
@@ -35,17 +35,17 @@ sum(rate(af_tool_calls_total{result="throttled"}[5m]))
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `ToolTimeout` | 30s | Per-tool context deadline |
-| `MaxConcurrentTools` | 10 | Per-session semaphore limit |
-| `RBACRoles` | nil (open) | Map of group → allowed tools; nil disables app-layer RBAC |
+| `MaxConcurrentTools` | 10 | Per-session semaphore limit — set in code at handler construction, not operator config |
+| `ToolAuthorizer` | required | Kubernetes SubjectAccessReview-based authorizer (nil is rejected at construction) |
 
 ## Diagnosis Steps
 
 ### 1. RBAC Denials
 
-1. Check `af_mcp_rbac_denied_total` by tool — which tool is being denied?
-2. Verify `rbac_roles.yaml` maps the user's OIDC groups correctly
-3. Check audit trail (DataStorage) for `EventMCPToolDenied` events with user/tool
-4. If `RBACRoles` is nil, all calls are allowed at app layer; check K8s RBAC for CRD ops
+1. Check `af_tool_calls_total{result="denied"}` by tool — which tool is being denied?
+2. Production tool authorization is Kubernetes SubjectAccessReview (SAR): verify the caller's roles and bindings grant the required verb on the tool's target resource
+3. Check audit trail (DataStorage) for `apifrontend.auth.access_denied` events with tool, user_role and actor attribution
+4. A missing/misconfigured authorizer fails AF startup (nil is rejected), not the request path
 
 ### 2. Tool Timeouts
 
@@ -68,7 +68,9 @@ sum(rate(af_tool_calls_total{result="throttled"}[5m]))
 
 1. If `af_tool_calls_total{result="throttled"}` is elevated:
    - Check if many concurrent sessions are active
-   - Increase `MaxConcurrentTools` if downstream can handle more load
+   - The concurrency limit is compiled in (10 per session), not operator
+     config — mitigate by scaling AF pods, fixing slow handlers, or reducing
+     client-side parallelism; raising the limit requires a code change
    - Investigate slow handlers causing semaphore starvation
 
 ### 5. Session Issues

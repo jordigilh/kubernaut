@@ -17,19 +17,26 @@
    af_circuit_breaker_state{job="apifrontend"} == 2
    ```
 
-2. Check dependency health:
-   - **KA** (Kubernaut Agent): `curl http://kubernaut-agent:8080/healthz`
-   - **DS** (DataStorage): `curl http://data-storage:9090/healthz`
+2. Check dependency health at the CONFIGURED endpoints (AF speaks TLS to both;
+   the base fixture uses `https://kubernaut-agent:8443` and
+   `https://data-storage:8443` — read `agent.kaBaseURL` / `agent.dsBaseURL`
+   from the deployed ConfigMap and query with the CA the pod mounts):
+   ```bash
+   kubectl exec -it <af-pod> -n kubernaut-system -- curl -s --cacert /etc/apifrontend/tls-ca/ca.crt <ka-base-url>/healthz
+   kubectl exec -it <af-pod> -n kubernaut-system -- curl -s --cacert /etc/apifrontend/tls-ca/ca.crt <ds-base-url>/readyz
+   ```
    - **K8s** API: `kubectl get --raw /healthz`
 
-3. Check retry metrics to see failure pattern:
+3. Check the failure pattern from the downstream latency histogram (there is
+   no dedicated retry counter on the AF registry; status-classed request
+   rates show how calls are failing):
    ```promql
-   rate(af_downstream_retry_total{dependency="<name>"}[5m])
+   sum by (status) (rate(af_downstream_request_duration_seconds_count{dependency="<name>"}[5m]))
    ```
 
 4. Check downstream pod status:
    ```bash
-   kubectl get pods -l app.kubernetes.io/name=<dependency> -n kubernaut
+   kubectl get pods -n kubernaut-system | grep <dependency>
    ```
 
 ## Resolution

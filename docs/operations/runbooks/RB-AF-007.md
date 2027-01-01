@@ -22,9 +22,11 @@
    histogram_quantile(0.95, sum by (le, dependency) (rate(af_downstream_request_duration_seconds_bucket[5m])))
    ```
 
-3. Check if LLM inference is the bottleneck (for proxy-type tools):
+3. Check if LLM inference is the bottleneck (for proxy-type tools) — the
+   bridge logs successful calls as `tool call succeeded` with a `duration_ms`
+   field:
    ```bash
-   kubectl logs -l app.kubernetes.io/name=kubernaut-apifrontend -n kubernaut | grep "tool_call_duration"
+   kubectl logs -l app=apifrontend -n kubernaut-system | grep "tool call succeeded"
    ```
 
 4. Check K8s API latency for CRD tools:

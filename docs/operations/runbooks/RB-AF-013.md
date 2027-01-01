@@ -14,16 +14,18 @@
 
 ## Diagnosis
 
-1. Find the panic and its stack trace in the pod logs:
+1. Find the panic and its stack trace in the pod logs (the recovery
+   middleware logs the request method, path and stack — there is no request
+   id on the panic line, so correlate by path and timestamp):
    ```bash
-   kubectl logs -l app.kubernetes.io/name=kubernaut-apifrontend --tail=500 -n kubernaut | grep -B2 -A40 "panic"
+   kubectl logs -l app=apifrontend --tail=500 -n kubernaut-system | grep -B2 -A40 "panic"
    ```
 
 2. Identify the handler from the stack trace — the recovered frame names the tool
    or HTTP route that panicked.
 
-3. Correlate the request: the panic log line carries the request id; join it
-   against the audit trail to see which operation was in flight
+3. Correlate the request: match the logged request path and timestamp against
+   the audit trail to see which operation was in flight
    (an in-flight investigation session may be stuck in a pre-terminal phase and
    needs a forced finalize — see the session statemachine runbook family).
 

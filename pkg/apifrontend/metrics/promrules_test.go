@@ -106,9 +106,13 @@ var _ = Describe("SLO Conformance — Prometheus Rules", func() {
 				relPath := strings.TrimPrefix(url, blobPrefix)
 				Expect(relPath).To(HavePrefix("docs/operations/runbooks/"),
 					"alert %s must link a runbook under docs/operations/runbooks/, got %s", r.Alert, relPath)
-				_, err := os.Stat(filepath.Join(repoRoot, relPath))
+				Expect(strings.Contains(relPath, "..")).To(BeFalse(),
+					"alert %s runbook path must not traverse outside the runbooks directory, got %s", r.Alert, relPath)
+				info, err := os.Stat(filepath.Join(repoRoot, relPath))
 				Expect(err).NotTo(HaveOccurred(),
 					"alert %s links runbook %s which does not exist in this repository", r.Alert, relPath)
+				Expect(info.IsDir()).To(BeFalse(),
+					"alert %s runbook path %s must be a document, not a directory", r.Alert, relPath)
 			}
 		}
 	})
