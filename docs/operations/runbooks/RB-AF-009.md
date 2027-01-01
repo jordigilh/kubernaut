@@ -10,9 +10,7 @@ KA REST/MCP, DataStorage). This runbook covers diagnosing failures in the bridge
 | Alert | Meaning |
 |-------|---------|
 | `ApifrontendToolLatencyHigh` | Tool P99 > 5s — slow downstream |
-| `ApifrontendMCPRBACDenialSpike` | Sustained RBAC denials > 1/s — misconfigured roles or attack |
 | `ApifrontendToolErrorRate` | >5% of tool calls failing — service degradation |
-| `ApifrontendToolThrottling` | Concurrency limit saturated — capacity issue |
 
 ## Key Metrics
 
@@ -35,7 +33,7 @@ sum(rate(af_tool_calls_total{result="throttled"}[5m]))
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `ToolTimeout` | 30s | Per-tool context deadline |
-| `MaxConcurrentTools` | 10 | Per-session semaphore limit — set in code at handler construction, not operator config |
+| `MaxConcurrentTools` | 10 | Shared tool-call semaphore — created once per process when tools register, shared across ALL sessions; set in code, not operator config |
 | `ToolAuthorizer` | required | Kubernetes SubjectAccessReview-based authorizer (nil is rejected at construction) |
 
 ## Diagnosis Steps
@@ -52,7 +50,7 @@ sum(rate(af_tool_calls_total{result="throttled"}[5m]))
 1. Query `af_tool_calls_total{result="timeout"}` — which tools are timing out?
 2. Check downstream health:
    - K8s API server: `kubectl get --raw /readyz`
-   - KA: `curl $KA_URL/healthz`
+   - KA: check pod readiness in kubernaut-system (`kubectl get pods -n kubernaut-system | grep kubernaut-agent`); `/healthz` is served only on KA's dedicated health server, not its API port
    - DataStorage: check DS liveness probe
 3. If isolated to CRD tools, check K8s API server latency and etcd health
 4. If isolated to KA tools, check KA circuit breaker state
@@ -68,9 +66,10 @@ sum(rate(af_tool_calls_total{result="throttled"}[5m]))
 
 1. If `af_tool_calls_total{result="throttled"}` is elevated:
    - Check if many concurrent sessions are active
-   - The concurrency limit is compiled in (10 per session), not operator
-     config — mitigate by scaling AF pods, fixing slow handlers, or reducing
-     client-side parallelism; raising the limit requires a code change
+   - The concurrency limit is compiled in (10, shared across all sessions),
+     not operator config — mitigate by scaling AF pods, fixing slow handlers,
+     or reducing client-side parallelism; raising the limit requires a code
+     change
    - Investigate slow handlers causing semaphore starvation
 
 ### 5. Session Issues

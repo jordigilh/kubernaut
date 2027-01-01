@@ -33,12 +33,12 @@ degradation to the identity provider.
 
 3. Review pod logs for JWKS fetch errors:
    ```
-   kubectl logs -l app=apifrontend -c apifrontend | grep "JWKS"
+   kubectl logs -l app=apifrontend -c apifrontend -n kubernaut-system | grep "JWKS"
    ```
 
 4. Verify network connectivity to the OIDC issuer:
    ```
-   kubectl exec -it deploy/apifrontend -- curl -v <issuer-url>/.well-known/openid-configuration
+   kubectl exec -it deploy/apifrontend -n kubernaut-system -- curl -v <issuer-url>/.well-known/openid-configuration
    ```
 
 ## Resolution

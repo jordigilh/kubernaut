@@ -19,13 +19,14 @@
    ```
 
 2. For IP-tier storms, identify the offending IPs from the audit trail — AF
-   persists `apifrontend.ratelimit.denied` audit events to Data Storage with
-   `limit_type`/`limit_value` and the source IP; query the audit store (pod
-   logs do not carry a `rate_limit_denied` line):
-   ```sql
-   -- Data Storage audit query shape; the events are queryable by
-   -- event_type = 'apifrontend.ratelimit.denied'
-   ```
+   persists `apifrontend.ratelimit.denied` audit events to Data Storage
+   carrying the source IP (pod logs do not carry a `rate_limit_denied`
+   line). Query the audit store for `event_type` =
+   `apifrontend.ratelimit.denied` over the firing window and group by the
+   actor IP; the metric's `tier` label gives the per-tier breakdown the
+   payload currently does not (the persisted `limit_type` field is not
+   populated by the emitters — tracked in the follow-up issue, use
+   `af_rate_limit_rejections_total{tier="ip"}` for the tier split).
 
 3. For SSE connection accumulation:
    ```promql

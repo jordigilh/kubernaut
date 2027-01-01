@@ -20,9 +20,12 @@
 2. Check dependency health at the CONFIGURED endpoints (AF speaks TLS to both;
    the base fixture uses `https://kubernaut-agent:8443` and
    `https://data-storage:8443` — read `agent.kaBaseURL` / `agent.dsBaseURL`
-   from the deployed ConfigMap and query with the CA the pod mounts):
+   from the deployed ConfigMap and query with the CA the pod mounts). Note
+   KA serves `/healthz` only on its dedicated health server, NOT the API
+   port — for KA use pod readiness, or its health endpoint per its own
+   runtime configuration:
    ```bash
-   kubectl exec -it <af-pod> -n kubernaut-system -- curl -s --cacert /etc/apifrontend/tls-ca/ca.crt <ka-base-url>/healthz
+   kubectl get pods -n kubernaut-system | grep kubernaut-agent
    kubectl exec -it <af-pod> -n kubernaut-system -- curl -s --cacert /etc/apifrontend/tls-ca/ca.crt <ds-base-url>/readyz
    ```
    - **K8s** API: `kubectl get --raw /healthz`
