@@ -92,6 +92,11 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock profile resolution", func() {
 		keyCfg.CustomHeaders = []types.LLMHeaderDef{{Name: "aUtHoRiZaTiOn", Value: "Bearer other"}}
 		Expect(resolveBedrock1582(keyCfg)).To(MatchError(ContainSubstring("customHeaders")))
 	})
+	DescribeTable("UT-KA-1582-007 rejects invalid manual Claude budgets before any request", func(budget int) {
+		cfg := bedrockProfile1582(claude1582, "iam")
+		cfg.Reasoning = &types.LLMReasoningConfig{Enabled: true, BudgetTokens: budget}
+		Expect(resolveBedrock1582(cfg)).To(MatchError(ContainSubstring("budgetTokens")))
+	}, Entry("negative", -1), Entry("below minimum", 1023), Entry("no reply space", 64000))
 	It("UT-KA-1582-004 validates sibling profiles independently including transport and reasoning", func() {
 		base := bedrockProfile1582(mantle1582, "apiKey")
 		base.APIKeyFile = writeResolutionSecret("base")

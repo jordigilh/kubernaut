@@ -321,7 +321,10 @@ func applyHTTPOptions(sdkOpts []option.RequestOption, o *clientOpts, tokenSource
 // Chat translates a Kubernaut ChatRequest to the Anthropic Messages API,
 // calls the SDK, and maps the response back.
 func (c *Client) Chat(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
-	params := c.buildParams(req)
+	params, err := c.buildParams(req, false)
+	if err != nil {
+		return llm.ChatResponse{}, err
+	}
 
 	msg, err := c.sdk.Messages.New(ctx, params)
 	if err != nil {
@@ -361,7 +364,7 @@ func classifyErr(err error) error {
 	return err
 }
 
-func (c *Client) buildParams(req llm.ChatRequest) anthropic.MessageNewParams {
+func (c *Client) buildParams(req llm.ChatRequest, streaming bool) (anthropic.MessageNewParams, error) {
 	params := anthropic.MessageNewParams{
 		Model:     c.model,
 		MaxTokens: int64(4096),
@@ -369,9 +372,6 @@ func (c *Client) buildParams(req llm.ChatRequest) anthropic.MessageNewParams {
 
 	if req.Options.MaxTokens > 0 {
 		params.MaxTokens = int64(req.Options.MaxTokens)
-	}
-	if req.Options.Temperature != nil {
-		params.Temperature = anthropic.Float(*req.Options.Temperature)
 	}
 
 	system, messages := convertMessagesToAnthropic(req.Messages)
@@ -387,6 +387,11 @@ func (c *Client) buildParams(req llm.ChatRequest) anthropic.MessageNewParams {
 		reasoning = c.defaultReasoning
 	}
 	if reasoning != nil && reasoning.Enabled {
+		if c.bedrock {
+			if err := pkgconfig.ValidateBedrockThinkingBudget(reasoning.BudgetTokens); err != nil {
+				return params, llm.MarkNonRetryable(err)
+			}
+		}
 		thinking, effort := resolveThinkingParam(reasoning, c.model)
 		params.Thinking = thinking
 		if effort != "" {
@@ -394,7 +399,34 @@ func (c *Client) buildParams(req llm.ChatRequest) anthropic.MessageNewParams {
 		}
 	}
 
-	return params
+	if c.bedrock && params.Thinking.OfEnabled != nil {
+		// Manual thinking requires the default sampling settings. Base the
+		// decision on the wire mode, as minimal effort can disable thinking.
+		if err := setBedrockThinkingLimit(&params, req.Options.MaxTokens, streaming); err != nil {
+			return params, llm.MarkNonRetryable(err)
+		}
+	} else if req.Options.Temperature != nil {
+		params.Temperature = anthropic.Float(*req.Options.Temperature)
+	}
+	return params, nil
+}
+
+// Bedrock counts Claude thinking and answer tokens together. Keep KA's
+// normal reply allowance when no total was set and never raise a caller's
+// explicit cap. Bedrock requires streaming above 21,333 output tokens.
+func setBedrockThinkingLimit(params *anthropic.MessageNewParams, requested int, streaming bool) error {
+	limit := int64(pkgconfig.BedrockClaudeOutputLimit)
+	if !streaming {
+		limit = 21333
+	}
+	budget := params.Thinking.OfEnabled.BudgetTokens
+	if requested <= 0 {
+		params.MaxTokens = min(limit, params.MaxTokens+budget)
+	}
+	if params.MaxTokens <= budget || params.MaxTokens > limit {
+		return fmt.Errorf("bedrock Claude max_tokens must exceed the thinking budget of %d and be at most %d", budget, limit)
+	}
+	return nil
 }
 
 // resolveThinkingParam maps a KA ReasoningRequest to the Anthropic thinking
@@ -696,7 +728,10 @@ func (s *bedrockStream) accept(event anthropic.MessageStreamEventUnion) bool {
 // deltas incrementally. The final ChatResponse is built from the accumulated
 // message, reusing the existing mapResponse path.
 func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, callback func(llm.ChatStreamEvent) error) (llm.ChatResponse, error) {
-	params := c.buildParams(req)
+	params, err := c.buildParams(req, true)
+	if err != nil {
+		return llm.ChatResponse{}, err
+	}
 	stream := c.sdk.Messages.NewStreaming(ctx, params)
 	defer func() {
 		if closeErr := stream.Close(); closeErr != nil {

@@ -79,8 +79,10 @@ existing investigation audit tests. CC8.1 covers this change's review.
 | UT-KA-1582-006 | Turn validation rejects a mismatched finish, duplicate call IDs, malformed arguments and tools outside this turn | Yes |
 | IT-KA-1582-005 | The actual agent executes both valid calls once and executes neither when the second is invalid | Yes |
 | IT-KA-1582-006 | A missing Claude stop, a Chat service error or a changed tool identity blocks stream completion | Yes |
+| UT-KA-1582-007 | The Claude thinking budget allows room for the answer and honors an explicit cap | Yes |
+| IT-KA-1582-007 | Resolved thinking and runtime temperature produce valid signed requests in both modes | Yes |
 
-Require 6/6 unit scenarios and 6/6 wiring points. A focused AWS journey
+Require 7/7 unit scenarios and 7/7 wiring points. A focused AWS journey
 checks external wire behavior. It does not certify a deployed cluster.
 
 ## 9. Test cases
@@ -139,6 +141,7 @@ make test
 | Streaming | KA Chat client | Shared SSE reader with explicit Bedrock behavior | IT-KA-1582-004 |
 | Tool handoff | Investigation loop | Validate the complete turn before returning the client response | IT-KA-1582-005 |
 | Streamed tool proposal | KA client builder | Decode AWS EventStream or Chat SSE through the production SDK and transport | IT-KA-1582-006 |
+| Claude reasoning | Startup and pinned client | Merge reasoning defaults and runtime temperature for both call modes | IT-KA-1582-007 |
 
 ## 15. Existing tests requiring updates
 
@@ -159,3 +162,6 @@ and missing frames along with Chat fragment and error cases.
 The same fixtures reject wrong-role replies on both protocols.
 IT-001 and IT-002 exercise the startup builder and confirm that a bad
 key or an ambient bearer token cannot replace the current client.
+Synthetic IAM requests exposed an implicit thinking budget above the
+default output cap and a conflicting temperature. UT-007 and IT-007
+cover both constraints and the disabled-thinking control.

@@ -316,6 +316,70 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		Expect(calls).To(Equal(3))
 	})
 
+	DescribeTable("IT-KA-1582-007, UT-KA-1582-007 applies Bedrock Claude thinking after runtime options",
+		func(ctx SpecContext, reasoning string, requested, wantBudget, wantMax int, stream bool) {
+			cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm:\n    provider: bedrock\n    bedrockRegion: us-east-1\n    bedrockAuth: iam\n    reasoning: {%s}\n", reasoning))
+			Expect(err).NotTo(HaveOccurred())
+			rt, err := kaconfig.LoadLLMRuntime(fmt.Appendf(nil, "model: %q\ntemperature: 0\n", bedrockClaude1582))
+			Expect(err).NotTo(HaveOccurred())
+			resolveLLMCredentials(cfg, rt, logr.Discard())
+			Expect(cfg.Validate()).To(Succeed())
+			Expect(rt.Validate(cfg.AI.LLM.Provider)).To(Succeed())
+			var wire struct {
+				Max         int      `json:"max_tokens"`
+				Temperature *float64 `json:"temperature"`
+				Thinking    struct {
+					Budget int `json:"budget_tokens"`
+				} `json:"thinking"`
+			}
+			http.DefaultTransport = bedrockPeer(func(r *http.Request) (*http.Response, error) {
+				Expect(json.NewDecoder(r.Body).Decode(&wire)).To(Succeed())
+				if stream {
+					return claudeToolStream1582("complete"), nil
+				}
+				return bedrockReply(`{"id":"msg_reply","role":"assistant","type":"message","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`), nil
+			})
+			client, _ := buildLLMClients(cfg, rt, logr.Discard())
+			DeferCleanup(client.Close)
+			pin := client.Pin()
+			Expect(pin.RuntimeParams.Temperature).To(HaveValue(Equal(0.0)))
+			req := helloChatRequest()
+			req.Options.MaxTokens = requested
+			if stream {
+				req.Tools = []llm.ToolDefinition{{Name: "ping", Parameters: json.RawMessage(`{"type":"object"}`)}}
+				llm.ApplyTemperature(&req.Options, pin.RuntimeParams)
+				_, err = pin.Client.StreamChat(ctx, req, func(llm.ChatStreamEvent) error { return nil })
+			} else {
+				_, err = llm.ChatWithParams(ctx, pin.Client, req, pin.RuntimeParams)
+			}
+			if wantMax == 0 {
+				Expect(err).To(HaveOccurred())
+				Expect(llm.IsRetryable(err)).To(BeFalse())
+				Expect(wire.Max).To(BeZero())
+				return
+			}
+			Expect(err).NotTo(HaveOccurred())
+			Expect(wire.Max).To(Equal(wantMax))
+			Expect(wire.Thinking.Budget).To(Equal(wantBudget))
+			if wantBudget > 0 {
+				Expect(wire.Temperature).To(BeNil())
+			} else {
+				Expect(wire.Temperature).To(HaveValue(Equal(0.0)))
+			}
+		},
+		Entry("implicit high", "enabled: true", 0, 10000, 14096, false),
+		Entry("medium streamed", "enabled: true, effort: medium", 0, 5000, 9096, true),
+		Entry("explicit total cap", "enabled: true, budgetTokens: 1024", 2400, 1024, 2400, false),
+		Entry("explicit total cap streamed", "enabled: true, budgetTokens: 1024", 2400, 1024, 2400, true),
+		Entry("budget exhausts cap", "enabled: true, budgetTokens: 2048", 2048, 2048, 0, false),
+		Entry("budget above cap", "enabled: true", 4096, 10000, 0, true),
+		Entry("maximum regular reply", "enabled: true, budgetTokens: 20000", 0, 20000, 21333, false),
+		Entry("streaming required", "enabled: true, budgetTokens: 22000", 0, 22000, 0, false),
+		Entry("maximum streamed reply", "enabled: true, budgetTokens: 63000", 0, 63000, 64000, true),
+		Entry("disabled preserves zero", "enabled: false", 0, 0, 4096, false),
+		Entry("minimal preserves zero", "enabled: true, effort: minimal", 0, 0, 4096, true),
+	)
+
 	// Runtime sends [DONE] after usage. The equivalent Mantle stream ends at
 	// the usage frame. These shapes were checked against both live endpoints.
 	const (
