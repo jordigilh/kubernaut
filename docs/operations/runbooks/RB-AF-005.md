@@ -54,9 +54,13 @@
        configMap:
          name: <tls-ca-configmap>
    EOF
-   kubectl wait -n kubernaut-system --for=jsonpath='{.status.phase}'=Succeeded pod/af-diag --timeout=60s
-   kubectl logs -n kubernaut-system af-diag; kubectl delete pod af-diag -n kubernaut-system
+   kubectl wait -n kubernaut-system --for=jsonpath='{.status.containerStatuses[0].state.terminated}' pod/af-diag --timeout=60s \
+     && kubectl logs -n kubernaut-system af-diag \
+     && kubectl delete pod af-diag -n kubernaut-system
    ```
+   (the wait matches EITHER successful or failed termination; if it times out,
+   the chain stops and the pod is left for inspection rather than deleted
+   mid-check)
    - **K8s** API: `kubectl get --raw /healthz`
 
 3. Check the failure pattern from the downstream latency histogram (there is
