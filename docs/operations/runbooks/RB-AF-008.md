@@ -29,8 +29,11 @@
    TOKEN=$(kubectl -n kubernaut-system create-token <sa-with-audit-read> --duration=10m)
    # Pin ABSOLUTE window bounds and reuse them for every page — a relative
    # since=1h is recomputed per request, so pages drift mid-storm and counts
-   # double-count or miss events. --resolve keeps the TLS hostname check
-   # passing (the DS cert's SANs name the service, not localhost)
+   # double-count or miss events. --resolve points the service DNS name at
+   # the port-forward for the TLS hostname check — the API listener's cert
+   # comes from the deployment-configured server.TLS.certDir (not the
+   # signing cert); a hostname-verification failure means the served SANs
+   # are wrong — fix the cert, do not disable verification
    SINCE=<RFC3339 window start, e.g. 2027-01-01T19:00:00Z>
    UNTIL=<RFC3339 window end, e.g. 2027-01-01T20:00:00Z>
    fetch() { curl -s --cacert <inter-service-ca> \
