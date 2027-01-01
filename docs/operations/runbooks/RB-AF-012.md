@@ -24,7 +24,10 @@ The alert fires when BOTH rates exceed 5 per second (300/min) for 5+ minutes:
    JTI replay protection WHEN `auth.replayCache` is configured, or the
    legacy `auth.enableReplayProtection: true` flag; the default
    configuration enables neither — verify before relying on this line of
-   defense).
+   defense). REPLICA CAVEAT: the legacy flag and an in-memory backend give
+   each replica its own cache — a token first used on one replica replays
+   undetected on another; with multiple AF replicas confirm the active
+   `auth.replayCache` backend shares state across pods (e.g. Valkey).
 
 ## Triage Steps
 
@@ -80,8 +83,10 @@ The alert fires when BOTH rates exceed 5 per second (300/min) for 5+ minutes:
 2. Verify no successful authentications from attacking IPs.
 3. If token replay was detected, confirm replay protection is actually
    configured (`auth.replayCache`, or the legacy
-   `auth.enableReplayProtection` flag — neither is set by default) and
-   consider reducing token lifetime.
+   `auth.enableReplayProtection` flag — neither is set by default) AND that
+   the backend shares state across all AF replicas (an in-memory or
+   legacy-flag cache is per-process; a token replayed on a different
+   replica escapes it); consider reducing token lifetime.
 
 ## Escalation
 

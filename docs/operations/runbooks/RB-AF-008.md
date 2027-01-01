@@ -18,24 +18,29 @@
    sum by (tier, reason) (rate(af_rate_limit_rejections_total[5m]))
    ```
 
-2. For IP-tier storms, identify the offending IPs from the audit trail — AF
-   persists `apifrontend.ratelimit.denied` audit events to Data Storage
+2. For IP-tier storms, identify candidate offending IPs from the audit trail
+   — AF persists `apifrontend.ratelimit.denied` audit events to Data Storage
    carrying the source IP (pod logs do not carry a `rate_limit_denied`
    line). Query the audit store for `event_type` =
    `apifrontend.ratelimit.denied` over the firing window and group by the
-   actor IP; the metric's `tier` label gives the per-tier breakdown the
-   payload currently does not (the persisted `limit_type` field is not
-   populated by the emitters — tracked in the follow-up issue, use
-   `af_rate_limit_rejections_total{tier="ip"}` for the tier split).
+   actor IP. CAVEAT: user-tier denials use the same event type and also
+   carry an actor IP, and the payload does not record the tier (the
+   `limit_type` field is not populated by the emitters — see the follow-up
+   issue) — treat grouped IPs as CANDIDATES and corroborate (request
+   patterns, user identity) before blocking. Use
+   `af_rate_limit_rejections_total{tier="ip"}` for the tier split.
 
 3. For SSE connection accumulation:
    ```promql
    af_sse_active_connections
    ```
 
-4. Check if connections are being properly closed:
+4. Check if connections are being properly closed (the production AF image is
+   scratch-based with no `ss` — use the gauge trend above, and for deeper
+   inspection an ephemeral debug container sharing the pod's network
+   namespace):
    ```bash
-   kubectl exec <af-pod> -n kubernaut-system -- ss -s
+   kubectl debug -n kubernaut-system <af-pod> --image=nicolaka/netshoot -- netstat -s
    ```
 
 ## Resolution

@@ -38,9 +38,11 @@ degradation to the identity provider.
    kubectl logs -l app=apifrontend -c apifrontend -n kubernaut-system | grep "JWKS"
    ```
 
-4. Verify network connectivity to the OIDC issuer:
+4. Verify network connectivity to the OIDC issuer (run from a diagnostic
+   container — the production AF image is scratch-based with no curl):
    ```
-   kubectl exec -it deploy/apifrontend -n kubernaut-system -- curl -v <issuer-url>/.well-known/openid-configuration
+   kubectl run af-diag --rm -it --restart=Never -n kubernaut-system \
+     --image=curlimages/curl:latest -- curl -sfv <issuer-url>/.well-known/openid-configuration
    ```
 
 ## Resolution

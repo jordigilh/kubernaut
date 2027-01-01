@@ -43,11 +43,14 @@
 2. If OOMKilled → increase memory limits in Helm values and redeploy
 
 3. If node pressure → cordon the node, then drain it so the running AF pod is
-   evicted and rescheduled (respect the PodDisruptionBudget; verify the
-   replacement pod is Ready before draining further nodes):
+   evicted and rescheduled. Note: drain evicts EVERY evictable workload on
+   the node, and --delete-emptydir-data permits deleting their emptyDir
+   contents — check what else runs there first. To move only AF, delete the
+   AF pod directly (the PDB guards availability):
    ```bash
    kubectl cordon <node>
-   kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
+   kubectl delete pod <af-pod> -n kubernaut-system
+   # or, to move everything: kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
    ```
 
 4. If readyz failing but pod running → check downstream dependencies (KA, DS, K8s API) via circuit breaker state metrics

@@ -13,14 +13,19 @@
 ## Diagnosis
 
 1. Check JWT validator readiness (readiness is served on the health port, 8081
-   by default — 8443 is the API port):
+   by default — 8443 is the API port; the endpoint returns plain `ok` on 200
+   or a problem+json 503, and the production image has no shell or curl —
+   use the API-server proxy):
    ```bash
-   curl -s http://<af-pod>:8081/readyz | jq .
+   kubectl get --raw "/api/v1/namespaces/kubernaut-system/pods/<pod-name>:8081/proxy/readyz"
    ```
 
-2. Check if OIDC issuer is reachable from the cluster:
+2. Check if OIDC issuer is reachable from the cluster network (run from a
+   diagnostic container — the production AF image is scratch-based with no
+   wget/curl):
    ```bash
-   kubectl exec -it <af-pod> -n kubernaut-system -- wget -q -O- <issuer-url>/.well-known/openid-configuration
+   kubectl run af-diag --rm -it --restart=Never -n kubernaut-system \
+     --image=curlimages/curl:latest -- curl -sf <issuer-url>/.well-known/openid-configuration
    ```
 
 3. Check if JWKS fetches are failing (the auth-duration histogram is exposed

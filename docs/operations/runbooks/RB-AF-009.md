@@ -46,7 +46,12 @@ sum(rate(af_tool_calls_total{result="throttled"}[5m]))
    events with tool and actor attribution (the payload's `user_role` field
    is currently not populated by the emitters — see the follow-up issue;
    use the actor ID and tool name)
-4. A missing/misconfigured authorizer fails AF startup (nil is rejected), not the request path
+4. A missing authorizer fails AF startup (nil is rejected at construction);
+   a DENIED at request time with an API error is different — SAR calls can
+   fail against a degraded K8s API or a service account without
+   `subjectaccessreviews` authorization, and the bridge surfaces that as a
+   denied/failed tool call. Include the K8s API health and the AF service
+   account's RBAC in runtime denial diagnosis
 
 ### 2. Tool Timeouts
 
@@ -72,7 +77,10 @@ sum(rate(af_tool_calls_total{result="throttled"}[5m]))
    - The concurrency limit is compiled in (10, shared across all sessions),
      not operator config — mitigate by scaling AF pods, fixing slow handlers,
      or reducing client-side parallelism; raising the limit requires a code
-     change
+     change. PREREQUISITE for scale-out: confirm the ingress/Service
+     provides MCP session affinity (`Mcp-Session-Id`-sticky routing) —
+     without it, an existing session's requests can land on a replica that
+     does not know it
    - Investigate slow handlers causing semaphore starvation
 
 ### 5. Session Issues
