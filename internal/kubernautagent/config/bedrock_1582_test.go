@@ -18,6 +18,7 @@ package config_test
 
 import (
 	"fmt"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -97,6 +98,48 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock profile resolution", func() {
 		cfg.Reasoning = &types.LLMReasoningConfig{Enabled: true, BudgetTokens: budget}
 		Expect(resolveBedrock1582(cfg)).To(MatchError(ContainSubstring("budgetTokens")))
 	}, Entry("negative", -1), Entry("below minimum", 1023), Entry("no reply space", 64000))
+	DescribeTable("UT-KA-1582-008 limits dispatch to commercial AWS regions", func(region string, allowed bool) {
+		cfg := bedrockProfile1582(mantle1582, "apiKey")
+		cfg.APIKey = "selected"
+		cfg.BedrockRegion = region
+		err := resolveBedrock1582(cfg)
+		if allowed {
+			Expect(err).NotTo(HaveOccurred())
+			return
+		}
+		Expect(err).To(MatchError(ContainSubstring("bedrockRegion")))
+		Expect(strings.Count(err.Error(), "ai.llm")).To(Equal(1))
+	}, Entry("US", "us-east-1", true), Entry("Mexico", "mx-central-1", true),
+		Entry("EU", "eu-central-1", true), Entry("Asia Pacific", "ap-southeast-2", true),
+		Entry("China", "cn-north-1", false), Entry("GovCloud", "us-gov-west-1", false),
+		Entry("Sovereign Cloud", "eusc-de-east-1", false), Entry("ISO", "us-iso-east-1", false),
+		Entry("ISO-B", "us-isob-east-1", false), Entry("ISO-E", "eu-isoe-west-1", false),
+		Entry("ISO-F", "us-isof-south-1", false), Entry("unknown prefix", "zz-east-1", false),
+	)
+	It("UT-KA-1582-008 identifies each invalid profile once", func() {
+		cfg := bedrockProfile1582(claude1582, "iam")
+		cfg.BedrockRegion = ""
+		rt := config.LLMRuntimeConfig{Model: claude1582, PhaseModels: map[string]*types.LLMConfig{"rca": &cfg}}
+		for _, prefix := range []string{"ai.llm", "ai.alignmentCheck.llm", `phaseModels["rca"]`} {
+			_, err := config.ResolveEffectiveLLM(types.LLMConfig{}, rt, &cfg, prefix)
+			Expect(err).To(MatchError(ContainSubstring("bedrockRegion")))
+			Expect(strings.Count(err.Error(), prefix)).To(Equal(1))
+		}
+		Expect(rt.Validate("bedrock")).To(MatchError(ContainSubstring(`phaseModels["rca"]`)))
+	})
+	DescribeTable("UT-KA-1582-007 reserves room for an ordinary answer on every profile", func(budget int, valid bool) {
+		cfg := bedrockProfile1582(claude1582, "iam")
+		cfg.Reasoning = &types.LLMReasoningConfig{Enabled: true, BudgetTokens: budget}
+		rt := config.LLMRuntimeConfig{Model: claude1582, PhaseModels: map[string]*types.LLMConfig{"rca": &cfg}}
+		_, alignmentErr := config.ResolveEffectiveLLM(types.LLMConfig{}, rt, &cfg, "ai.alignmentCheck.llm")
+		for _, err := range []error{resolveBedrock1582(cfg), rt.Validate("bedrock"), alignmentErr} {
+			if valid {
+				Expect(err).NotTo(HaveOccurred())
+			} else {
+				Expect(err).To(MatchError(ContainSubstring("budgetTokens")))
+			}
+		}
+	}, Entry("one reply token", 21332, true), Entry("no reply token", 21333, false), Entry("streaming-only", 63000, false))
 	It("UT-KA-1582-004 validates sibling profiles independently including transport and reasoning", func() {
 		base := bedrockProfile1582(mantle1582, "apiKey")
 		base.APIKeyFile = writeResolutionSecret("base")

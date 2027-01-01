@@ -104,7 +104,7 @@ func (c *Client) Chat(ctx context.Context, req Request) (*Response, error) {
 		return nil, fmt.Errorf("openaicompat: decode response: %w", err)
 	}
 	if c.bedrock && (len(wire.Choices) != 1 || wire.Choices[0].Message.Role != "assistant") {
-		return nil, fmt.Errorf("openaicompat: bedrock expected one assistant response")
+		return nil, invalidBedrockResponse("expected one assistant response")
 	}
 	return mapResponse(&wire), nil
 }
@@ -149,6 +149,10 @@ func (c *Client) do(ctx context.Context, req Request, stream bool) (*http.Respon
 
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()
+		if c.bedrock {
+			// Never include an echoed prompt or secret in the investigation log.
+			return nil, &APIError{StatusCode: resp.StatusCode, Body: http.StatusText(resp.StatusCode)}
+		}
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(bodyBytes)}
 	}

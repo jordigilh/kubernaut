@@ -32,25 +32,39 @@ type BedrockRoute struct {
 	ChatEndpoint string
 }
 
-// BedrockClaudeOutputLimit is the Haiku 4.5 total for thinking and reply.
-const BedrockClaudeOutputLimit = 64000
+const (
+	BedrockAuthIAM    = "iam"
+	BedrockAuthAPIKey = "apiKey"
+)
+
+// BedrockClaudeOutputLimit includes both the thinking and answer tokens.
+// KA profiles also serve ordinary calls, even when an observer streams the loop.
+func BedrockClaudeOutputLimit(streaming bool) int {
+	if streaming {
+		return 64000
+	}
+	return 21333
+}
 
 // ValidateBedrockThinkingBudget leaves zero for the configured effort tier.
 // An explicit budget must leave at least one token for the answer.
-func ValidateBedrockThinkingBudget(tokens int) error {
-	if tokens != 0 && (tokens < 1024 || tokens >= BedrockClaudeOutputLimit) {
-		return fmt.Errorf("bedrock Claude reasoning.budgetTokens must be between 1024 and %d", BedrockClaudeOutputLimit-1)
+func ValidateBedrockThinkingBudget(tokens int, streaming bool) error {
+	limit := BedrockClaudeOutputLimit(streaming)
+	if tokens != 0 && (tokens < 1024 || tokens >= limit) {
+		return fmt.Errorf("bedrock Claude reasoning.budgetTokens must be between 1024 and %d", limit-1)
 	}
 	return nil
 }
 
-var bedrockRegion = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[1-9][0-9]*$`)
+// Match the commercial aws partition from the pinned SDK's partitions.json
+// with a lowercase region component and a positive numeric suffix.
+var bedrockRegion = regexp.MustCompile(`^(us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-[1-9][0-9]*$`)
 
 // ValidateBedrockRegion keeps the region a single DNS label before either
 // client uses it to construct a credential-bearing request.
 func ValidateBedrockRegion(region string) error {
-	if !bedrockRegion.MatchString(region) || len(region) > 63 || strings.HasPrefix(region, "cn-") {
-		return fmt.Errorf("bedrockRegion must be a region served by the standard AWS endpoints")
+	if !bedrockRegion.MatchString(region) || len(region) > 63 {
+		return fmt.Errorf("bedrockRegion must be in the commercial AWS partition")
 	}
 	return nil
 }
@@ -73,9 +87,22 @@ func validateBedrockTransport(cfg types.LLMConfig) error {
 	return nil
 }
 
-// ResolveBedrockRoute applies DD-LLM-006 at validation and construction.
-// IDs are intentionally exact. A family name cannot establish API availability.
+// ResolveBedrockRoute is the construction boundary. Validation can accept
+// a mounted key reference, but a Chat client needs the resolved key.
 func ResolveBedrockRoute(cfg types.LLMConfig) (BedrockRoute, error) {
+	route, err := ValidateBedrockProfile(cfg)
+	if err != nil {
+		return BedrockRoute{}, err
+	}
+	if !route.Claude && strings.TrimSpace(cfg.APIKey) == "" {
+		return BedrockRoute{}, fmt.Errorf("bedrock Chat Completions requires a resolved API key")
+	}
+	return route, nil
+}
+
+// ValidateBedrockProfile applies DD-LLM-006 before reading credential files.
+// IDs are intentionally exact. A family name cannot establish API availability.
+func ValidateBedrockProfile(cfg types.LLMConfig) (BedrockRoute, error) {
 	if err := ValidateBedrockRegion(cfg.BedrockRegion); err != nil {
 		return BedrockRoute{}, err
 	}
@@ -85,11 +112,11 @@ func ResolveBedrockRoute(cfg types.LLMConfig) (BedrockRoute, error) {
 	var route BedrockRoute
 	switch cfg.Model {
 	case "us.anthropic.claude-haiku-4-5-20251001-v1:0":
-		if cfg.BedrockAuth != "iam" || cfg.APIKey != "" || cfg.APIKeyFile != "" {
+		if cfg.BedrockAuth != BedrockAuthIAM || cfg.APIKey != "" || cfg.APIKeyFile != "" {
 			return BedrockRoute{}, fmt.Errorf("bedrock Claude requires bedrockAuth: iam with no apiKeyFile")
 		}
 		if cfg.Reasoning != nil && cfg.Reasoning.Enabled {
-			if err := ValidateBedrockThinkingBudget(cfg.Reasoning.BudgetTokens); err != nil {
+			if err := ValidateBedrockThinkingBudget(cfg.Reasoning.BudgetTokens, false); err != nil {
 				return BedrockRoute{}, err
 			}
 		}
@@ -102,7 +129,7 @@ func ResolveBedrockRoute(cfg types.LLMConfig) (BedrockRoute, error) {
 	default:
 		return BedrockRoute{}, fmt.Errorf("unsupported bedrock model %q", cfg.Model)
 	}
-	if cfg.BedrockAuth != "apiKey" || (cfg.APIKeyFile == "" && strings.TrimSpace(cfg.APIKey) == "") {
+	if cfg.BedrockAuth != BedrockAuthAPIKey || (cfg.APIKeyFile == "" && strings.TrimSpace(cfg.APIKey) == "") {
 		return BedrockRoute{}, fmt.Errorf("bedrock Chat Completions requires bedrockAuth: apiKey and an apiKeyFile")
 	}
 	return route, nil

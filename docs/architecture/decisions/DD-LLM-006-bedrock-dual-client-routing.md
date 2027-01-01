@@ -1,6 +1,6 @@
 # DD-LLM-006: AWS Bedrock Provider Support via Dual-Client Routing
 
-**Status**: 📋 Proposed (2026-07-06)
+**Status**: Implemented in [#2968](https://github.com/jordigilh/kubernaut/pull/2968), pending merge
 **Priority**: P3
 **Owner**: KubernautAgent Team
 **Scope**: `cmd/kubernautagent/llm_builder.go`, `pkg/kubernautagent/llm/anthropicfamily`, `pkg/kubernautagent/llm/openai`
@@ -47,6 +47,25 @@ combination fails before model dispatch.
 
 **Alternative B**, per explicit user direction ("can we support openapi as well? I don't want to have regressions with the current configuration") — this also directly satisfies the compatibility-floor principle in DD-LLM-005 for Bedrock's non-Claude models, since they route through the same fail-closed OpenAI-compatible client.
 
+### Scope of tool validation
+
+Only the two Bedrock adapters call `CheckToolTurn`. They have verified
+contracts for final stops, tool identities and parameter schemas. The
+concurrent dispatcher is shared with native Anthropic, Vertex, Gemini,
+OpenAI and compatible gateways. Applying Bedrock's checks there would
+change how those existing integrations handle provider-specific stops,
+schemas and partial calls. A malformed turn from another provider can
+still reach dispatch. Extending the check requires a separate review of
+each provider's contract and fixtures.
+
+A Bedrock refusal or guardrail intervention stops the turn with a
+specific non-retryable error. Returning a successful empty answer could
+cause RCA extraction to parse the refusal and submit a correction.
+The agent also stops on a malformed stream. Transient service and
+transport failures retain the existing retry rules before any observer
+output. Diagnostics use recognized service codes and HTTP status,
+excluding raw response bodies.
+
 ## Verification for #1582
 
 The [test plan](../../testing/1582/TEST_PLAN.md) covers configuration,
@@ -58,6 +77,8 @@ the model stop reason in the preceding event.
 Runtime Chat returned `[DONE]` after the usage record. Mantle Chat
 ended after the usage record, so accepting that ending requires a model
 finish followed by a usage-only frame on that specific route.
+Both services sent `choices: []` on the final usage frame in the live
+checks. The reader also accepts an omitted choices field on that frame.
 
 The regional foundation model list did not contain Claude v2, Llama 2
 13B Chat or Jurassic 2 at verification time. No legacy mapping is assumed.
@@ -75,6 +96,6 @@ stream termination. This verification covers the three listed IDs only.
 
 **Document Control**:
 - **Created**: 2026-07-06
-- **Version**: 1.1
+- **Version**: 1.2
 - **Updated**: 2026-12-29
-- **Status**: Proposed — three routes verified in us-east-1
+- **Status**: Implemented in #2968, pending merge

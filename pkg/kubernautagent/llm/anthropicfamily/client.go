@@ -328,7 +328,7 @@ func (c *Client) Chat(ctx context.Context, req llm.ChatRequest) (llm.ChatRespons
 
 	msg, err := c.sdk.Messages.New(ctx, params)
 	if err != nil {
-		return llm.ChatResponse{}, classifyErr(fmt.Errorf("anthropicfamily: %w", err))
+		return llm.ChatResponse{}, c.classifyErr(fmt.Errorf("anthropicfamily: %w", err))
 	}
 
 	return c.checkedResponse(msg, req.Tools)
@@ -356,9 +356,19 @@ func (c *Client) checkedResponse(msg *anthropic.Message, tools []llm.ToolDefinit
 // package's own translation boundary, rather than in the shared llm
 // package, so the generic retry machinery never needs to import a
 // provider SDK (DD-KA-019 Framework Isolation).
-func classifyErr(err error) error {
+func (c *Client) classifyErr(err error) error {
 	var apiErr *anthropic.Error
-	if errors.As(err, &apiErr) && llm.IsNonRetryableHTTPStatus(apiErr.StatusCode) {
+	if !errors.As(err, &apiErr) {
+		return err
+	}
+	if c.bedrock {
+		// The SDK error includes the response body, which can echo inputs.
+		if apiErr.StatusCode == http.StatusOK {
+			return errors.New("anthropicfamily: Bedrock provider stream error")
+		}
+		err = fmt.Errorf("anthropicfamily: Bedrock request failed (HTTP %d)", apiErr.StatusCode)
+	}
+	if llm.IsNonRetryableHTTPStatus(apiErr.StatusCode) {
 		return llm.MarkNonRetryable(err)
 	}
 	return err
@@ -388,7 +398,7 @@ func (c *Client) buildParams(req llm.ChatRequest, streaming bool) (anthropic.Mes
 	}
 	if reasoning != nil && reasoning.Enabled {
 		if c.bedrock {
-			if err := pkgconfig.ValidateBedrockThinkingBudget(reasoning.BudgetTokens); err != nil {
+			if err := pkgconfig.ValidateBedrockThinkingBudget(reasoning.BudgetTokens, streaming && req.Options.Reasoning != nil); err != nil {
 				return params, llm.MarkNonRetryable(err)
 			}
 		}
@@ -415,10 +425,7 @@ func (c *Client) buildParams(req llm.ChatRequest, streaming bool) (anthropic.Mes
 // normal reply allowance when no total was set and never raise a caller's
 // explicit cap. Bedrock requires streaming above 21,333 output tokens.
 func setBedrockThinkingLimit(params *anthropic.MessageNewParams, requested int, streaming bool) error {
-	limit := int64(pkgconfig.BedrockClaudeOutputLimit)
-	if !streaming {
-		limit = 21333
-	}
+	limit := int64(pkgconfig.BedrockClaudeOutputLimit(streaming))
 	budget := params.Thinking.OfEnabled.BudgetTokens
 	if requested <= 0 {
 		params.MaxTokens = min(limit, params.MaxTokens+budget)
@@ -724,6 +731,19 @@ func (s *bedrockStream) accept(event anthropic.MessageStreamEventUnion) bool {
 	return true
 }
 
+func (c *Client) accumulateEvent(acc *anthropic.Message, guard *bedrockStream, event anthropic.MessageStreamEventUnion) error {
+	if c.bedrock && !guard.accept(event) {
+		return llm.MarkNonRetryable(errors.New("bedrock: invalid Claude stream event order"))
+	}
+	if err := acc.Accumulate(event); err != nil {
+		if c.bedrock {
+			return llm.MarkNonRetryable(errors.New("bedrock: invalid Claude stream content"))
+		}
+		return fmt.Errorf("anthropicfamily: accumulate error: %w", err)
+	}
+	return nil
+}
+
 // StreamChat uses the Anthropic SDK's Messages.NewStreaming to deliver text
 // deltas incrementally. The final ChatResponse is built from the accumulated
 // message, reusing the existing mapResponse path.
@@ -742,11 +762,8 @@ func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, callback f
 	acc := anthropic.Message{}
 	for stream.Next() {
 		event := stream.Current()
-		if c.bedrock && !guard.accept(event) {
-			return llm.ChatResponse{}, errors.New("bedrock: invalid Claude stream event order")
-		}
-		if err := acc.Accumulate(event); err != nil {
-			return llm.ChatResponse{}, fmt.Errorf("anthropicfamily: accumulate error: %w", err)
+		if err := c.accumulateEvent(&acc, &guard, event); err != nil {
+			return llm.ChatResponse{}, err
 		}
 		if delta, ok := extractTextDelta(event); ok && delta != "" {
 			if err := callback(llm.ChatStreamEvent{Delta: delta}); err != nil {
@@ -755,10 +772,10 @@ func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, callback f
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return llm.ChatResponse{}, classifyErr(fmt.Errorf("anthropicfamily: stream error: %w", err))
+		return llm.ChatResponse{}, c.classifyErr(fmt.Errorf("anthropicfamily: stream error: %w", err))
 	}
 	if c.bedrock && !guard.stopped {
-		return llm.ChatResponse{}, errors.New("bedrock: Claude stream missing message_stop")
+		return llm.ChatResponse{}, llm.MarkNonRetryable(errors.New("bedrock: Claude stream missing message_stop"))
 	}
 	final, err := c.checkedResponse(&acc, req.Tools)
 	if err != nil {

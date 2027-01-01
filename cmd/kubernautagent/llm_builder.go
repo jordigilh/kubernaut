@@ -77,9 +77,6 @@ func buildLLMClientFromConfig(ctx context.Context, cfg types.LLMConfig) (llm.Cli
 			if route.Claude {
 				return buildHostedClaudeClient(ctx, cfg)
 			}
-			if strings.TrimSpace(cfg.APIKey) == "" {
-				return nil, fmt.Errorf("bedrock apiKeyFile has not been resolved")
-			}
 			cfg.Endpoint = route.ChatEndpoint
 			opts = append(opts, kaopenai.WithBedrock(route.Mantle))
 		}

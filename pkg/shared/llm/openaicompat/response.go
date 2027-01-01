@@ -160,25 +160,62 @@ type streamTerminal struct {
 	usageTrailer bool
 }
 
+// BedrockResponseError keeps wire validation in the shared client. KA
+// owns retry policy, so the reader does not import the agent's llm package.
+type BedrockResponseError struct {
+	detail    string
+	Retryable bool
+}
+
+func (e *BedrockResponseError) Error() string {
+	return "openaicompat: bedrock " + e.detail
+}
+
+func invalidBedrockResponse(reason string) error {
+	return &BedrockResponseError{detail: reason}
+}
+
+// Provider text can echo credentials or prompts. Surface only recognized
+// codes and types, retaining the default retry policy for unknown errors.
+func bedrockServiceError(raw json.RawMessage) error {
+	var data struct {
+		Code string `json:"code"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &data); err == nil {
+		for _, kind := range []string{data.Code, data.Type} {
+			switch kind {
+			case "invalid_request_error", "invalid_api_key", "authentication_error", "permission_error",
+				"ValidationException", "AccessDeniedException", "ResourceNotFoundException":
+				return &BedrockResponseError{detail: "provider error (" + kind + ")"}
+			case "rate_limit_error", "rate_limit_exceeded", "server_error", "overloaded_error",
+				"ThrottlingException", "InternalServerException", "ServiceUnavailableException":
+				return &BedrockResponseError{detail: "provider error (" + kind + ")", Retryable: true}
+			}
+		}
+	}
+	return &BedrockResponseError{detail: "provider error", Retryable: true}
+}
+
 // Bedrock returns one choice. Its final usage can follow the finish
 // reason, but no additional deltas or errors can complete a tool turn.
 func (t *streamTerminal) checkBedrockChunk(chunk *chatCompletionChunk, calls map[int]*toolCallAccumulator) error {
 	if !t.bedrock {
 		return nil
 	}
-	if chunk.Error != nil || chunk.Choices == nil {
-		return fmt.Errorf("openaicompat: bedrock stream error")
+	if chunk.Error != nil {
+		return bedrockServiceError(*chunk.Error)
 	}
-	if len(chunk.Choices) == 0 && chunk.Usage != nil && chunk.Usage.TotalTokens > 0 {
+	if len(chunk.Choices) == 0 && chunk.Usage != nil {
 		t.usageTrailer = t.pending != nil
 		return nil
 	}
 	if len(chunk.Choices) != 1 || t.pending != nil {
-		return fmt.Errorf("openaicompat: unexpected bedrock stream choice")
+		return invalidBedrockResponse("unexpected stream choice")
 	}
 	delta := chunk.Choices[0].Delta
 	if (!t.assistant || delta.Role != "") && delta.Role != "assistant" {
-		return fmt.Errorf("openaicompat: bedrock expected an assistant stream")
+		return invalidBedrockResponse("expected an assistant stream")
 	}
 	t.assistant = true
 	return checkBedrockTools(delta.ToolCalls, calls)
@@ -188,15 +225,15 @@ func checkBedrockTools(parts []chatChunkToolCall, calls map[int]*toolCallAccumul
 	seen := make(map[int]bool, len(parts))
 	for _, part := range parts {
 		if part.Index == nil || *part.Index < 0 || seen[*part.Index] {
-			return fmt.Errorf("openaicompat: invalid bedrock tool index")
+			return invalidBedrockResponse("invalid tool index")
 		}
 		seen[*part.Index] = true
 		if call := calls[*part.Index]; call != nil {
 			if part.ID != "" && call.id != "" && part.ID != call.id {
-				return fmt.Errorf("openaicompat: bedrock tool ID changed")
+				return invalidBedrockResponse("tool ID changed")
 			}
 			if part.Function.Name != "" && call.name != "" && part.Function.Name != call.name {
-				return fmt.Errorf("openaicompat: bedrock tool name changed")
+				return invalidBedrockResponse("tool name changed")
 			}
 		}
 	}
@@ -247,8 +284,17 @@ func (t *streamTerminal) flush() bool {
 	return t.yield(*t.pending)
 }
 
-func (t *streamTerminal) hasModelFinish() bool {
-	return t.pending != nil && t.pending.Final != nil && t.pending.Final.FinishReason != ""
+func (t *streamTerminal) validateEnd(sawDone, mantle bool) error {
+	if t.bedrock && (t.pending == nil || t.pending.Final == nil || t.pending.Final.FinishReason == "") {
+		return invalidBedrockResponse("stream ended before a finish reason")
+	}
+	if sawDone || (mantle && t.usageTrailer) {
+		return nil
+	}
+	if t.bedrock {
+		return invalidBedrockResponse("stream ended before [DONE]")
+	}
+	return fmt.Errorf("openaicompat: stream ended before [DONE]")
 }
 
 func (c *Client) streamResponse(body io.Reader, yield func(StreamEvent) bool) error {
@@ -259,7 +305,7 @@ func (c *Client) streamResponse(body io.Reader, yield func(StreamEvent) bool) er
 	sawDone := false
 
 	for scanner.Scan() {
-		data, ok := sseDataLine(scanner.Text())
+		data, ok := c.sseDataLine(scanner.Text())
 		if !ok {
 			continue
 		}
@@ -270,6 +316,9 @@ func (c *Client) streamResponse(body io.Reader, yield func(StreamEvent) bool) er
 
 		var chunk chatCompletionChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			if c.bedrock {
+				return invalidBedrockResponse("cannot decode SSE chunk")
+			}
 			return fmt.Errorf("openaicompat: decode SSE chunk: %w", err)
 		}
 		if err := terminal.checkBedrockChunk(&chunk, accumulators); err != nil {
@@ -283,11 +332,8 @@ func (c *Client) streamResponse(body io.Reader, yield func(StreamEvent) bool) er
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("openaicompat: read SSE stream: %w", err)
 	}
-	if c.bedrock && !terminal.hasModelFinish() {
-		return fmt.Errorf("openaicompat: bedrock stream ended before a finish reason")
-	}
-	if !sawDone && (!c.mantleStream || !terminal.usageTrailer) {
-		return fmt.Errorf("openaicompat: stream ended before [DONE]")
+	if err := terminal.validateEnd(sawDone, c.mantleStream); err != nil {
+		return err
 	}
 	if !terminal.flush() {
 		return nil
@@ -297,7 +343,13 @@ func (c *Client) streamResponse(body io.Reader, yield func(StreamEvent) bool) er
 
 // sseDataLine extracts the payload from an SSE "data: ..." line. ok is
 // false for lines that are not data lines (comments, blank keep-alives).
-func sseDataLine(line string) (data string, ok bool) {
+func (c *Client) sseDataLine(line string) (data string, ok bool) {
+	if c.bedrock {
+		// The SSE field separator may be followed by one optional space.
+		// A compact error must invalidate any buffered tool turn.
+		value, found := strings.CutPrefix(line, "data:")
+		return strings.TrimPrefix(value, " "), found
+	}
 	if !strings.HasPrefix(line, "data: ") {
 		return "", false
 	}

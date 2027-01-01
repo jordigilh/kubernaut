@@ -161,6 +161,10 @@ func (c *Client) checkedResponse(resp *openaicompat.Response, tools []llm.ToolDe
 // import a provider-specific error shape (DD-KA-019 Framework
 // Isolation).
 func classifyErr(err error) error {
+	var responseErr *openaicompat.BedrockResponseError
+	if errors.As(err, &responseErr) && !responseErr.Retryable {
+		return llm.MarkNonRetryable(err)
+	}
 	var apiErr *openaicompat.APIError
 	if errors.As(err, &apiErr) && llm.IsNonRetryableHTTPStatus(apiErr.StatusCode) {
 		return llm.MarkNonRetryable(err)
