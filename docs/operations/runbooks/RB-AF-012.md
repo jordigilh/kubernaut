@@ -21,8 +21,9 @@ The alert fires when BOTH rates exceed 5 per second (300/min) for 5+ minutes:
 3. **Misconfigured client** — legitimate client with expired credentials in a
    retry loop.
 4. **Token replay attempt** — attacker reusing captured tokens (mitigated by
-   JTI replay protection WHEN `auth.replayCache` is configured; the default
-   configuration does not enable it — verify before relying on this line of
+   JTI replay protection WHEN `auth.replayCache` is configured, or the
+   legacy `auth.enableReplayProtection: true` flag; the default
+   configuration enables neither — verify before relying on this line of
    defense).
 
 ## Triage Steps
@@ -78,8 +79,9 @@ The alert fires when BOTH rates exceed 5 per second (300/min) for 5+ minutes:
 1. Collect affected source IPs for threat intelligence.
 2. Verify no successful authentications from attacking IPs.
 3. If token replay was detected, confirm replay protection is actually
-   configured (`auth.replayCache` — absent by default) and consider
-   reducing token lifetime.
+   configured (`auth.replayCache`, or the legacy
+   `auth.enableReplayProtection` flag — neither is set by default) and
+   consider reducing token lifetime.
 
 ## Escalation
 

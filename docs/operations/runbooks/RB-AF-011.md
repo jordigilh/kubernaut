@@ -31,7 +31,9 @@ degradation to the identity provider.
    histogram_quantile(0.99, sum(rate(af_auth_duration_seconds_bucket{job="apifrontend"}[5m])) by (le))
    ```
 
-3. Review pod logs for JWKS fetch errors:
+3. Review pod logs for JWKS fetch errors (these log at DEBUG verbosity —
+   at the default `logging.level: INFO` this grep returns nothing; the
+   circuit-breaker state in step 1 is the level-independent signal):
    ```
    kubectl logs -l app=apifrontend -c apifrontend -n kubernaut-system | grep "JWKS"
    ```

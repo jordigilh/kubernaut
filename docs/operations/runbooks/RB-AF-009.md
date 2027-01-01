@@ -42,7 +42,10 @@ sum(rate(af_tool_calls_total{result="throttled"}[5m]))
 
 1. Check `af_tool_calls_total{result="denied"}` by tool — which tool is being denied?
 2. Production tool authorization is Kubernetes SubjectAccessReview (SAR): verify the caller's roles and bindings grant the required verb on the tool's target resource
-3. Check audit trail (DataStorage) for `apifrontend.auth.access_denied` events with tool, user_role and actor attribution
+3. Check audit trail (DataStorage) for `apifrontend.auth.access_denied`
+   events with tool and actor attribution (the payload's `user_role` field
+   is currently not populated by the emitters — see the follow-up issue;
+   use the actor ID and tool name)
 4. A missing/misconfigured authorizer fails AF startup (nil is rejected), not the request path
 
 ### 2. Tool Timeouts

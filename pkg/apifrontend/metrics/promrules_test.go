@@ -170,6 +170,17 @@ var _ = Describe("SLO Conformance — Prometheus Rules", func() {
 
 		Expect(runbookURLViolation("ForeignShape", "https://example.com/runbook.md", repoRoot)).
 			To(MatchError(ContainSubstring("inside this repository")))
+
+		// Symlink-escape shape: a regular file inside the runbooks directory
+		// that resolves outside it must be rejected (built in a temp tree so
+		// the working tree stays untouched).
+		tmpRoot := GinkgoT().TempDir()
+		Expect(os.MkdirAll(filepath.Join(tmpRoot, "docs", "operations", "runbooks"), 0o755)).To(Succeed())
+		outside := filepath.Join(tmpRoot, "outside.md")
+		Expect(os.WriteFile(outside, []byte("escaped target"), 0o644)).To(Succeed())
+		Expect(os.Symlink(outside, filepath.Join(tmpRoot, "docs", "operations", "runbooks", "escape.md"))).To(Succeed())
+		Expect(runbookURLViolation("SymlinkEscapeShape", blobPrefix+"docs/operations/runbooks/escape.md", tmpRoot)).
+			To(MatchError(ContainSubstring("resolves outside the runbooks directory")))
 	})
 
 	It("UT-AF-SLO-003: all alerts have a severity label", func() {
