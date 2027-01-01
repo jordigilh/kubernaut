@@ -13,8 +13,14 @@ import (
 
 func TestMetricsSuite(t *testing.T) {
 	RegisterFailHandler(Fail)
+	suiteT = t
 	RunSpecs(t, "Metrics Suite")
 }
+
+// suiteT carries the suite's *testing.T into specs that need a real
+// testing.TB (promqltest refuses GinkgoT()); failures still route through
+// the Ginkgo fail handler via RunSpecs' t.
+var suiteT *testing.T
 
 func getCounterValue(counter prometheus.Counter) float64 {
 	metric := &dto.Metric{}

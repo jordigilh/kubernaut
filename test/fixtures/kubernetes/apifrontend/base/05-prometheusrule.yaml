@@ -182,7 +182,17 @@ spec:
     - name: apifrontend.audit
       rules:
         - alert: ApifrontendAuditEnumFallback
-          expr: increase(af_audit_enum_fallback_total{job="apifrontend"}[5m]) > 0
+          # The second arm catches a label pair appearing for the first time:
+          # CounterVec children are created lazily, so a new (site, field)
+          # series is first scraped already at 1 with no zero baseline, and
+          # increase() alone would miss the fallback that created it.
+          expr: |
+            increase(af_audit_enum_fallback_total{job="apifrontend"}[5m]) > 0
+            or
+            (
+              af_audit_enum_fallback_total{job="apifrontend"} > 0
+              unless on(site, field, instance) af_audit_enum_fallback_total{job="apifrontend"} offset 5m
+            )
           for: 0m
           labels:
             severity: critical
