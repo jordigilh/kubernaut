@@ -470,8 +470,8 @@ func buildSARClient(logger logr.Logger, sarCacheTTL time.Duration, consoleAccess
 // (#1156), including the optional CA-reloadable DS audit transport. Always
 // returns a non-nil cleanup func (a no-op if no watcher was started);
 // callers should defer it unconditionally. metricsReg feeds the StoreAdapter
-// the containment-fallback observer (#2946) so an enum fallback is counted
-// on the AF registry, never silent.
+// the containment-fallback observer so an enum fallback is counted on the
+// AF registry, never silent.
 func buildAuditWiring(ctx context.Context, cfg *config.Config, metricsReg *metrics.Registry, logger logr.Logger) (audit.ClosableEmitter, func(), error) {
 	auditDSTransport, cleanup, err := buildAuditDSTransport(ctx, cfg, logger)
 	if err != nil {

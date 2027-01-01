@@ -18,7 +18,7 @@ import (
 // degraded marker switch, ambiguityReasonValue, consoleResultState) is
 // observable — one observer increment and one log line per fallback, with
 // the field and the raw producer value — while the event still persists
-// (the #2930 contract is unchanged: never drop).
+// (the persist-not-drop contract is unchanged: never drop).
 type fallbackObservation struct {
 	site  string
 	field string

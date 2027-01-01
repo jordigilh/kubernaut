@@ -61,11 +61,11 @@ type Registry struct {
 	AlertInvestigationValidationFailures *prometheus.CounterVec
 
 	// AuditEnumFallbacks counts enum-containment fallbacks taken while
-	// building audit payloads (#2946): a producer value for a schema-required
-	// enum field was missing or not an allowed member and the lineage default
+	// building audit payloads: a producer value for a schema-required enum
+	// field was missing or not an allowed member and the lineage default
 	// was substituted, so the AU-12 event stays persistable but semantically
 	// corrected — an emitter regression signal that must stay observable
-	// (BR-AUDIT-005 corruption detectability, AU-3, SI-10).
+	// (corruption detectability, AU-3, SI-10).
 	AuditEnumFallbacks *prometheus.CounterVec
 }
 
@@ -253,9 +253,9 @@ func (r *Registry) Gather() ([]*dto.MetricFamily, error) {
 }
 
 // ObserveAuditEnumFallback increments the containment-fallback counter for
-// one fallback drained by the audit StoreAdapter (#2946). It deliberately
-// satisfies audit.EnumFallbackObserver structurally; the raw producer value
-// rides the adapter's log line, not this bounded-label metric.
+// one fallback drained by the audit StoreAdapter. It deliberately satisfies
+// audit.EnumFallbackObserver structurally; the raw producer value rides the
+// adapter's log line, not this bounded-label metric.
 func (r *Registry) ObserveAuditEnumFallback(site, field string) {
 	r.AuditEnumFallbacks.WithLabelValues(site, field).Inc()
 }

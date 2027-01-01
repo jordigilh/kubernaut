@@ -21,13 +21,12 @@ const (
 )
 
 // EnumFallbackObserver receives containment-fallback observations drained
-// by StoreAdapter.Emit after payload construction (#2946, BR-AUDIT-005,
-// AU-3, SI-10): each call means a producer value for a schema-required enum
-// field was missing or not an allowed member and the lineage default was
-// substituted (or the field skipped), keeping the AU-12 event persistable
-// but semantically corrected — an emitter regression that must stay
-// observable. metrics.Registry satisfies this structurally; a nil observer
-// means log-only.
+// by StoreAdapter.Emit after payload construction: each call means a
+// producer value for a schema-required enum field was missing or not an
+// allowed member and the lineage default was substituted (or the field
+// skipped), keeping the AU-12 event persistable but semantically corrected —
+// an emitter regression that must stay observable. metrics.Registry
+// satisfies this structurally; a nil observer means log-only.
 type EnumFallbackObserver interface {
 	ObserveAuditEnumFallback(site, field string)
 }
@@ -35,9 +34,9 @@ type EnumFallbackObserver interface {
 // StoreAdapterOption customizes a StoreAdapter at construction.
 type StoreAdapterOption func(*StoreAdapter)
 
-// WithEnumFallbackObserver wires the containment-fallback observer
-// (#2946): cmd/apifrontend passes the AF metrics.Registry, which satisfies
-// EnumFallbackObserver structurally.
+// WithEnumFallbackObserver wires the containment-fallback observer: the
+// production wiring (cmd/apifrontend) passes the AF metrics.Registry, which
+// satisfies EnumFallbackObserver structurally.
 func WithEnumFallbackObserver(o EnumFallbackObserver) StoreAdapterOption {
 	return func(a *StoreAdapter) { a.fallbackObserver = o }
 }
@@ -95,9 +94,9 @@ func (a *StoreAdapter) Emit(ctx context.Context, e *Event) {
 		req.ClusterID.SetTo(e.ClusterID)
 	}
 
-	// #2946: drain (and reset) whatever containment fallbacks the payload
-	// builders record for this event, on every return path — the fallback
-	// must stay observable even when the build or store call below fails.
+	// Drain (and reset) whatever containment fallbacks the payload builders
+	// record for this event, on every return path — the fallback must stay
+	// observable even when the build or store call below fails.
 	// req.CorrelationID is captured at defer time: the log line must join to
 	// the persisted event's correlation id, never re-derive it (a second
 	// correlationID(e) call would mint a fresh uuid for id-less events).
@@ -150,11 +149,11 @@ func detailInt(d map[string]string, key string) int {
 }
 
 // containmentFallback is one enum-containment fallback taken while building
-// an event's typed payload (#2946): the producer value for a field was
-// missing or not an allowed enum member, and the lineage default was
-// substituted (or the field skipped) to keep the AU-12 event persistable —
-// an emitter bug recorded as a semantically different value unless made
-// observable (BR-AUDIT-005 corruption detectability, AU-3, SI-10).
+// an event's typed payload: the producer value for a field was missing or
+// not an allowed enum member, and the lineage default was substituted (or
+// the field skipped) to keep the AU-12 event persistable — an emitter bug
+// recorded as a semantically different value unless made observable
+// (corruption detectability, AU-3, SI-10).
 type containmentFallback struct {
 	site  string
 	field string
@@ -171,9 +170,9 @@ const (
 )
 
 // recordContainmentFallback appends a containment-fallback observation to
-// the event (#2946). Deduplicated per (site, field, raw) within one event so
-// the envelope classifier and the payload builder normalizing the same
-// producer bug (e.g. tool_outcome, UT-AF-2930-011) count once.
+// the event. Deduplicated per (site, field, raw) within one event so the
+// envelope classifier and the payload builder normalizing the same producer
+// bug (e.g. tool_outcome) count once.
 func recordContainmentFallback(e *Event, site, field, raw string) {
 	for _, f := range e.containmentFallbacks {
 		if f.site == site && f.field == field && f.raw == raw {
@@ -184,11 +183,11 @@ func recordContainmentFallback(e *Event, site, field, raw string) {
 }
 
 // observeContainmentFallbacks drains the per-event containment-fallback
-// records (#2946): one log line (site, field, raw value, event type,
-// correlation id) and one observer increment per fallback. Draining rather
-// than just reading keeps a re-emitted *Event from double-counting; the
-// correlation id is the caller's req value so the log joins to the persisted
-// event instead of re-deriving (and re-generating) one.
+// records: one log line (site, field, raw value, event type, correlation
+// id) and one observer increment per fallback. Draining rather than just
+// reading keeps a re-emitted *Event from double-counting; the correlation
+// id is the caller's req value so the log joins to the persisted event
+// instead of re-deriving (and re-generating) one.
 func (a *StoreAdapter) observeContainmentFallbacks(e *Event, correlation string) {
 	fallbacks := e.containmentFallbacks
 	e.containmentFallbacks = nil
@@ -210,10 +209,9 @@ func (a *StoreAdapter) observeContainmentFallbacks(e *Event, correlation string)
 // consumers are schema-required fields, so a skipped field would drop the
 // AU-12 event at persist-path validation exactly like the bare cast;
 // validate-and-default per the ambiguityReasonValue DD-AF-012 precedent).
-// #2946 (BR-AUDIT-005, AU-3, SI-10): the default path records a
-// containment-fallback observation on the event so a producer bug stays
-// observable (log + af_audit_enum_fallback_total) instead of silently
-// persisting a semantically different value.
+// The default path records a containment-fallback observation on the event
+// so a producer bug stays observable (log + af_audit_enum_fallback_total)
+// instead of silently persisting a semantically different value.
 func detailEnum[E interface {
 	AllValues() []E
 	~string
@@ -384,9 +382,9 @@ const (
 )
 
 // consoleReadFailedState is the shared honest-degradation predicate for the
-// console read families that treat partial as a non-failure: #2749 paged
-// audit-lifecycle reads, #2757 case reads, #2766 verification reads, and
-// #2833 history reconstructions.
+// console read families that treat partial as a non-failure: paged
+// audit-lifecycle reads, case reads, verification reads, and history
+// reconstructions.
 func consoleReadFailedState(state string) bool {
 	return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
 }
@@ -400,7 +398,7 @@ func isConsoleReadFailure(e *Event) bool {
 		// success and empty are non-failure outcomes (truncated completeness
 		// rides the payload, not the state).
 		EventConsoleSessionTranscriptRead:
-		// #2946: state is computed per arm (never for non-console events) so
+		// state is computed per arm (never for non-console events) so
 		// consoleResultState's fallback observation only fires for events
 		// whose contract carries a result_state.
 		state := consoleResultState(e)
@@ -648,7 +646,7 @@ func buildSessionPhaseChangedPayload(e *Event) ogenclient.AuditEventRequestEvent
 	// Containment follows the ambiguityReasonValue precedent (DD-AF-012):
 	// the marker has no safe default semantic, so an out-of-contract value
 	// (including "") is skipped and the AU-12 event for the transition stays
-	// persistable. #2946: the skip is recorded so a producer bug does not
+	// persistable. The skip is recorded so a producer bug does not
 	// silently drop the degraded attribution from the stored trail.
 	if v, ok := d["degraded"]; ok {
 		switch ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v) {
@@ -1139,9 +1137,9 @@ func optionalConsoleClusterID(e *Event) ogenclient.NilString {
 func consoleResultState(e *Event) string {
 	state := detailStr(e.Detail, "result_state")
 	if state == "" {
-		// #2946 (BR-AUDIT-005, AU-3, SI-10): every console read emitter
-		// records an explicit result_state; an absent one is a producer bug
-		// and the unavailable default is recorded, never silent.
+		// every console read emitter records an explicit result_state; an
+		// absent one is a producer bug — the unavailable default is
+		// recorded, never silent.
 		recordContainmentFallback(e, containmentSiteConsoleResultState, "result_state", "")
 		return consoleResultStateUnavailable
 	}
@@ -1159,7 +1157,7 @@ func consoleResultState(e *Event) string {
 	case "success", "empty", "partial", "stale", consoleResultStateUnavailable, "forbidden", "not_found":
 		return state
 	default:
-		// #2946: same observability for an out-of-vocabulary value.
+		// same observability for an out-of-vocabulary value.
 		recordContainmentFallback(e, containmentSiteConsoleResultState, "result_state", state)
 		return consoleResultStateUnavailable
 	}
@@ -1212,9 +1210,8 @@ func buildSeverityTriageAmbiguousPayload(e *Event) ogenclient.AuditEventRequestE
 
 // ambiguityReasonValue maps the gate's reason string onto the OpenAPI enum,
 // defaulting to cluster_scoped_only (the DD-AF-012 lineage value) so an
-// unexpected value stays persistable. #2946 (BR-AUDIT-005, AU-3, SI-10): the
-// default path records a containment-fallback observation so the correction
-// is observable.
+// unexpected value stays persistable. The default path records a
+// containment-fallback observation so the correction is observable.
 func ambiguityReasonValue(e *Event) ogenclient.ApifrontendSeverityTriageAmbiguousPayloadAmbiguityReason {
 	reason := detailStr(e.Detail, "ambiguity_reason")
 	switch ogenclient.ApifrontendSeverityTriageAmbiguousPayloadAmbiguityReason(reason) {

@@ -15,9 +15,8 @@ import (
 )
 
 // validatingFallbackStore mirrors BufferedAuditStore's persist contract
-// (validatingStore lineage, #2749) for the #2946 wiring spec: every stored
-// event must pass ValidateAuditEventRequest against the embedded OpenAPI
-// spec copy.
+// (validatingStore lineage) for the wiring spec: every stored event must
+// pass ValidateAuditEventRequest against the embedded OpenAPI spec copy.
 type validatingFallbackStore struct {
 	stored []*ogenclient.AuditEventRequest
 }
@@ -40,7 +39,7 @@ var _ sharedaudit.AuditStore = (*validatingFallbackStore)(nil)
 // uses (metrics.NewRegistry → NewStoreAdapter(store, logger,
 // WithEnumFallbackObserver(reg))) — CHECKPOINT W wiring proof for the
 // af_audit_enum_fallback_total counter — while the event still persists
-// through the real persist-path validation (the #2930 contract).
+// through the real persist-path validation (the persist-not-drop contract).
 var _ = Describe("IT-AF-2946 enum fallback observability wiring", func() {
 	It("increments af_audit_enum_fallback_total on the AF registry when a producer value falls back", func() {
 		reg := metrics.NewRegistry()
