@@ -56,7 +56,7 @@ Side fix required by the observability: `isConsoleReadFailure` previously comput
   its runbook in this repo at `docs/operations/runbooks/apifrontend-audit-enum-fallback-runbook.md`.
   The original out-of-scope receipt ("requires a runbook_url in the external
   kubernaut-apifrontend repo") was wrong: that repository is archived; AF runbooks
-  live in this repo. Known residual, flagged for the owner: the 21 pre-existing
+  live in this repo. Known residual, flagged for the owner: the 17 pre-existing
   alerts in the fixture still carry runbook_url links into the archived repository —
   a sweep is a separate decision (each RB-AF-XXX document would need a home here
   first).
