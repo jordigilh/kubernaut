@@ -81,7 +81,7 @@ func NewRegistry() *Registry {
 }
 
 // newMetricsCollectors constructs all AF metric collectors (GA metric set:
-// 18 metrics requiring real-time aggregation or threshold-based alerting).
+// 19 metrics requiring real-time aggregation or threshold-based alerting).
 func newMetricsCollectors(reg *prometheus.Registry) *Registry {
 	r := &Registry{
 		registry: reg,
@@ -145,6 +145,11 @@ func newMetricsCollectors(reg *prometheus.Registry) *Registry {
 			Name:      "sessions_active",
 			Help:      "Number of currently active InvestigationSessions by phase.",
 		}, []string{"phase"}),
+		AuditEnumFallbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "af",
+			Name:      "audit_enum_fallback_total",
+			Help:      "Audit payload enum containment fallbacks (producer value missing or out of contract) by site and field (#2946).",
+		}, []string{"site", "field"}),
 	}
 	newA2ABridgeCollectors(r)
 	return r
@@ -188,11 +193,6 @@ func newA2ABridgeCollectors(r *Registry) {
 		Name:      "alert_investigation_validation_failures_total",
 		Help:      "Input validation failures for kubernaut_investigate_alert (#1372).",
 	}, []string{"reason"})
-	r.AuditEnumFallbacks = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "af",
-		Name:      "audit_enum_fallback_total",
-		Help:      "Audit payload enum containment fallbacks (producer value missing or out of contract) by site and field (#2946).",
-	}, []string{"site", "field"})
 }
 
 // registerAllCollectors registers every AF-specific collector in r against
