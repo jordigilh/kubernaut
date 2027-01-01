@@ -148,7 +148,7 @@ func newMetricsCollectors(reg *prometheus.Registry) *Registry {
 		AuditEnumFallbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "af",
 			Name:      "audit_enum_fallback_total",
-			Help:      "Audit payload enum containment fallbacks (producer value missing or out of contract) by site and field (#2946).",
+			Help:      "Audit payload containment fallbacks (producer value missing or out of contract, enum or numeric) by site and field (#2946, #2989).",
 		}, []string{"site", "field"}),
 	}
 	newA2ABridgeCollectors(r)

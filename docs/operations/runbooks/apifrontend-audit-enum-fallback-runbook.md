@@ -1,4 +1,4 @@
-# API Frontend — Audit Enum Containment Fallback Runbook
+# API Frontend — Audit Containment Fallback Runbook
 
 **Version**: v1.0
 **Last Updated**: 2027-01-01
@@ -10,8 +10,9 @@
 
 ## What this alert means
 
-A producer value for a **schema-required audit enum field** was missing or not an
-allowed enum member when the API Frontend built an event's typed audit payload. The
+A producer value for a **schema-required audit field** — an enum member or a
+numeric detail value — was missing or out of contract when the API Frontend
+built an event's typed audit payload. The
 adapter's containment logic substituted the lineage default (or skipped an optional
 marker) so the AU-12 event stayed persistable — but the stored audit record now
 carries a **semantically corrected value, not what the emitter actually produced**.
@@ -21,12 +22,23 @@ retyped without updating the payload schema, or an emission path stopped setting
 required key. All current producers write compile-time constants or typed values, so
 this alert can only fire on a code defect — never on user input.
 
+Known-firing series at deploy time (pre-existing producer bugs this observability
+surfaced, not regressions of the fallback machinery):
+
+- `detail_int`/`triage_duration_ms` — the launcher's triage.completed emitter never
+  sets the schema-required key (#2993). Every stored triage.completed event carries
+  a fabricated `triage_duration_ms: 0` until #2993 lands.
+- `detail_int`/`total_duration_ms` — session/statemachine.go omits the key when the
+  terminal-transition CRD re-read fails or the creation timestamp is zero (the error
+  is swallowed on that path); the stored 0 is fabricated there.
+
 Metric: `af_audit_enum_fallback_total{site, field}`, incremented once per event per
 distinct fallback (deduplicated within an event). Sites:
 
 | Site | Meaning | Default applied |
 |------|---------|-----------------|
 | `detail_enum` | One of the nine required enum payload fields (`join_mode`, `terminal_phase`, `triage_outcome`, `tool_outcome`, …) | Per-field lineage default (e.g. `terminal_phase` → `Failed`) |
+| `detail_int` | A numeric detail value was malformed, or a schema-required one was absent (`failure_count`, `total_duration_ms`, `triage_duration_ms`, `execution_duration_ms`, `workflow_count`); malformed optional counts (`total_events`, `event_count`) are observed too | `0` (or the field stays unset) |
 | `degraded_marker` | The session phase-change `degraded` marker was present but out of contract | Field skipped (left unset) |
 | `ambiguity_reason` | The severity-triage ambiguity reason was missing or unknown | `cluster_scoped_only` |
 | `console_result_state` | A console read's `result_state` was missing or outside the vocabulary | `unavailable` |
@@ -44,7 +56,7 @@ distinct fallback (deduplicated within an event). Sites:
    event:
 
    ```
-   audit enum containment fallback: producer value missing or out of contract, lineage default applied
+   audit containment fallback: producer value missing or out of contract, lineage default applied
    site=<site> field=<field> raw_value=<raw> event_type=<apifrontend.*> correlation_id=<id>
    ```
 
@@ -65,8 +77,8 @@ distinct fallback (deduplicated within an event). Sites:
 ## Remediation
 
 1. Fix the emitting constant or the missing emission key at its source (the
-   adapter's default is a backstop, not the contract — producers must write valid
-   enum members).
+   adapter's default is a backstop, not the contract — producers must write
+   valid enum members / parseable numbers).
 2. If the new producer value is legitimate (vocabulary extension), extend the
    OpenAPI enum in `api/openapi/data-storage-v1.yaml` FIRST — see the contract note
    on `consoleResultState` in `pkg/apifrontend/audit/store_adapter.go` for why

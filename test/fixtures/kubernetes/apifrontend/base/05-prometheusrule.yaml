@@ -197,8 +197,8 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: "Audit enum containment fallback detected ({{ $labels.site }}/{{ $labels.field }})"
-            description: "A producer value for a schema-required audit enum field was missing or not an allowed member, and the lineage default was substituted. The AU-12 event persists but is semantically corrected — an emitter regression is corrupting the audit trail. This is a programming error that must be investigated immediately."
+            summary: "Audit containment fallback detected ({{ $labels.site }}/{{ $labels.field }})"
+            description: "A producer value for a schema-required audit field (enum member or numeric detail) was missing or out of contract, and the lineage default was substituted (or the field skipped). The AU-12 event persists but is semantically corrected — an emitter regression is corrupting the audit trail. This is a programming error that must be investigated immediately."
             runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/apifrontend-audit-enum-fallback-runbook.md"
 
     - name: apifrontend.ratelimit
