@@ -25,15 +25,18 @@
    events are under `.data[]`; the API paginates at 50 by default — follow
    `pagination.has_more` until the window is covered, then count):
    ```bash
-   kubectl -n kubernaut-system port-forward deploy/data-storage-service 8080:8080 &
+   kubectl -n kubernaut-system port-forward svc/data-storage-service 8080:8080 &
    TOKEN=$(kubectl -n kubernaut-system create-token <sa-with-audit-read> --duration=10m)
    # Pin ABSOLUTE window bounds and reuse them for every page — a relative
    # since=1h is recomputed per request, so pages drift mid-storm and counts
-   # double-count or miss events
+   # double-count or miss events. --resolve keeps the TLS hostname check
+   # passing (the DS cert's SANs name the service, not localhost)
    SINCE=<RFC3339 window start, e.g. 2027-01-01T19:00:00Z>
    UNTIL=<RFC3339 window end, e.g. 2027-01-01T20:00:00Z>
-   fetch() { curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
-     "https://localhost:8080/api/v1/audit/events?event_type=apifrontend.ratelimit.denied&since=$SINCE&until=$UNTIL&offset=$1"; }
+   fetch() { curl -s --cacert <inter-service-ca> \
+     --resolve data-storage-service.kubernaut-system.svc:8080:127.0.0.1 \
+     -H "Authorization: Bearer $TOKEN" \
+     "https://data-storage-service.kubernaut-system.svc:8080/api/v1/audit/events?event_type=apifrontend.ratelimit.denied&since=$SINCE&until=$UNTIL&offset=$1"; }
    OFF=0
    while :; do
      PAGE=$(fetch $OFF)
@@ -42,6 +45,9 @@
      [ "$(jq -r '.pagination.has_more' <<<"$PAGE")" = true ] || break
    done | jq -s '[.[].data[] | .actor_ip] | group_by(.) | map({ip: .[0], count: length}) | sort_by(-.count) | .[0:10]'
    ```
+   (the audit pipeline is async — late arrivals shift offset pages while
+   ingestion is ongoing, so treat these counts as approximate during the
+   incident; re-run after ingestion settles for authoritative numbers)
    CAVEAT: user-tier denials use the same event type and also carry an
    actor IP, and the payload does not record the tier (the `limit_type`
    field is not populated by the emitters — see the follow-up issue) —

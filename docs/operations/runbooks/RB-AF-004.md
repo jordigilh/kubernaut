@@ -52,14 +52,18 @@
    "single user"). The audit query API paginates (default page size 50) —
    follow `pagination.has_more` until the window is covered:
    ```bash
-   kubectl -n kubernaut-system port-forward deploy/data-storage-service 8080:8080 &
+   kubectl -n kubernaut-system port-forward svc/data-storage-service 8080:8080 &
    TOKEN=$(kubectl -n kubernaut-system create-token <sa-with-audit-read> --duration=10m)
    # Pin ABSOLUTE window bounds and reuse them for every page — a relative
-   # since=1h is recomputed per request, shifting the pages mid-incident
+   # since=1h is recomputed per request, shifting the pages mid-incident.
+   # --resolve makes the TLS hostname check pass: the DS certificate's SANs
+   # name the service, not localhost
    SINCE=<RFC3339 window start, e.g. 2027-01-01T19:00:00Z>
    UNTIL=<RFC3339 window end, e.g. 2027-01-01T20:00:00Z>
-   fetch() { curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
-     "https://localhost:8080/api/v1/audit/events?event_type=apifrontend.auth.failure&since=$SINCE&until=$UNTIL&offset=$1"; }
+   fetch() { curl -s --cacert <inter-service-ca> \
+     --resolve data-storage-service.kubernaut-system.svc:8080:127.0.0.1 \
+     -H "Authorization: Bearer $TOKEN" \
+     "https://data-storage-service.kubernaut-system.svc:8080/api/v1/audit/events?event_type=apifrontend.auth.failure&since=$SINCE&until=$UNTIL&offset=$1"; }
    OFF=0
    while :; do
      PAGE=$(fetch $OFF)
@@ -70,8 +74,11 @@
    ```
    (query parameters per the DataStorage audit API: `event_type`, `since`,
    `until`, `event_outcome`, `correlation_id`, `limit`, `offset` — absolute
-   RFC3339 bounds recommended; note the audit pipeline is async, so events
-   can arrive slightly after the incident)
+   RFC3339 bounds recommended). The audit pipeline is ASYNC (buffered
+   store): late-arriving events shift offset-based pages while ingestion
+   is ongoing, so these pages are a best-effort snapshot — treat the
+   results as approximate during the incident and re-run the query after
+   ingestion settles for the authoritative counts.
    ```promql
    # metric-side confirmation of the 401 share:
    sum(rate(af_http_requests_total{status="401"}[5m])) / sum(rate(af_http_requests_total[5m]))
