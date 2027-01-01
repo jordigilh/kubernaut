@@ -1,6 +1,6 @@
 # Test plan for Kubernaut Agent on Amazon Bedrock
 
-TP-1582-v1.1 follows the [IEEE 829 hybrid template](../TEST_PLAN_TEMPLATE.md).
+TP-1582-v1.2 follows the [IEEE 829 hybrid template](../TEST_PLAN_TEMPLATE.md).
 BumaldaOverTheWater94, 2026-12-29, branch `BumaldaOverTheWater94/bedrock`.
 
 ## 1. Introduction
@@ -77,9 +77,9 @@ existing investigation audit tests. CC8.1 covers this change's review.
 | IT-KA-1582-003 | Both Chat routes carry the key to the correct URL and decode provider responses | Yes |
 | UT-KA-1582-005 | Stream deltas form one complete final message and a truncated stream fails | Yes |
 | IT-KA-1582-004 | Mantle accepts a final usage frame after a model finish. Runtime still requires the transport terminator | Yes |
-| UT-KA-1582-006 | Bedrock turn validation rejects a mismatched finish, duplicate call IDs, malformed arguments and tools outside this turn | Yes |
+| UT-KA-1582-006 | Reject malformed or multiple JSON values, fractional arguments for integer fields, mismatched finishes, duplicate IDs and unoffered tools | Yes |
 | IT-KA-1582-005 | The actual agent executes both valid calls once and executes neither when the second is invalid | Yes |
-| IT-KA-1582-006 | A missing Claude stop, a Chat service error or a changed tool identity blocks stream completion | Yes |
+| IT-KA-1582-006 | Reject incomplete Claude input before SDK normalization, missing stops, mixed Chat choices, service errors and changed tool IDs | Yes |
 | UT-KA-1582-007 | The Claude thinking budget allows room for the answer and honors an explicit cap | Yes |
 | IT-KA-1582-007 | Resolved thinking and runtime temperature produce valid signed requests in both modes | Yes |
 | UT-KA-1582-008 | All seven noncommercial partition families are excluded. Diagnostics identify the affected profile once. | Yes |
@@ -235,3 +235,14 @@ adds UT-010 and IT-012/013. Exercise regular and streamed calls, a valid
 first tool and an invalid sibling, and a second turn containing a tool
 result. Check the actual request after SDK serialization. Verify that
 a schema error prevents network access, callbacks and retries.
+
+The December 30 review extends UT-006 and IT-006/009. A live numeric
+tool call on both Chat endpoints carried choice zero in every frame
+with a choice. Usage-only frames had no active choice. Claude started
+with an empty input object and delivered the input through four deltas.
+Compare the offer and the returned arguments. Retain initial input
+when no deltas follow. Reject mixed sources, unindexed deltas, broken
+blocks, mixed choices and invalid siblings before returning a tool or
+signaling completion.
+Confirm that a billing error stops after one request and that throttling,
+timeouts and service failures retain the retry policy.

@@ -335,7 +335,10 @@ func (c *Client) Chat(ctx context.Context, req llm.ChatRequest) (llm.ChatRespons
 	return c.checkedResponse(msg, schemas)
 }
 
-const assistantRole = "assistant"
+const (
+	assistantRole = "assistant"
+	toolUse       = "tool_use"
+)
 
 func (c *Client) checkedResponse(msg *anthropic.Message, schemas llm.BedrockToolSchemas) (llm.ChatResponse, error) {
 	reply := c.mapResponse(msg)
@@ -369,10 +372,13 @@ func (c *Client) classifyErr(err error) error {
 			switch code := apiErr.Type(); code {
 			case "validationException", anthropic.ErrorTypeInvalidRequestError,
 				anthropic.ErrorTypeAuthenticationError, anthropic.ErrorTypePermissionError,
-				anthropic.ErrorTypeNotFoundError:
+				anthropic.ErrorTypeNotFoundError, anthropic.ErrorTypeBillingError:
 				return llm.MarkNonRetryable(fmt.Errorf("anthropicfamily: Bedrock provider stream error (%s)", code))
+			default:
+				// Rate limits, timeouts, overloads, API errors and unknown
+				// AWS exceptions follow the existing retry policy.
+				return errors.New("anthropicfamily: Bedrock provider stream error")
 			}
-			return errors.New("anthropicfamily: Bedrock provider stream error")
 		}
 		err = fmt.Errorf("anthropicfamily: Bedrock request failed (HTTP %d)", apiErr.StatusCode)
 	}
@@ -634,7 +640,7 @@ func (c *Client) mapResponse(msg *anthropic.Message) llm.ChatResponse {
 		switch block.Type {
 		case "text":
 			textParts = append(textParts, block.Text)
-		case "tool_use":
+		case toolUse:
 			tu := block.AsToolUse()
 			resp.ToolCalls = append(resp.ToolCalls, llm.ToolCall{
 				ID:        tu.ID,
@@ -669,7 +675,7 @@ func normalizeAnthropicStopReason(raw string) string {
 		return llm.FinishReasonStop
 	case "max_tokens":
 		return llm.FinishReasonLength
-	case "tool_use":
+	case toolUse:
 		return llm.FinishReasonToolCalls
 	default:
 		if raw != "" {
@@ -722,28 +728,59 @@ func safeWithGoogleAuth(ctx context.Context, location, project string) (opt opti
 // The SDK accumulates a stop reason before the final Bedrock frame and
 // refreshes unfinished blocks on message_stop. Check both boundaries.
 type bedrockStream struct {
-	open    map[int64]bool
+	open    map[int64]int // total raw argument bytes received per open block
 	stopped bool
 }
 
-func (s *bedrockStream) accept(event anthropic.MessageStreamEventUnion) bool {
+func validBedrockBlock(block *anthropic.ContentBlockUnion, received int) bool {
+	if block.Type != toolUse {
+		return true
+	}
+	// At block stop the SDK replaces malformed input with {}. Check it
+	// first. A later fragment can also overwrite an earlier {}. Account
+	// for all delta bytes, without buffering the argument a second time.
+	return json.Valid(block.Input) && (received == 0 || received == len(block.Input))
+}
+
+func (s *bedrockStream) acceptBlock(acc *anthropic.Message, event anthropic.MessageStreamEventUnion) bool {
+	index := event.Index
+	if !event.JSON.Index.Valid() || index < 0 {
+		return false
+	}
+	if event.Type == "content_block_start" {
+		s.open[index] = 0 // The SDK rejects duplicate starts and gaps.
+		return true
+	}
+	received, open := s.open[index]
+	if !open || index >= int64(len(acc.Content)) {
+		return false
+	}
+	block := &acc.Content[index]
+	if event.Type == "content_block_stop" {
+		delete(s.open, index)
+		return validBedrockBlock(block, received)
+	}
+	if block.Type != toolUse {
+		return event.Delta.Type != "input_json_delta"
+	}
+	if event.Delta.Type != "input_json_delta" || !event.Delta.JSON.PartialJSON.Valid() {
+		return false
+	}
+	s.open[index] += len(event.Delta.PartialJSON)
+	return true
+}
+
+func (s *bedrockStream) accept(acc *anthropic.Message, event anthropic.MessageStreamEventUnion) bool {
 	if event.Type == "message_start" && s.open == nil && event.Message.Role == assistantRole {
-		s.open = make(map[int64]bool)
+		s.open = make(map[int64]int)
 		return true
 	}
 	if s.open == nil || s.stopped {
 		return false
 	}
 	switch event.Type {
-	case "content_block_start":
-		s.open[event.Index] = true // The SDK also checks for duplicate starts.
-	case "content_block_delta":
-		return s.open[event.Index]
-	case "content_block_stop":
-		if !s.open[event.Index] {
-			return false
-		}
-		delete(s.open, event.Index)
+	case "content_block_start", "content_block_delta", "content_block_stop":
+		return s.acceptBlock(acc, event)
 	case "message_delta":
 		return len(s.open) == 0
 	case "message_stop":
@@ -753,11 +790,10 @@ func (s *bedrockStream) accept(event anthropic.MessageStreamEventUnion) bool {
 		// Unknown events fail permanently by design. The SDK handles ping and error before this guard.
 		return false
 	}
-	return true
 }
 
 func (c *Client) accumulateEvent(acc *anthropic.Message, guard *bedrockStream, event anthropic.MessageStreamEventUnion) error {
-	if c.bedrock && !guard.accept(event) {
+	if c.bedrock && !guard.accept(acc, event) {
 		return llm.MarkNonRetryable(errors.New("bedrock: invalid Claude stream event order"))
 	}
 	if err := acc.Accumulate(event); err != nil {

@@ -108,6 +108,7 @@ type chatCompletionChunk struct {
 }
 
 type chatCompletionChunkChoice struct {
+	Index        json.RawMessage          `json:"index"`
 	Delta        chatCompletionChunkDelta `json:"delta"`
 	FinishReason *string                  `json:"finish_reason"`
 }
@@ -210,7 +211,9 @@ func (t *streamTerminal) checkBedrockChunk(chunk *chatCompletionChunk, calls map
 		t.usageTrailer = t.pending != nil
 		return nil
 	}
-	if len(chunk.Choices) != 1 || t.pending != nil {
+	// Only the Bedrock route requires an explicit choice zero. Keep
+	// other providers' index representations opaque.
+	if len(chunk.Choices) != 1 || string(chunk.Choices[0].Index) != "0" || t.pending != nil {
 		return invalidBedrockResponse("unexpected stream choice")
 	}
 	delta := chunk.Choices[0].Delta
