@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/config"
+	pkgconfig "github.com/jordigilh/kubernaut/pkg/kubernautagent/config"
 	"github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
@@ -47,7 +48,7 @@ func resolveBedrock1582(cfg types.LLMConfig) error {
 var _ = Describe("BR-AI-086, BR-AI-090 Bedrock profile resolution", func() {
 	DescribeTable("UT-KA-1582-001 accepts only exact tested model IDs", func(model, auth string, valid bool) {
 		cfg := bedrockProfile1582(model, auth)
-		if auth == "apiKey" {
+		if auth == pkgconfig.BedrockAuthAPIKey {
 			cfg.APIKey = "selected"
 		}
 		if valid {
@@ -57,19 +58,22 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock profile resolution", func() {
 		}
 		// The API Frontend shares the type but has no Bedrock builder.
 		Expect(cfg.Validate("agent.llm")).To(HaveOccurred())
-	}, Entry("Claude", claude1582, "iam", true), Entry("Runtime", runtime1582, "apiKey", true), Entry("Mantle", mantle1582, "apiKey", true),
-		Entry("unsupported geographic prefix", "eu."+claude1582[3:], "iam", false),
-		Entry("legacy model", "anthropic.claude-v2", "iam", false),
-		Entry("similar prefix", runtime1582+"-other", "apiKey", false),
-		Entry("unknown model", "model.invalid", "apiKey", false),
+	},
+		Entry("Claude", claude1582, pkgconfig.BedrockAuthIAM, true),
+		Entry("Runtime", runtime1582, pkgconfig.BedrockAuthAPIKey, true),
+		Entry("Mantle", mantle1582, pkgconfig.BedrockAuthAPIKey, true),
+		Entry("unsupported geographic prefix", "eu."+claude1582[3:], pkgconfig.BedrockAuthIAM, false),
+		Entry("legacy model", "anthropic.claude-v2", pkgconfig.BedrockAuthIAM, false),
+		Entry("similar prefix", runtime1582+"-other", pkgconfig.BedrockAuthAPIKey, false),
+		Entry("unknown model", "model.invalid", pkgconfig.BedrockAuthAPIKey, false),
 	)
 	DescribeTable("UT-KA-1582-002 rejects missing or malformed regions", func(region string) {
-		cfg := bedrockProfile1582(claude1582, "iam")
+		cfg := bedrockProfile1582(claude1582, pkgconfig.BedrockAuthIAM)
 		cfg.BedrockRegion = region
 		Expect(resolveBedrock1582(cfg)).To(MatchError(ContainSubstring("bedrockRegion")))
 	}, Entry("missing", ""), Entry("path", "us-east-1/path"), Entry("host", "us-east-1.invalid"), Entry("spaces", "us east 1"))
 	It("UT-KA-1582-002 refuses a custom destination and Azure routing", func() {
-		cfg := bedrockProfile1582(claude1582, "iam")
+		cfg := bedrockProfile1582(claude1582, pkgconfig.BedrockAuthIAM)
 		cfg.Endpoint = "https://other.invalid"
 		Expect(resolveBedrock1582(cfg)).To(MatchError(ContainSubstring("endpoint")))
 		cfg.Endpoint = ""
@@ -78,11 +82,11 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock profile resolution", func() {
 	})
 	It("UT-KA-1582-003 never infers IAM or substitutes another credential", func() {
 		Expect(resolveBedrock1582(bedrockProfile1582(claude1582, ""))).To(MatchError(ContainSubstring("bedrockAuth")))
-		Expect(resolveBedrock1582(bedrockProfile1582(runtime1582, "iam"))).To(MatchError(ContainSubstring("bedrockAuth")))
-		cfg := bedrockProfile1582(claude1582, "iam")
+		Expect(resolveBedrock1582(bedrockProfile1582(runtime1582, pkgconfig.BedrockAuthIAM))).To(MatchError(ContainSubstring("bedrockAuth")))
+		cfg := bedrockProfile1582(claude1582, pkgconfig.BedrockAuthIAM)
 		cfg.APIKeyFile = writeResolutionSecret("conflicting")
 		Expect(resolveBedrock1582(cfg)).To(MatchError(ContainSubstring("apiKeyFile")))
-		keyCfg := bedrockProfile1582(mantle1582, "apiKey")
+		keyCfg := bedrockProfile1582(mantle1582, pkgconfig.BedrockAuthAPIKey)
 		Expect(resolveBedrock1582(keyCfg)).To(MatchError(ContainSubstring("apiKeyFile")))
 		keyCfg.APIKeyFile = writeResolutionSecret("  ")
 		Expect(resolveBedrock1582(keyCfg)).To(MatchError(ContainSubstring("empty")))
@@ -93,13 +97,26 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock profile resolution", func() {
 		keyCfg.CustomHeaders = []types.LLMHeaderDef{{Name: "aUtHoRiZaTiOn", Value: "Bearer other"}}
 		Expect(resolveBedrock1582(keyCfg)).To(MatchError(ContainSubstring("customHeaders")))
 	})
+	DescribeTable("UT-KA-1582-010 identifies both key sources when IAM forbids credentials", func(file bool) {
+		cfg := bedrockProfile1582(claude1582, pkgconfig.BedrockAuthIAM)
+		rt := config.LLMRuntimeConfig{}
+		if file {
+			rt.APIKeyFile = writeResolutionSecret("fixture-private-value")
+		} else {
+			// APIKey is an in-memory field, never a YAML credential.
+			rt.APIKey = "fixture-private-value"
+		}
+		_, err := config.ResolveEffectiveLLM(cfg, rt, nil, "ai.llm")
+		Expect(err).To(MatchError("ai.llm: bedrock Claude requires bedrockAuth: iam with no apiKey or apiKeyFile"))
+	}, Entry("in-memory key", false), Entry("file reference", true))
+
 	DescribeTable("UT-KA-1582-007 rejects invalid manual Claude budgets before any request", func(budget int) {
-		cfg := bedrockProfile1582(claude1582, "iam")
+		cfg := bedrockProfile1582(claude1582, pkgconfig.BedrockAuthIAM)
 		cfg.Reasoning = &types.LLMReasoningConfig{Enabled: true, BudgetTokens: budget}
 		Expect(resolveBedrock1582(cfg)).To(MatchError(ContainSubstring("budgetTokens")))
 	}, Entry("negative", -1), Entry("below minimum", 1023), Entry("no reply space", 64000))
 	DescribeTable("UT-KA-1582-008 limits dispatch to commercial AWS regions", func(region string, allowed bool) {
-		cfg := bedrockProfile1582(mantle1582, "apiKey")
+		cfg := bedrockProfile1582(mantle1582, pkgconfig.BedrockAuthAPIKey)
 		cfg.APIKey = "selected"
 		cfg.BedrockRegion = region
 		err := resolveBedrock1582(cfg)
@@ -117,7 +134,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock profile resolution", func() {
 		Entry("ISO-F", "us-isof-south-1", false), Entry("unknown prefix", "zz-east-1", false),
 	)
 	It("UT-KA-1582-008 identifies each invalid profile once", func() {
-		cfg := bedrockProfile1582(claude1582, "iam")
+		cfg := bedrockProfile1582(claude1582, pkgconfig.BedrockAuthIAM)
 		cfg.BedrockRegion = ""
 		rt := config.LLMRuntimeConfig{Model: claude1582, PhaseModels: map[string]*types.LLMConfig{"rca": &cfg}}
 		for _, prefix := range []string{"ai.llm", "ai.alignmentCheck.llm", `phaseModels["rca"]`} {
@@ -128,7 +145,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock profile resolution", func() {
 		Expect(rt.Validate("bedrock")).To(MatchError(ContainSubstring(`phaseModels["rca"]`)))
 	})
 	DescribeTable("UT-KA-1582-007 reserves room for an ordinary answer on every profile", func(budget int, valid bool) {
-		cfg := bedrockProfile1582(claude1582, "iam")
+		cfg := bedrockProfile1582(claude1582, pkgconfig.BedrockAuthIAM)
 		cfg.Reasoning = &types.LLMReasoningConfig{Enabled: true, BudgetTokens: budget}
 		rt := config.LLMRuntimeConfig{Model: claude1582, PhaseModels: map[string]*types.LLMConfig{"rca": &cfg}}
 		_, alignmentErr := config.ResolveEffectiveLLM(types.LLMConfig{}, rt, &cfg, "ai.alignmentCheck.llm")
@@ -141,9 +158,9 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock profile resolution", func() {
 		}
 	}, Entry("one reply token", 21332, true), Entry("no reply token", 21333, false), Entry("streaming-only", 63000, false))
 	It("UT-KA-1582-004 validates sibling profiles independently including transport and reasoning", func() {
-		base := bedrockProfile1582(mantle1582, "apiKey")
+		base := bedrockProfile1582(mantle1582, pkgconfig.BedrockAuthAPIKey)
 		base.APIKeyFile = writeResolutionSecret("base")
-		sibling := bedrockProfile1582(claude1582, "iam")
+		sibling := bedrockProfile1582(claude1582, pkgconfig.BedrockAuthIAM)
 		rt := config.LLMRuntimeConfig{Model: mantle1582, PhaseModels: map[string]*types.LLMConfig{"rca": &sibling}}
 		Expect(rt.Validate(base.Provider)).To(Succeed())
 		profile, err := config.ResolveEffectiveLLM(base, rt, &sibling, "phaseModels.rca")

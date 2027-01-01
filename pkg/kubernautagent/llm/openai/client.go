@@ -135,20 +135,24 @@ func New(model, endpoint, apiKey string, opts ...Option) *Client {
 // Chat translates a Kubernaut ChatRequest to the shared Request, calls the
 // shared client, and maps the response back.
 func (c *Client) Chat(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
-	resp, err := c.client.Chat(ctx, c.buildRequest(req))
+	request, schemas, err := c.buildRequest(req)
+	if err != nil {
+		return llm.ChatResponse{}, err
+	}
+	resp, err := c.client.Chat(ctx, request)
 	if err != nil {
 		return llm.ChatResponse{}, classifyErr(err)
 	}
-	return c.checkedResponse(resp, req.Tools)
+	return c.checkedResponse(resp, schemas)
 }
 
-func (c *Client) checkedResponse(resp *openaicompat.Response, tools []llm.ToolDefinition) (llm.ChatResponse, error) {
+func (c *Client) checkedResponse(resp *openaicompat.Response, schemas llm.BedrockToolSchemas) (llm.ChatResponse, error) {
 	reply := convertResponse(resp)
 	if c.bedrock {
 		if resp.FinishReason == "" {
 			return llm.ChatResponse{}, llm.MarkNonRetryable(errors.New("bedrock response missing finish reason"))
 		}
-		return llm.CheckToolTurn(reply, tools)
+		return llm.CheckToolTurn(reply, schemas)
 	}
 	return reply, nil
 }
@@ -178,14 +182,18 @@ func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, callback f
 	var final llm.ChatResponse
 	var callbackErr error
 
-	err := c.client.StreamChat(ctx, c.buildRequest(req), func(ev openaicompat.StreamEvent) bool {
+	request, schemas, err := c.buildRequest(req)
+	if err != nil {
+		return llm.ChatResponse{}, err
+	}
+	err = c.client.StreamChat(ctx, request, func(ev openaicompat.StreamEvent) bool {
 		if ev.Delta != "" {
 			if callbackErr = callback(llm.ChatStreamEvent{Delta: ev.Delta}); callbackErr != nil {
 				return false
 			}
 		}
 		if ev.Done && ev.Final != nil {
-			final, callbackErr = c.checkedResponse(ev.Final, req.Tools)
+			final, callbackErr = c.checkedResponse(ev.Final, schemas)
 			if callbackErr != nil {
 				return false
 			}
@@ -210,7 +218,15 @@ func (c *Client) Close() error { return nil }
 var _ llm.Client = (*Client)(nil)
 
 // buildRequest translates a Kubernaut ChatRequest into the shared Request.
-func (c *Client) buildRequest(req llm.ChatRequest) openaicompat.Request {
+func (c *Client) buildRequest(req llm.ChatRequest) (openaicompat.Request, llm.BedrockToolSchemas, error) {
+	var schemas llm.BedrockToolSchemas
+	if c.bedrock && len(req.Tools) > 0 {
+		var err error
+		schemas, err = llm.ResolveBedrockTools(req.Tools)
+		if err != nil {
+			return openaicompat.Request{}, nil, err
+		}
+	}
 	out := openaicompat.Request{
 		ReasoningMode: c.reasoningMode,
 		MaxTokens:     req.Options.MaxTokens,
@@ -223,6 +239,9 @@ func (c *Client) buildRequest(req llm.ChatRequest) openaicompat.Request {
 		out.Messages = append(out.Messages, convertMessage(m))
 	}
 	for _, td := range req.Tools {
+		if c.bedrock {
+			td.Parameters = td.BedrockInputSchema()
+		}
 		out.Tools = append(out.Tools, openaicompat.ToolDefinition{
 			Name:        td.Name,
 			Description: td.Description,
@@ -241,7 +260,7 @@ func (c *Client) buildRequest(req llm.ChatRequest) openaicompat.Request {
 		out.Effort = reasoning.Effort
 		out.EffortDialect = c.effortDialect
 	}
-	return out
+	return out, schemas, nil
 }
 
 // convertMessage translates a Kubernaut Message into the shared Message,

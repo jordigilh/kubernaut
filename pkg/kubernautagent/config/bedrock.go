@@ -113,7 +113,7 @@ func ValidateBedrockProfile(cfg types.LLMConfig) (BedrockRoute, error) {
 	switch cfg.Model {
 	case "us.anthropic.claude-haiku-4-5-20251001-v1:0":
 		if cfg.BedrockAuth != BedrockAuthIAM || cfg.APIKey != "" || cfg.APIKeyFile != "" {
-			return BedrockRoute{}, fmt.Errorf("bedrock Claude requires bedrockAuth: iam with no apiKeyFile")
+			return BedrockRoute{}, fmt.Errorf("bedrock Claude requires bedrockAuth: iam with no apiKey or apiKeyFile")
 		}
 		if cfg.Reasoning != nil && cfg.Reasoning.Enabled {
 			if err := ValidateBedrockThinkingBudget(cfg.Reasoning.BudgetTokens, false); err != nil {

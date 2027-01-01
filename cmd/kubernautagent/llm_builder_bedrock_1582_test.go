@@ -39,6 +39,7 @@ import (
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/prompt"
 	pkgconfig "github.com/jordigilh/kubernaut/pkg/kubernautagent/config"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/llm"
+	"github.com/jordigilh/kubernaut/pkg/kubernautagent/tools/alertmanager"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/tools/registry"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 	"github.com/jordigilh/kubernaut/pkg/shared/backoff"
@@ -81,12 +82,23 @@ func claudeToolStream1582(mode string) *http.Response {
 		role = "user"
 	}
 	emit(fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_test","type":"message","role":%q,"content":[],"stop_reason":null,"usage":{"input_tokens":9,"output_tokens":1}}}`, role))
-	if mode == "refusal" {
+	if code, ok := strings.CutPrefix(mode, "exception:"); ok {
+		msg := eventstream.Message{Payload: []byte(`{"message":"fixture-private-value"}`)}
+		msg.Headers.Set(":message-type", eventstream.StringValue("exception"))
+		msg.Headers.Set(":exception-type", eventstream.StringValue(code))
+		msg.Headers.Set(":content-type", eventstream.StringValue("application/json"))
+		Expect(encoder.Encode(&body, msg)).To(Succeed())
+	} else if code, ok := strings.CutPrefix(mode, "error:"); ok {
+		emit(fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"fixture-private-value"}}`, code))
+	} else if mode == "refusal" {
 		emit(`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null},"usage":{"output_tokens":2}}`)
 		emit(`{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":9,"outputTokenCount":2}}`)
 	} else {
 		emit(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"first","name":"ping","input":{}}}`)
 		emit(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}`)
+		if mode == "unknown event" {
+			emit(`{"type":"future_event","data":"fixture-private-value"}`)
+		}
 		if mode != "open block" {
 			emit(`{"type":"content_block_stop","index":0}`)
 		}
@@ -100,12 +112,59 @@ func claudeToolStream1582(mode string) *http.Response {
 	return resp
 }
 
+func bedrockTestClient1582(ctx context.Context, model string) llm.Client {
+	auth := pkgconfig.BedrockAuthAPIKey
+	if model == bedrockClaude1582 {
+		auth = pkgconfig.BedrockAuthIAM
+	}
+	cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm: {provider: bedrock, model: %q, bedrockAuth: %q, bedrockRegion: us-east-1}\n", model, auth))
+	Expect(err).NotTo(HaveOccurred())
+	if auth == pkgconfig.BedrockAuthAPIKey {
+		cfg.AI.LLM.APIKey = bedrockKey1582
+	}
+	client, err := buildLLMClientFromConfig(ctx, cfg.AI.LLM)
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(client.Close)
+	return client
+}
+
+func checkBedrockToolSchemas1582(r *http.Request, model string, offered []llm.ToolDefinition) json.RawMessage {
+	GinkgoHelper()
+	var body struct {
+		Tools []struct {
+			Name     string
+			Schema   json.RawMessage `json:"input_schema"`
+			Function struct {
+				Name       string
+				Parameters json.RawMessage
+			}
+		}
+		Messages []json.RawMessage
+	}
+	Expect(json.NewDecoder(r.Body).Decode(&body)).To(Succeed())
+	Expect(body.Tools).To(HaveLen(len(offered)))
+	for i, tool := range body.Tools {
+		name, schema := tool.Function.Name, tool.Function.Parameters
+		if model == bedrockClaude1582 {
+			name, schema = tool.Name, tool.Schema
+		}
+		Expect(name).To(Equal(offered[i].Name))
+		expected := offered[i].Parameters
+		if len(expected) == 0 {
+			expected = json.RawMessage(`{"type":"object","properties":{}}`)
+		}
+		Expect(schema).To(MatchJSON(expected), name)
+	}
+	Expect(body.Messages).NotTo(BeEmpty())
+	return body.Messages[len(body.Messages)-1]
+}
+
 type bedrockRecordingTool struct{ calls atomic.Int32 }
 
 func (*bedrockRecordingTool) Name() string        { return "lookup" }
 func (*bedrockRecordingTool) Description() string { return "Look up a synthetic city" }
 func (*bedrockRecordingTool) Parameters() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}`)
 }
 func (t *bedrockRecordingTool) Execute(context.Context, json.RawMessage) (string, error) {
 	t.calls.Add(1)
@@ -175,6 +234,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		},
 		Entry("two valid calls", "two", "lookup", `{"city":"Paris"}`, "tool_calls", int32(2)),
 		Entry("unknown sibling", "two", "unavailable", "{}", "tool_calls", int32(0)),
+		Entry("unexpected sibling argument", "two", "lookup", `{"city":"Paris","other":true}`, "tool_calls", int32(0)),
 		Entry("required argument missing", "two", "lookup", "{}", "tool_calls", int32(0)),
 		Entry("broken arguments", "two", "lookup", "{", "tool_calls", int32(0)),
 		Entry("duplicate call ID", "one", "lookup", `{"city":"Paris"}`, "tool_calls", int32(0)),
@@ -188,15 +248,6 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 	)
 	DescribeTable("IT-KA-1582-006, UT-KA-1582-006 checks full and streamed tool handoff before returning the turn",
 		func(ctx SpecContext, model, body string, stream, valid bool) {
-			auth := pkgconfig.BedrockAuthAPIKey
-			if model == bedrockClaude1582 {
-				auth = pkgconfig.BedrockAuthIAM
-			}
-			cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm: {provider: bedrock, model: %q, bedrockAuth: %q, bedrockRegion: us-east-1}\n", model, auth))
-			Expect(err).NotTo(HaveOccurred())
-			if auth == pkgconfig.BedrockAuthAPIKey {
-				cfg.AI.LLM.APIKey = bedrockKey1582
-			}
 			http.DefaultTransport = bedrockPeer(func(r *http.Request) (*http.Response, error) {
 				if stream && model == bedrockClaude1582 {
 					Expect(r.URL.Path).To(Equal("/model/" + model + "/invoke-with-response-stream"))
@@ -209,9 +260,8 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 				}
 				return bedrockReply(body), nil
 			})
-			c, err := buildLLMClientFromConfig(ctx, cfg.AI.LLM)
-			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(c.Close)
+			c := bedrockTestClient1582(ctx, model)
+			var err error
 			req := helloChatRequest()
 			req.Tools = []llm.ToolDefinition{{Name: "ping", Description: "Synthetic ping", Parameters: json.RawMessage(`{"type":"object"}`)}}
 			var res llm.ChatResponse
@@ -416,6 +466,99 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		usage1582  = "data: " + `{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11}}` + "\n\n"
 		done1582   = "data: [DONE]\n\n"
 	)
+	for _, model := range []string{bedrockClaude1582, bedrockRuntime1582, bedrockMantle1582} {
+		Describe(model, func() {
+			DescribeTable("IT-KA-1582-012 rejects an invalid sibling before sending a request",
+				func(ctx SpecContext, schema, reason string) {
+					requests := 0
+					http.DefaultTransport = bedrockPeer(func(*http.Request) (*http.Response, error) {
+						requests++
+						return bedrockReply(bedrockChatReply), nil
+					})
+					client := bedrockTestClient1582(ctx, model)
+					req := helloChatRequest()
+					req.Tools = []llm.ToolDefinition{
+						{Name: "ping", Parameters: json.RawMessage(`{"type":"object"}`)},
+						{Name: "bad_offer", Parameters: json.RawMessage(schema)},
+					}
+					callbacks := 0
+					_, regularErr := client.Chat(ctx, req)
+					_, streamErr := client.StreamChat(ctx, req, func(llm.ChatStreamEvent) error { callbacks++; return nil })
+					Expect(requests).To(BeZero())
+					Expect(callbacks).To(BeZero())
+					for _, err := range []error{regularErr, streamErr} {
+						Expect(err).To(HaveOccurred())
+						Expect(llm.IsRetryable(err)).To(BeFalse())
+						Expect(err.Error()).To(And(ContainSubstring("bad_offer"), ContainSubstring(reason)))
+						Expect(err.Error()).NotTo(ContainSubstring("fixture-private-value"))
+					}
+				},
+				Entry("broken JSON", `{"description":"fixture-private-value",`, "invalid JSON"),
+				Entry("invalid keyword", `{"type":"object","properties":"fixture-private-value"}`, "keyword"),
+				Entry("unresolved reference", `{"type":"object","$ref":"#/$defs/fixture-private-value"}`, "resolve"),
+				Entry("non-object input", `{"type":"array"}`, "object"),
+			)
+
+			DescribeTable("IT-KA-1582-013 preserves every tool constraint on proposal and replay",
+				func(ctx SpecContext, stream bool) {
+					alerts := alertmanager.NewAllTools(nil)[0]
+					Expect(alerts.Name()).To(Equal("get_alerts"))
+					req := helloChatRequest()
+					req.Tools = []llm.ToolDefinition{
+						{Name: "ping", Parameters: json.RawMessage(`{"type":"object","$defs":{"tag":{"type":"string","maxLength":4}},"properties":{"tag":{"$ref":"#/$defs/tag"}},"maxProperties":1,"additionalProperties":false}`)},
+						{Name: alerts.Name(), Description: alerts.Description(), Parameters: alerts.Parameters()},
+						{Name: "heartbeat"},
+					}
+					requests := 0
+					http.DefaultTransport = bedrockPeer(func(r *http.Request) (*http.Response, error) {
+						requests++
+						lastMessage := checkBedrockToolSchemas1582(r, model, req.Tools)
+						if requests == 2 {
+							result := string(lastMessage)
+							if model == bedrockClaude1582 {
+								Expect(result).To(ContainSubstring(`"tool_use_id":"first"`))
+								return bedrockReply(`{"type":"message","role":"assistant","content":[{"type":"text","text":"sunny"}],"stop_reason":"end_turn"}`), nil
+							}
+							Expect(result).To(ContainSubstring(`"tool_call_id":"first"`))
+							return bedrockReply(bedrockChatReply), nil
+						}
+						if model == bedrockClaude1582 {
+							if stream {
+								return claudeToolStream1582("complete"), nil
+							}
+							return bedrockReply(`{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"first","name":"ping","input":{}}],"stop_reason":"tool_use"}`), nil
+						}
+						if stream {
+							events := chatStart1582 + "data: " + first1582 + last1582 + "\n\n" + usage1582
+							if model == bedrockRuntime1582 {
+								events += done1582
+							}
+							resp := bedrockReply(events)
+							resp.Header.Set("Content-Type", "text/event-stream")
+							return resp, nil
+						}
+						return bedrockReply(`{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"first","type":"function","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`), nil
+					})
+					client := bedrockTestClient1582(ctx, model)
+					var first llm.ChatResponse
+					var err error
+					if stream {
+						first, err = client.StreamChat(ctx, req, func(llm.ChatStreamEvent) error { return nil })
+					} else {
+						first, err = client.Chat(ctx, req)
+					}
+					Expect(err).NotTo(HaveOccurred())
+					Expect(first.ToolCalls).To(HaveLen(1))
+					req.Messages = append(req.Messages, first.Message, llm.Message{Role: "tool", ToolName: "ping", ToolCallID: first.ToolCalls[0].ID, Content: "sunny"})
+					final, err := client.Chat(ctx, req)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(final.Message.Content).To(Equal("sunny"))
+					Expect(requests).To(Equal(2))
+				}, Entry("regular", false), Entry("streaming", true),
+			)
+		})
+	}
+
 	DescribeTable("IT-KA-1582-004, IT-KA-1582-008, UT-KA-1582-005 preserves text and checks the stream boundary",
 		func(ctx SpecContext, model, trailer string, valid bool) {
 			cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm: {provider: bedrock, model: %q, bedrockAuth: apiKey, bedrockRegion: us-east-1}\n", model))
@@ -470,6 +613,21 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		Entry("Runtime missing model finish", bedrockRuntime1582, done1582, false),
 	)
 
+	It("UT-KA-1582-006 keeps parameterless tools local to their offered turn", func() {
+		tools, err := llm.ResolveBedrockTools([]llm.ToolDefinition{{Name: "ping"}})
+		Expect(err).NotTo(HaveOccurred())
+		reply := llm.ChatResponse{
+			FinishReason: llm.FinishReasonToolCalls,
+			ToolCalls:    []llm.ToolCall{{ID: "first", Name: "ping", Arguments: "{}"}},
+		}
+		_, err = llm.CheckToolTurn(reply, tools)
+		Expect(err).NotTo(HaveOccurred())
+		empty, err := llm.ResolveBedrockTools(nil)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = llm.CheckToolTurn(reply, empty)
+		Expect(err).To(MatchError(ContainSubstring("not offered")))
+	})
+
 	DescribeTable("UT-KA-1582-009 distinguishes terminal refusals from malformed tool turns",
 		func(reason string) {
 			reply := llm.ChatResponse{
@@ -483,7 +641,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 			Expect(llm.IsRetryable(err)).To(BeFalse())
 			Expect(result.ToolCalls).To(BeEmpty())
 			reply.ToolCalls = []llm.ToolCall{{ID: "unsafe", Name: "lookup", Arguments: "{}"}}
-			result, err = llm.CheckToolTurn(reply, []llm.ToolDefinition{{Name: "lookup"}})
+			result, err = llm.CheckToolTurn(reply, llm.BedrockToolSchemas{"lookup": nil})
 			Expect(err).To(HaveOccurred())
 			Expect(llm.IsRetryable(err)).To(BeFalse())
 			Expect(result.ToolCalls).To(BeEmpty())
@@ -517,34 +675,25 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 
 	DescribeTable("IT-KA-1582-009 classifies Bedrock stream failures before retry",
 		func(ctx SpecContext, model, payload, diagnostic string, attempts int) {
-			auth := pkgconfig.BedrockAuthAPIKey
-			if model == bedrockClaude1582 {
-				auth = pkgconfig.BedrockAuthIAM
-			}
-			cfg, err := kaconfig.Load(fmt.Appendf(nil, "ai:\n  llm: {provider: bedrock, model: %q, bedrockAuth: %q, bedrockRegion: us-east-1}\n", model, auth))
-			Expect(err).NotTo(HaveOccurred())
-			if auth == pkgconfig.BedrockAuthAPIKey {
-				cfg.AI.LLM.APIKey = bedrockKey1582
-			}
 			requests := 0
 			http.DefaultTransport = bedrockPeer(func(r *http.Request) (*http.Response, error) {
 				requests++
 				if model == bedrockClaude1582 {
 					Expect(r.URL.Path).To(Equal("/model/" + model + "/invoke-with-response-stream"))
-					return claudeToolStream1582(payload), nil
+					resp := claudeToolStream1582(payload)
+					resp.Request = r
+					return resp, nil
 				}
 				Expect(r.URL.Path).To(HaveSuffix("/chat/completions"))
 				resp := bedrockReply(payload)
 				resp.Header.Set("Content-Type", "text/event-stream")
 				return resp, nil
 			})
-			client, err := buildLLMClientFromConfig(ctx, cfg.AI.LLM)
-			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(client.Close)
+			client := bedrockTestClient1582(ctx, model)
 			req := helloChatRequest()
 			req.Tools = []llm.ToolDefinition{{Name: "ping", Parameters: json.RawMessage(`{"type":"object"}`)}}
 			done := 0
-			_, err = llm.RetryWithBackoff(ctx, 2, backoff.Config{}, func(int) llm.AttemptResult[llm.ChatResponse] {
+			_, err := llm.RetryWithBackoff(ctx, 2, backoff.Config{}, func(int) llm.AttemptResult[llm.ChatResponse] {
 				resp, streamErr := client.StreamChat(ctx, req, func(evt llm.ChatStreamEvent) error {
 					if evt.Done {
 						done++
@@ -552,6 +701,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 					return nil
 				})
 				Expect(resp.ToolCalls).To(BeEmpty())
+				Expect(llm.IsRetryable(streamErr)).To(Equal(attempts > 1))
 				return llm.AttemptResult[llm.ChatResponse]{Value: resp, Err: streamErr, SafeToRetry: llm.IsRetryable(streamErr)}
 			})
 			Expect(err).To(HaveOccurred())
@@ -564,6 +714,16 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 		Entry("Chat filtered", bedrockRuntime1582, chatStart1582+strings.Replace(finish1582, `"stop"`, `"content_filter"`, 1)+done1582, "content_filter", 1),
 		Entry("Chat guardrail", bedrockMantle1582, chatStart1582+strings.Replace(finish1582, `"stop"`, `"guardrail_interrupted"`, 1)+usage1582, "guardrail_interrupted", 1),
 		Entry("Claude missing stop", bedrockClaude1582, "missing stop", "message_stop", 1),
+		Entry("Claude validation exception", bedrockClaude1582, "exception:validationException", "validationException", 1),
+		Entry("Claude throttling", bedrockClaude1582, "exception:throttlingException", "provider stream error", 2),
+		Entry("Claude model stream error", bedrockClaude1582, "exception:modelStreamErrorException", "provider stream error", 2),
+		Entry("Claude unknown exception", bedrockClaude1582, "exception:fixture-private-value", "provider stream error", 2),
+		Entry("Claude invalid request", bedrockClaude1582, "error:invalid_request_error", "invalid_request_error", 1),
+		Entry("Claude authentication", bedrockClaude1582, "error:authentication_error", "authentication_error", 1),
+		Entry("Claude permission", bedrockClaude1582, "error:permission_error", "permission_error", 1),
+		Entry("Claude missing resource", bedrockClaude1582, "error:not_found_error", "not_found_error", 1),
+		Entry("Claude overloaded", bedrockClaude1582, "error:overloaded_error", "provider stream error", 2),
+		Entry("Claude unknown event", bedrockClaude1582, "unknown event", "event order", 1),
 		Entry("Claude open tool", bedrockClaude1582, "open block", "event order", 1),
 		Entry("Chat missing finish", bedrockRuntime1582, chatStart1582+done1582, "finish", 1),
 		Entry("Chat missing terminator", bedrockRuntime1582, chatStart1582+finish1582, "[DONE]", 1),
