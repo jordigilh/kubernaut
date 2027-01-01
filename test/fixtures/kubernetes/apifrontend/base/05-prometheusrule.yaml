@@ -179,6 +179,18 @@ spec:
             description: "At least one HTTP handler panic was recovered in the last 5 minutes. This indicates a programming error that must be investigated immediately."
             runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-013.md"
 
+    - name: apifrontend.audit
+      rules:
+        - alert: ApifrontendAuditEnumFallback
+          expr: increase(af_audit_enum_fallback_total{job="apifrontend"}[5m]) > 0
+          for: 0m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Audit enum containment fallback detected ({{ $labels.site }}/{{ $labels.field }})"
+            description: "A producer value for a schema-required audit enum field was missing or not an allowed member, and the lineage default was substituted. The AU-12 event persists but is semantically corrected — an emitter regression is corrupting the audit trail. This is a programming error that must be investigated immediately."
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/apifrontend-audit-enum-fallback-runbook.md"
+
     - name: apifrontend.ratelimit
       rules:
         # CM-05: Rate limit storm detection

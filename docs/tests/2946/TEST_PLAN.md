@@ -49,9 +49,20 @@ Side fix required by the observability: `isConsoleReadFailure` previously comput
 | `StoreAdapter.fallbackObserver` option | `buildAuditWiring` → `NewStoreAdapter` | `cmd/apifrontend/main.go` | IT-AF-2946-001 |
 | `recordContainmentFallback` at the 4 sites | `StoreAdapter.Emit` (real persist path, validatingStore lineage) | `pkg/apifrontend/audit/store_adapter.go` | UT-AF-2946-001..007 |
 
-## 5. Out of scope (receipted)
+## 5. Delivered in this slice (amended 2027-01-01 per owner correction)
 
-- **Prometheus alert rule**: every alert in `test/fixtures/kubernetes/apifrontend/base/05-prometheusrule.yaml` requires a `runbook_url` in the external `jordigilh/kubernaut-apifrontend` repo (enforced by UT-AF-SLO-002); the issue's acceptance requires the metric/log observability, not the alert. Alerting on `af_audit_enum_fallback_total > 0` belongs with the runbooks in that repo.
+- **Prometheus alert rule**: `ApifrontendAuditEnumFallback` (critical, fires on any
+  increment of `af_audit_enum_fallback_total`) added to the AF rules fixture, with
+  its runbook in this repo at `docs/operations/runbooks/apifrontend-audit-enum-fallback-runbook.md`.
+  The original out-of-scope receipt ("requires a runbook_url in the external
+  kubernaut-apifrontend repo") was wrong: that repository is archived; AF runbooks
+  live in this repo. Known residual, flagged for the owner: the 21 pre-existing
+  alerts in the fixture still carry runbook_url links into the archived repository —
+  a sweep is a separate decision (each RB-AF-XXX document would need a home here
+  first).
+
+## 6. Out of scope (receipted)
+
 - **`detailInt` silent default** (`strconv.Atoi` → 0): a sibling silent-fallback class in the same file, but outside the issue's four named containment sites; routing to a follow-up if the owner wants numeric containment in the same family.
 - `EventKAResultReceived`'s raw (unnormalized) `tool_outcome` classification (#2370 behavior) — intentionally unchanged.
 - The `#2500` endpoint exemption (fail-closed) — unchanged per UT-AF-2930-009.
