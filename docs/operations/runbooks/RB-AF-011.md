@@ -38,12 +38,16 @@ degradation to the identity provider.
    kubectl logs -l app=apifrontend -c apifrontend -n kubernaut-system | grep "JWKS"
    ```
 
-4. Verify network connectivity to the OIDC issuer (run from a diagnostic
-   container — the production AF image is scratch-based with no curl):
+4. Verify network connectivity to the OIDC issuer from the AF pod's own
+   network-policy identity (an ephemeral container in the AF pod shares its
+   labels and egress policy; the production image itself is scratch-based
+   with no curl):
    ```
-   kubectl run af-diag --rm -it --restart=Never -n kubernaut-system \
-     --image=curlimages/curl:latest -- curl -sfv <issuer-url>/.well-known/openid-configuration
+   kubectl debug -n kubernaut-system -it <af-pod> --image=curlimages/curl:latest -- curl -sfv <issuer-url>/.well-known/openid-configuration
    ```
+   (If the issuer uses a private CA, the ephemeral container cannot mount
+   the AF pod's CA — verify the cert separately or port-forward to a
+   diagnostic pod with the CA and AF labels mounted.)
 
 ## Resolution
 

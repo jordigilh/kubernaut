@@ -45,8 +45,10 @@
 3. If node pressure → cordon the node, then drain it so the running AF pod is
    evicted and rescheduled. Note: drain evicts EVERY evictable workload on
    the node, and --delete-emptydir-data permits deleting their emptyDir
-   contents — check what else runs there first. To move only AF, delete the
-   AF pod directly (the PDB guards availability):
+   contents — check what else runs there first. To move only AF: note that
+   `kubectl delete pod` BYPASSES the PodDisruptionBudget — verify a
+   replacement pod schedules (or use the drain/eviction path above, which
+   respects it):
    ```bash
    kubectl cordon <node>
    kubectl delete pod <af-pod> -n kubernaut-system

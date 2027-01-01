@@ -22,10 +22,13 @@
    `https://data-storage:8443` — read `agent.kaBaseURL` / `agent.dsBaseURL`
    from the deployed ConfigMap). The production AF image is scratch-based
    with no curl — run TLS checks from a diagnostic pod that mounts the
-   inter-service CA (the same tls-ca source the AF deployment mounts). Note
-   KA serves `/healthz` only on its dedicated health server, NOT the API
-   port — for KA use pod readiness, or its health endpoint per its own
-   runtime configuration:
+   inter-service CA (the same tls-ca source the AF deployment mounts) AND
+   carries the AF labels (`app.kubernetes.io/name: kubernaut-apifrontend`,
+   `app.kubernetes.io/component: apifrontend`) so the AF NetworkPolicy
+   governs its egress — otherwise the check succeeds even when AF egress
+   is blocked. Note KA serves `/healthz` only on its dedicated health
+   server, NOT the API port — for KA use pod readiness, or its health
+   endpoint per its own runtime configuration:
    ```bash
    kubectl get pods -n kubernaut-system | grep kubernaut-agent
    kubectl apply -f - <<'EOF'
@@ -34,6 +37,9 @@
    metadata:
      name: af-diag
      namespace: kubernaut-system
+     labels:
+       app.kubernetes.io/name: kubernaut-apifrontend
+       app.kubernetes.io/component: apifrontend
    spec:
      restartPolicy: Never
      containers:
@@ -48,7 +54,8 @@
        configMap:
          name: <tls-ca-configmap>
    EOF
-   kubectl logs -n kubernaut-system af-diag && kubectl delete pod af-diag -n kubernaut-system
+   kubectl wait -n kubernaut-system --for=jsonpath='{.status.phase}'=Succeeded pod/af-diag --timeout=60s
+   kubectl logs -n kubernaut-system af-diag; kubectl delete pod af-diag -n kubernaut-system
    ```
    - **K8s** API: `kubectl get --raw /healthz`
 

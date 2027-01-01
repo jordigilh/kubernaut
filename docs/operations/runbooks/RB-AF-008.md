@@ -38,9 +38,9 @@
 4. Check if connections are being properly closed (the production AF image is
    scratch-based with no `ss` — use the gauge trend above, and for deeper
    inspection an ephemeral debug container sharing the pod's network
-   namespace):
+   namespace; -it attaches so the output is visible):
    ```bash
-   kubectl debug -n kubernaut-system <af-pod> --image=nicolaka/netshoot -- netstat -s
+   kubectl debug -n kubernaut-system -it <af-pod> --image=nicolaka/netshoot -- netstat -s
    ```
 
 ## Resolution
