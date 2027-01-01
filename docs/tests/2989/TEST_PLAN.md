@@ -1,7 +1,7 @@
 # Test Plan — UT-AF-2989: detailInt numeric containment observability
 
-**Issue**: #2989 · **BR**: BR-AUDIT-005 (corruption detectability), AU-3, SI-10
-**Precedent**: #2946/#2985 (enum containment observability, same seam)
+Issue 2989 · BR: BR-AUDIT-005 (corruption detectability), AU-3, SI-10.
+Precedent: issue 2946 / PR 2985 (enum containment observability, same seam).
 
 ## 1. Scope
 

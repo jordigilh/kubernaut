@@ -144,7 +144,7 @@ func detailStr(d map[string]string, key string) string {
 }
 
 // detailInt returns the Detail value for key as int, defaulting to 0 — the
-// numeric containment family (site detail_int, #2989): a malformed value is
+// numeric containment family (site detail_int): a malformed value is
 // always a producer bug, and an absent key is a bug at the schema-required
 // sites, so the default path records a containment-fallback observation on
 // the event (log + af_audit_enum_fallback_total) instead of silently
@@ -999,9 +999,10 @@ func buildConsoleSessionTranscriptReadPayload(e *Event) ogenclient.AuditEventReq
 	// read), not an absent one: set the optional field whenever the emitter
 	// recorded a count, so a stored zero stays distinguishable from an
 	// unrecorded count (#2903 CodeRabbit review).
-	// event_count is optional (the presence guard is the #2903 contract); a
-	// present-but-malformed count records a containment fallback via
-	// detailInt while still persisting the recorded (corrupted) 0.
+	// event_count is optional (the presence guard keeps an absent count
+	// unset — an explicit zero is a recorded fact); a present-but-malformed
+	// count records a containment fallback via detailInt while still
+	// persisting the recorded (corrupted) 0.
 	if _, ok := e.Detail["event_count"]; ok {
 		payload.EventCount = ogenclient.NewOptInt64(int64(detailInt(e, "event_count")))
 	}

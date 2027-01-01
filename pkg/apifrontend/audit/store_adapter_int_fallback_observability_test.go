@@ -16,8 +16,8 @@ import (
 // UT-AF-2989-001..005 [BR-AUDIT-005, AU-3, SI-10]: a numeric containment
 // fallback at any detailInt site is observable — one observer increment and
 // one log line per fallback, with the field and the raw producer value —
-// while the event still persists with its lineage default (0 or unset), the
-// #2946 persist-not-drop contract extended to the numeric family. Absent
+// while the event still persists with its lineage default (0 or unset),
+// the persist-not-drop contract extended to the numeric family. Absent
 // keys are observed only at schema-required sites; the two optional sites
 // (total_events, event_count) stay legitimate when the key is absent.
 var _ = Describe("UT-AF-2989 detailInt numeric containment fallback observability", func() {
