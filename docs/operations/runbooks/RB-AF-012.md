@@ -52,14 +52,17 @@ The alert fires when BOTH rates exceed 5 per second (300/min) for 5+ minutes:
 
 4. Check the audit trail for the attack pattern (pod logs do not carry
    these events; they are persisted via the audit store) — query the
-   DataStorage audit API for both event types over the firing window:
+   DataStorage audit API for both event types over the firing window
+   (response events under `.data[]`; follow `pagination.has_more` — see
+   RB-AF-004 step 4 for the full paginated command shape):
    ```bash
-   kubectl -n kubernaut-system port-forward deploy/datastorage 8443:8443 &
+   kubectl -n kubernaut-system port-forward deploy/data-storage-service 8080:8080 &
    TOKEN=$(kubectl -n kubernaut-system create-token <sa-with-audit-read> --duration=10m)
    curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
-     "https://localhost:8443/api/v1/audit/events?event_type=apifrontend.auth.failure&since=1h" \
-     | jq '[.events[] | {ip: .actor_ip, reason: .event_data.failure_reason}]'
-   # repeat with event_type=apifrontend.ratelimit.denied for the denial side
+     "https://localhost:8080/api/v1/audit/events?event_type=apifrontend.auth.failure&since=1h" \
+     | jq '[.data[] | {ip: .actor_ip, reason: .event_data.failure_reason}]'
+   # repeat with event_type=apifrontend.ratelimit.denied for the denial side;
+   # page through with offset until pagination.has_more is false
    ```
 
 ## Response

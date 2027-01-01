@@ -21,14 +21,21 @@
 2. For IP-tier storms, identify candidate offending IPs from the audit trail
    — AF persists `apifrontend.ratelimit.denied` audit events to Data Storage
    carrying the source IP (pod logs do not carry a `rate_limit_denied`
-   line). Retrieve them with the DataStorage audit query API and count the
-   source IPs:
+   line). Retrieve them with the DataStorage audit query API (response
+   events are under `.data[]`; the API paginates at 50 by default — follow
+   `pagination.has_more` until the window is covered, then count):
    ```bash
-   kubectl -n kubernaut-system port-forward deploy/datastorage 8443:8443 &
+   kubectl -n kubernaut-system port-forward deploy/data-storage-service 8080:8080 &
    TOKEN=$(kubectl -n kubernaut-system create-token <sa-with-audit-read> --duration=10m)
-   curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
-     "https://localhost:8443/api/v1/audit/events?event_type=apifrontend.ratelimit.denied&since=1h" \
-     | jq -r '[.events[] | .actor_ip] | group_by(.) | map({ip: .[0], count: length}) | sort_by(-.count) | .[0:10]'
+   fetch() { curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
+     "https://localhost:8080/api/v1/audit/events?event_type=apifrontend.ratelimit.denied&since=1h&offset=$1"; }
+   OFF=0
+   while :; do
+     PAGE=$(fetch $OFF)
+     printf '%s\n' "$PAGE"
+     OFF=$(jq -r '.pagination.offset + (.data | length)' <<<"$PAGE")
+     [ "$(jq -r '.pagination.has_more' <<<"$PAGE")" = true ] || break
+   done | jq -s '[.[].data[]] | map(.actor_ip) | group_by(.) | map({ip: .[0], count: length}) | sort_by(-.count) | .[0:10]'
    ```
    CAVEAT: user-tier denials use the same event type and also carry an
    actor IP, and the payload does not record the tier (the `limit_type`

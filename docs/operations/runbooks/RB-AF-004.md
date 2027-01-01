@@ -49,16 +49,23 @@
    `failure_reason` and the SOURCE IP as attribution (a failed validation
    has no verified user identity: the event's actor is the `apifrontend`
    service, never a username, so look at source-IP concentration, not
-   "single user"):
+   "single user"). The audit query API paginates (default page size 50) —
+   follow `pagination.has_more` until the window is covered:
    ```bash
-   kubectl -n kubernaut-system port-forward deploy/datastorage 8443:8443 &
+   kubectl -n kubernaut-system port-forward deploy/data-storage-service 8080:8080 &
    TOKEN=$(kubectl -n kubernaut-system create-token <sa-with-audit-read> --duration=10m)
-   curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
-     "https://localhost:8443/api/v1/audit/events?event_type=apifrontend.auth.failure&since=1h" \
-     | jq '[.events[] | {ip: .actor_ip, reason: .event_data.failure_reason}]' 
+   fetch() { curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
+     "https://localhost:8080/api/v1/audit/events?event_type=apifrontend.auth.failure&since=1h&offset=$1"; }
+   OFF=0
+   while :; do
+     PAGE=$(fetch $OFF)
+     printf '%s\n' "$PAGE"
+     OFF=$(jq -r '.pagination.offset + (.data | length)' <<<"$PAGE")
+     [ "$(jq -r '.pagination.has_more' <<<"$PAGE")" = true ] || break
+   done | jq -s '[.[].data[]] | {ip: .actor_ip, reason: .event_data.failure_reason}'
    ```
    (query parameters per the DataStorage audit API: `event_type`, `since`,
-   `event_outcome`, `correlation_id`)
+   `event_outcome`, `correlation_id`, `limit`, `offset`)
    ```promql
    # metric-side confirmation of the 401 share:
    sum(rate(af_http_requests_total{status="401"}[5m])) / sum(rate(af_http_requests_total[5m]))
