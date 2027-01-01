@@ -45,7 +45,11 @@ sum(rate(af_tool_calls_total{result="throttled"}[5m]))
 3. Check audit trail (DataStorage) for `apifrontend.auth.access_denied`
    events with tool and actor attribution (the payload's `user_role` field
    is currently not populated by the emitters — see the follow-up issue;
-   use the actor ID and tool name)
+   use the actor ID and tool name). Same query shape as the other audit
+   lookups: `GET /api/v1/audit/events?event_type=apifrontend.auth.access_denied&since=1h`
+   against the DataStorage audit API (authenticated with a
+   service-account bearer token, see RB-AF-004 step 4 for the full
+   command shape)
 4. A missing authorizer fails AF startup (nil is rejected at construction);
    a DENIED at request time with an API error is different — SAR calls can
    fail against a degraded K8s API or a service account without

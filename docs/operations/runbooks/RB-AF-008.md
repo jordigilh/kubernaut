@@ -21,14 +21,21 @@
 2. For IP-tier storms, identify candidate offending IPs from the audit trail
    — AF persists `apifrontend.ratelimit.denied` audit events to Data Storage
    carrying the source IP (pod logs do not carry a `rate_limit_denied`
-   line). Query the audit store for `event_type` =
-   `apifrontend.ratelimit.denied` over the firing window and group by the
-   actor IP. CAVEAT: user-tier denials use the same event type and also
-   carry an actor IP, and the payload does not record the tier (the
-   `limit_type` field is not populated by the emitters — see the follow-up
-   issue) — treat grouped IPs as CANDIDATES and corroborate (request
-   patterns, user identity) before blocking. Use
-   `af_rate_limit_rejections_total{tier="ip"}` for the tier split.
+   line). Retrieve them with the DataStorage audit query API and count the
+   source IPs:
+   ```bash
+   kubectl -n kubernaut-system port-forward deploy/datastorage 8443:8443 &
+   TOKEN=$(kubectl -n kubernaut-system create-token <sa-with-audit-read> --duration=10m)
+   curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
+     "https://localhost:8443/api/v1/audit/events?event_type=apifrontend.ratelimit.denied&since=1h" \
+     | jq -r '[.events[] | .actor_ip] | group_by(.) | map({ip: .[0], count: length}) | sort_by(-.count) | .[0:10]'
+   ```
+   CAVEAT: user-tier denials use the same event type and also carry an
+   actor IP, and the payload does not record the tier (the `limit_type`
+   field is not populated by the emitters — see the follow-up issue) —
+   treat grouped IPs as CANDIDATES and corroborate (request patterns, user
+   identity) before blocking. Use `af_rate_limit_rejections_total{tier="ip"}`
+   for the tier split.
 
 3. For SSE connection accumulation:
    ```promql

@@ -28,17 +28,37 @@
      --image=curlimages/curl:latest -- curl -sf <issuer-url>/.well-known/openid-configuration
    ```
 
-3. Check if JWKS fetches are failing (the auth-duration histogram is exposed
-   as `_bucket`/`_sum`/`_count` series; the failure label distinguishes
-   failed validations from slow ones):
+3. Check if JWKS fetches are failing — the JWKS-specific signal is the JWKS
+   fetch circuit breaker (one per issuer URL, labeled `jwks_<hash>`):
+   ```promql
+   af_circuit_breaker_state{dependency=~"jwks_.*"} == 2
+   ```
+   An open breaker (`2`) means fetches are failing; `1` (half-open) means
+   recovery is being attempted. CAVEAT: a failed fetch can be masked by
+   cached keys, so validation may still succeed while the breaker is open.
+   The auth-duration histogram's `failure` label is NOT JWKS-specific — it
+   counts every failed validation (audience mismatch, expired token, …):
    ```promql
    rate(af_auth_duration_seconds_count{result="failure"}[5m])
    ```
+   For the returned error classes, the middleware logs
+   `auth failed: token validation` with the reason at DEBUG verbosity.
 
-4. Check audit trail for patterns (single IP, single user, or distributed) —
-   AF persists `apifrontend.auth.failure` audit events to Data Storage with
-   `failure_reason` and actor/IP attribution; query the audit store rather
-   than pod logs:
+4. Check audit trail for the failure pattern — AF persists
+   `apifrontend.auth.failure` audit events to Data Storage with
+   `failure_reason` and the SOURCE IP as attribution (a failed validation
+   has no verified user identity: the event's actor is the `apifrontend`
+   service, never a username, so look at source-IP concentration, not
+   "single user"):
+   ```bash
+   kubectl -n kubernaut-system port-forward deploy/datastorage 8443:8443 &
+   TOKEN=$(kubectl -n kubernaut-system create-token <sa-with-audit-read> --duration=10m)
+   curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
+     "https://localhost:8443/api/v1/audit/events?event_type=apifrontend.auth.failure&since=1h" \
+     | jq '[.events[] | {ip: .actor_ip, reason: .event_data.failure_reason}]' 
+   ```
+   (query parameters per the DataStorage audit API: `event_type`, `since`,
+   `event_outcome`, `correlation_id`)
    ```promql
    # metric-side confirmation of the 401 share:
    sum(rate(af_http_requests_total{status="401"}[5m])) / sum(rate(af_http_requests_total[5m]))
