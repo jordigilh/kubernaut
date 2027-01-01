@@ -86,6 +86,33 @@ var _ = Describe("SLO Conformance — Prometheus Rules", func() {
 		}
 	})
 
+	// UT-AF-SLO-007: a runbook_url pointing outside this repository (the
+	// archived kubernaut-apifrontend repo class) or at a path that does not
+	// exist here is a dead link an operator hits mid-incident — the spec
+	// fails the suite at that moment, not during the outage.
+	It("UT-AF-SLO-007: every alert's runbook_url resolves to a document in this repository", func() {
+		_, thisFile, _, _ := runtime.Caller(0)
+		repoRoot := filepath.Join(filepath.Dir(thisFile), "..", "..", "..")
+		const blobPrefix = "https://github.com/jordigilh/kubernaut/blob/main/"
+
+		for _, group := range prf.Spec.Groups {
+			for _, r := range group.Rules {
+				if r.Alert == "" {
+					continue
+				}
+				url := r.Annotations["runbook_url"]
+				Expect(url).To(HavePrefix(blobPrefix),
+					"alert %s must link its runbook inside this repository, got %s", r.Alert, url)
+				relPath := strings.TrimPrefix(url, blobPrefix)
+				Expect(relPath).To(HavePrefix("docs/operations/runbooks/"),
+					"alert %s must link a runbook under docs/operations/runbooks/, got %s", r.Alert, relPath)
+				_, err := os.Stat(filepath.Join(repoRoot, relPath))
+				Expect(err).NotTo(HaveOccurred(),
+					"alert %s links runbook %s which does not exist in this repository", r.Alert, relPath)
+			}
+		}
+	})
+
 	It("UT-AF-SLO-003: all alerts have a severity label", func() {
 		validSeverities := map[string]bool{"info": true, "warning": true, "critical": true}
 		for _, group := range prf.Spec.Groups {
