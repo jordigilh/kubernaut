@@ -466,20 +466,19 @@ func buildSARClient(logger logr.Logger, sarCacheTTL time.Duration, consoleAccess
 	return checker, nil
 }
 
+// Compile-time contract: the AF Registry must satisfy the audit adapter's
+// fallback-observer interface. The satisfaction is structural, so without
+// this assertion a Registry method rename would surface only at the
+// WithEnumFallbackObserver call in buildAuditWiring — dropping that call
+// would silently degrade the metric to log-only.
+var _ audit.EnumFallbackObserver = (*metrics.Registry)(nil)
+
 // buildAuditWiring wires AF's audit trail to the shared BufferedAuditStore
 // (#1156), including the optional CA-reloadable DS audit transport. Always
 // returns a non-nil cleanup func (a no-op if no watcher was started);
 // callers should defer it unconditionally. metricsReg feeds the StoreAdapter
 // the containment-fallback observer so an enum fallback is counted on the
 // AF registry, never silent.
-//
-// Compile-time contract: the AF Registry must satisfy the audit adapter's
-// fallback-observer interface. The satisfaction is structural, so without
-// this assertion a Registry method rename would surface only at the
-// WithEnumFallbackObserver call below — dropping that call would silently
-// degrade the metric to log-only.
-var _ audit.EnumFallbackObserver = (*metrics.Registry)(nil)
-
 func buildAuditWiring(ctx context.Context, cfg *config.Config, metricsReg *metrics.Registry, logger logr.Logger) (audit.ClosableEmitter, func(), error) {
 	auditDSTransport, cleanup, err := buildAuditDSTransport(ctx, cfg, logger)
 	if err != nil {
