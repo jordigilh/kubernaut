@@ -27,15 +27,20 @@
    ```bash
    kubectl -n kubernaut-system port-forward deploy/data-storage-service 8080:8080 &
    TOKEN=$(kubectl -n kubernaut-system create-token <sa-with-audit-read> --duration=10m)
+   # Pin ABSOLUTE window bounds and reuse them for every page — a relative
+   # since=1h is recomputed per request, so pages drift mid-storm and counts
+   # double-count or miss events
+   SINCE=<RFC3339 window start, e.g. 2027-01-01T19:00:00Z>
+   UNTIL=<RFC3339 window end, e.g. 2027-01-01T20:00:00Z>
    fetch() { curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
-     "https://localhost:8080/api/v1/audit/events?event_type=apifrontend.ratelimit.denied&since=1h&offset=$1"; }
+     "https://localhost:8080/api/v1/audit/events?event_type=apifrontend.ratelimit.denied&since=$SINCE&until=$UNTIL&offset=$1"; }
    OFF=0
    while :; do
      PAGE=$(fetch $OFF)
      printf '%s\n' "$PAGE"
      OFF=$(jq -r '.pagination.offset + (.data | length)' <<<"$PAGE")
      [ "$(jq -r '.pagination.has_more' <<<"$PAGE")" = true ] || break
-   done | jq -s '[.[].data[]] | map(.actor_ip) | group_by(.) | map({ip: .[0], count: length}) | sort_by(-.count) | .[0:10]'
+   done | jq -s '[.[].data[] | .actor_ip] | group_by(.) | map({ip: .[0], count: length}) | sort_by(-.count) | .[0:10]'
    ```
    CAVEAT: user-tier denials use the same event type and also carry an
    actor IP, and the payload does not record the tier (the `limit_type`

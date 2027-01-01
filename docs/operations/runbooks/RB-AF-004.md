@@ -54,18 +54,24 @@
    ```bash
    kubectl -n kubernaut-system port-forward deploy/data-storage-service 8080:8080 &
    TOKEN=$(kubectl -n kubernaut-system create-token <sa-with-audit-read> --duration=10m)
+   # Pin ABSOLUTE window bounds and reuse them for every page — a relative
+   # since=1h is recomputed per request, shifting the pages mid-incident
+   SINCE=<RFC3339 window start, e.g. 2027-01-01T19:00:00Z>
+   UNTIL=<RFC3339 window end, e.g. 2027-01-01T20:00:00Z>
    fetch() { curl -s --cacert <inter-service-ca> -H "Authorization: Bearer $TOKEN" \
-     "https://localhost:8080/api/v1/audit/events?event_type=apifrontend.auth.failure&since=1h&offset=$1"; }
+     "https://localhost:8080/api/v1/audit/events?event_type=apifrontend.auth.failure&since=$SINCE&until=$UNTIL&offset=$1"; }
    OFF=0
    while :; do
      PAGE=$(fetch $OFF)
      printf '%s\n' "$PAGE"
      OFF=$(jq -r '.pagination.offset + (.data | length)' <<<"$PAGE")
      [ "$(jq -r '.pagination.has_more' <<<"$PAGE")" = true ] || break
-   done | jq -s '[.[].data[]] | {ip: .actor_ip, reason: .event_data.failure_reason}'
+   done | jq -s '[.[].data[] | {ip: .actor_ip, reason: .event_data.failure_reason}]'
    ```
    (query parameters per the DataStorage audit API: `event_type`, `since`,
-   `event_outcome`, `correlation_id`, `limit`, `offset`)
+   `until`, `event_outcome`, `correlation_id`, `limit`, `offset` — absolute
+   RFC3339 bounds recommended; note the audit pipeline is async, so events
+   can arrive slightly after the incident)
    ```promql
    # metric-side confirmation of the 401 share:
    sum(rate(af_http_requests_total{status="401"}[5m])) / sum(rate(af_http_requests_total[5m]))
