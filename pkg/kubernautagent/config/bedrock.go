@@ -33,8 +33,9 @@ type BedrockRoute struct {
 }
 
 const (
-	BedrockAuthIAM    = "iam"
-	BedrockAuthAPIKey = "apiKey"
+	BedrockAuthPodIdentity = "podIdentity"
+	BedrockAuthIRSA        = "irsa"
+	BedrockAuthAPIKey      = "apiKey"
 )
 
 // BedrockClaudeOutputLimit includes both the thinking and answer tokens.
@@ -100,6 +101,17 @@ func ResolveBedrockRoute(cfg types.LLMConfig) (BedrockRoute, error) {
 	return route, nil
 }
 
+func validateBedrockClaude(cfg types.LLMConfig) error {
+	workload := cfg.BedrockAuth == BedrockAuthPodIdentity || cfg.BedrockAuth == BedrockAuthIRSA
+	if !workload || cfg.APIKey != "" || cfg.APIKeyFile != "" {
+		return fmt.Errorf("bedrock Claude requires bedrockAuth: podIdentity or irsa with no apiKey or apiKeyFile")
+	}
+	if cfg.Reasoning != nil && cfg.Reasoning.Enabled {
+		return ValidateBedrockThinkingBudget(cfg.Reasoning.BudgetTokens, false)
+	}
+	return nil
+}
+
 // ValidateBedrockProfile applies DD-LLM-006 before reading credential files.
 // IDs are intentionally exact. A family name cannot establish API availability.
 func ValidateBedrockProfile(cfg types.LLMConfig) (BedrockRoute, error) {
@@ -112,13 +124,8 @@ func ValidateBedrockProfile(cfg types.LLMConfig) (BedrockRoute, error) {
 	var route BedrockRoute
 	switch cfg.Model {
 	case "us.anthropic.claude-haiku-4-5-20251001-v1:0":
-		if cfg.BedrockAuth != BedrockAuthIAM || cfg.APIKey != "" || cfg.APIKeyFile != "" {
-			return BedrockRoute{}, fmt.Errorf("bedrock Claude requires bedrockAuth: iam with no apiKey or apiKeyFile")
-		}
-		if cfg.Reasoning != nil && cfg.Reasoning.Enabled {
-			if err := ValidateBedrockThinkingBudget(cfg.Reasoning.BudgetTokens, false); err != nil {
-				return BedrockRoute{}, err
-			}
+		if err := validateBedrockClaude(cfg); err != nil {
+			return BedrockRoute{}, err
 		}
 		return BedrockRoute{Claude: true}, nil
 	case "openai.gpt-oss-20b-1:0":

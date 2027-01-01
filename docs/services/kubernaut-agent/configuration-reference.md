@@ -152,7 +152,7 @@ YAML path: `ai`
 | `vertexProject` | string | (empty) | None | GCP project for the `vertex_ai` provider. |
 | `vertexLocation` | string | (empty) | None | GCP region for the `vertex_ai` provider. |
 | `bedrockRegion` | string | (empty) | Required for Bedrock | AWS region for signing and endpoint selection, such as `us-east-1`. |
-| `bedrockAuth` | string | (empty) | Required for Bedrock | Use `iam` for Claude and `apiKey` with `apiKeyFile` for GPT OSS. |
+| `bedrockAuth` | string | (empty) | Required for Bedrock | Use `podIdentity` or `irsa` for Claude and `apiKey` with `apiKeyFile` for GPT OSS. [Migrate draft `iam` profiles](bedrock.md#claude-using-the-agents-aws-role). |
 | `tlsCaFile` | string | (empty) | None | PEM CA for **LLM** HTTPS client trust when building a custom transport chain. Does not enable `TLS_CA_FILE` fallback for the LLM client. |
 | `oauth2.enabled` | bool | `false` | If true, `tokenURL` and `credentialsDir` required | Client-credentials OAuth2 for enterprise LLM gateways. |
 | `oauth2.tokenURL` | string | (empty) | Required if OAuth2 enabled | Token endpoint. |
@@ -228,7 +228,7 @@ The legacy `vertex` provider is still rejected during client construction. See `
 
 ### 5.2 API key resolution (runtime)
 
-Bedrock bypasses directory fallback. Its Chat Completions routes read an explicit `apiKeyFile` at startup and on runtime configuration reload. The Claude route uses the AWS credential chain. Other providers can use the following preferred files in `/etc/kubernaut-agent/credentials` during startup.
+Bedrock bypasses directory fallback. Its Chat Completions routes read an explicit `apiKeyFile` at startup and on runtime configuration reload. Claude uses the selected service-account identity. Other providers can use the following preferred files in `/etc/kubernaut-agent/credentials` during startup.
 
 | Provider | Preferred secret key file under credentials dir |
 |----------|------------------------------------------------|
@@ -452,7 +452,7 @@ Store in Kubernetes **Secrets** (or equivalent vault-backed mounts), never in pl
 | Prometheus tools missing | `integrations.tools.prometheus.url` empty. |
 | LLM TLS verify failures with private CA | Set **`ai.llm.tlsCaFile`**. Expecting **`TLS_CA_FILE`** alone **does not** fix LLM outbound trust. |
 | `vertex` provider configured | `vertex` (Gemini-focused, `langchaingo`-only) has no replacement post-#1598 and is rejected at startup. Use `vertex_ai` (Claude-on-Anthropic-Vertex, via `anthropicfamily`) instead if that's the backend you deployed. |
-| Bedrock startup fails | Check the [supported model and authentication pair](bedrock.md), remove `endpoint`, and ensure IAM mode has no `AWS_BEARER_TOKEN_BEDROCK` in the agent environment. |
+| Bedrock startup fails | Check the [supported model and authentication pair](bedrock.md), remove `endpoint`, and check the selected workload injection and conflicting AWS variables. |
 | `azure` provider configured (i.e. `provider: azure`) | Rejected at startup — there is no `azure` provider string, before or after #1598/#1600. Use `provider: openai`/`openai_compatible` with `azureApiVersion` set instead. |
 | Summarizer never runs | `ai.summarizer.threshold <= 0` disables it without validation error. |
 | Startup exit with alignment enabled | Process exits when `alignmentCheck` is enabled **and** a dedicated shadow LLM fails to construct when `alignmentCheck.llm` is configured; sharing primary client when `llm` nil does **not** exit. |

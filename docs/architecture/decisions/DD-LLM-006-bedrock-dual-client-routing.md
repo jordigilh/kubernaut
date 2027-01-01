@@ -19,7 +19,7 @@ Family names alone do not establish support for an API.
 
 | Route | Model verified in us-east-1 | Authentication |
 | --- | --- | --- |
-| Runtime InvokeModel | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | AWS credential chain, SigV4 |
+| Runtime InvokeModel | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | SigV4 via `podIdentity` or `irsa` |
 | Runtime `/openai/v1/chat/completions` | `openai.gpt-oss-20b-1:0` | Bedrock API key |
 | Mantle `/v1/chat/completions` | `openai.gpt-oss-20b` | Bedrock API key |
 
@@ -46,6 +46,34 @@ combination fails before model dispatch.
 ### Decision
 
 **Alternative B**, per explicit user direction ("can we support openapi as well? I don't want to have regressions with the current configuration") — this also directly satisfies the compatibility-floor principle in DD-LLM-005 for Bedrock's non-Claude models, since they route through the same fail-closed OpenAI-compatible client.
+
+### Workload identity for signed Claude calls
+
+The [owner decision](https://github.com/jordigilh/kubernaut/pull/2968#discussion_r5100760004)
+removes the draft's `bedrockAuth: iam`. Migrate every Claude profile to
+one of the following sources. The profile declares the source and
+`bedrockRegion`. The platform supplies the role and projected token.
+GPT OSS keeps its existing `apiKey` mode.
+
+| Mode | Platform | Required injection | Provider |
+| --- | --- | --- | --- |
+| `podIdentity` | EKS only | `AWS_CONTAINER_CREDENTIALS_FULL_URI` and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` | EKS Pod Identity Agent at its link-local address |
+| `irsa` | EKS or ROSA with the same STS injection | `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` | Regional STS AssumeRoleWithWebIdentity |
+
+Construction checks that the pair and token file exist and rejects
+mixed sources, inline secrets and transport overrides. A missing
+injection stops startup or rejects the candidate reload before swap.
+The selected provider reads the token at retrieval and refreshes
+temporary credentials without a client rebuild. A mounted `~/.aws`
+directory cannot supply credentials. Static AWS keys, including a
+Secret containing them, and fallback to node credentials are excluded.
+
+Verify the service-account injection on the deployed ROSA version.
+Self-managed OpenShift on AWS uses the Cloud Credential Operator and
+needs separate verification. ARO, on-premises and other non-AWS clusters
+are unsupported. OIDC federation through the web identity provider is
+designed pending verification for those deployments. See the
+[migration and failure guide](../../services/kubernaut-agent/bedrock.md#claude-using-the-agents-aws-role).
 
 ### Scope of tool validation
 
@@ -104,7 +132,7 @@ remains outside BR-AI-086.
 
 ## Consequences
 
-The operator chooses IAM for Claude or an explicit API key file for GPT
+The operator chooses a workload identity for Claude or an explicit API key file for GPT
 OSS. Unsupported IDs fail closed. Adding a model requires checking its
 exact ID, source regions, endpoint, authentication, tool continuation and
 stream termination. This verification covers the three listed IDs only.
@@ -113,6 +141,6 @@ stream termination. This verification covers the three listed IDs only.
 
 **Document Control**:
 - **Created**: 2026-07-06
-- **Version**: 1.3
-- **Updated**: 2026-12-29
+- **Version**: 1.4
+- **Updated**: 2026-12-30
 - **Status**: Implemented in #2968, pending merge

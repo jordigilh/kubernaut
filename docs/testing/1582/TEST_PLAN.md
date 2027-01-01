@@ -1,6 +1,6 @@
 # Test plan for Kubernaut Agent on Amazon Bedrock
 
-TP-1582-v1.2 follows the [IEEE 829 hybrid template](../TEST_PLAN_TEMPLATE.md).
+TP-1582-v1.3 follows the [IEEE 829 hybrid template](../TEST_PLAN_TEMPLATE.md).
 BumaldaOverTheWater94, 2026-12-29, branch `BumaldaOverTheWater94/bedrock`.
 
 ## 1. Introduction
@@ -58,11 +58,14 @@ Ginkgo suites beside these packages.
 | BR-AI-086 AC1–4, AC7–9 | Both client families keep message mapping, opt-in reasoning, tool IDs and the existing restart rule |
 | BR-AI-090 | Every sibling resolves its own credential, route and model |
 | FedRAMP AC-4, AC-6, SC-8 and SI-10 | Conflicting authentication, malformed regions, unsupported IDs and redirects fail closed |
+| FedRAMP IA-5, Pod Identity | IT-014/015 require a projected token and agent-issued temporary credentials. Reject static keys and re-read the token on refresh. |
+| FedRAMP IA-5, IRSA | IT-014/015 require a projected token and role ARN. Reject static keys and exchange the current token with regional STS on refresh. |
+| SOC2 CC8.1 | DD-LLM-006 records the owner decision and migration. UT-003 and IT-014/015 bind the declared mode to its source at startup and reload. |
 
 Existing reasoning audit and notification paths remain responsible for
 BR-AI-086 AC6 and AC10. No event type, payload, persistence, retention or
 approval control changes. SOC2 CC7.2 reconstruction remains with the
-existing investigation audit tests. CC8.1 covers this change's review.
+existing investigation audit tests.
 
 ## 8. Test scenarios
 
@@ -91,8 +94,10 @@ existing investigation audit tests. CC8.1 covers this change's review.
 | UT-KA-1582-010 | IAM diagnostics name both key fields and never echo credentials. | Yes |
 | IT-KA-1582-012 | A malformed or unresolved schema on an unused sibling stops all three routes before a request or callback. | Yes |
 | IT-KA-1582-013 | Every constraint reaches Claude and both Chat endpoints. Replay preserves the schema and call ID. Invalid arguments cannot reach dispatch. | Yes |
+| IT-KA-1582-014 | Missing injection or a competing source stops construction and reload before swap. A mounted AWS profile supplies no fallback. | Yes |
+| IT-KA-1582-015 | Capture the exact projected token and role or agent address, rotate the file and verify renewed SigV4 credentials. | Yes |
 
-Require 10/10 unit scenarios and 13/13 wiring points. A focused AWS journey
+Require 10/10 unit scenarios and 15/15 wiring points. A focused AWS journey
 checks external wire behavior. It does not certify a deployed cluster.
 
 ## 9. Test cases
@@ -113,8 +118,10 @@ checks external wire behavior. It does not certify a deployed cluster.
 
 Use the Go toolchain and Ginkgo/Gomega versions in `go.mod`. Offline
 checks need no AWS access. The live check uses a temporary synthetic
-weather conversation in us-east-1 with a local IAM identity or a Bedrock
-key. No tool is executed and no infrastructure is provisioned.
+weather conversation in us-east-1 with an injected workload identity or
+a Bedrock key. Earlier live SigV4 checks used local credentials and
+establish model behavior only. The two workload exchanges use synthetic
+HTTP peers until a cluster is available.
 
 ## 11. Dependencies and schedule
 
@@ -158,6 +165,8 @@ make test
 | API key handoff | Resolved profile to builder | Require a resolved key for Chat, leave IAM independent | IT-KA-1582-011 |
 | Offered tools | KA client builder, regular and streaming calls | Resolve every declared input schema locally before invoking a model | IT-KA-1582-012 |
 | Tool replay | Claude and Chat request builders and response checks | Preserve the full input schema for the proposal, the tool result and the next reply | IT-KA-1582-013 |
+| Identity preflight | Startup and `llmRuntimeReloadCallback` | Validate the selected pair before publishing the client | IT-KA-1582-014 |
+| Temporary credentials | `buildHostedClaudeClient` | `NewBedrock` selects one provider for the SigV4 signer | IT-KA-1582-015 |
 
 ### Residual risk outside Bedrock
 
@@ -169,7 +178,7 @@ make test
 
 | State | Writer or terminal behavior |
 | --- | --- |
-| Startup and empty phase map | The effective profile resolver reads the configured key once. The builder requires a resolved key for Chat. IAM uses the AWS credential chain. The base client remains available with zero phase registrations. |
+| Startup and empty phase map | The builder requires a resolved key for Chat or the selected workload injection for Claude. The base client remains available with zero phase registrations. |
 | Phase and alignment profiles | The resolver checks each profile independently before construction. Each profile must support regular Claude calls because gates and RCA extraction can run without streaming. |
 | Empty tool registry | The investigator still supplies the phase's result tool or both workflow result tools. A request with no offers accepts text and rejects any returned tool. |
 | First and subsequent tool offers | Each adapter resolves the current tools before writing a request. It retains only this call's schema map for the reply. The next turn resolves its own list. Invalid declarations never start a stream or invoke a callback. |
@@ -246,3 +255,11 @@ blocks, mixed choices and invalid siblings before returning a tool or
 signaling completion.
 Confirm that a billing error stops after one request and that throttling,
 timeouts and service failures retain the retry policy.
+
+The December 30 identity revision allocates 15 minutes for failing
+startup and reload cases, 20 for provider wiring and 15 for refactoring
+and verification. Exercise each required variable separately and inject
+every competing source in turn. Confirm neither shared files nor
+environment keys can sign a request. Keep the previous client on a
+failed reload. Roll back by restoring the previous non-Bedrock provider
+and restarting the agent.
