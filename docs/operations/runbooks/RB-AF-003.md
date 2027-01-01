@@ -19,7 +19,7 @@
 
 2. Check AF pod logs for panics or unhandled errors:
    ```bash
-   kubectl logs -l app.kubernetes.io/name=kubernaut-apifrontend --tail=200 -n kubernaut | grep -i "error\|panic"
+   kubectl logs -l app=apifrontend --tail=200 -n kubernaut-system | grep -i "error\|panic"
    ```
 
 3. Check if errors correlate with circuit breaker state:
@@ -36,10 +36,16 @@
 
 1. If panics → identify stack trace, hotfix or rollback
 2. If downstream failure → circuit breaker should auto-recover; monitor half-open transitions
-3. If ConfigMap misconfiguration → fix and let hot-reload apply (for log-level/rate-limit) or restart (for other fields)
+3. If ConfigMap misconfiguration → fix the ConfigMap, then restart AF to apply
+   the change. The config watcher is validate-only: it parses, validates and
+   audits the new content but never applies it to the running process — every
+   field, including log level and rate limits, is restart-only:
+   ```bash
+   kubectl rollout restart deployment/apifrontend -n kubernaut-system
+   ```
 4. If deployment regression → rollback:
    ```bash
-   kubectl rollout undo deployment/kubernaut-apifrontend -n kubernaut
+   kubectl rollout undo deployment/apifrontend -n kubernaut-system
    ```
 
 ## Prevention
