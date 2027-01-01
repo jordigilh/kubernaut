@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/zapr"
@@ -11,6 +12,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
 
 // UT-AF-2946-001..007 [BR-AUDIT-005, AU-3, SI-10]: a containment fallback
@@ -203,5 +205,40 @@ var _ = Describe("UT-AF-2946 enum containment fallback observability", func() {
 		Expect(logged).To(HaveLen(1), "exactly one fallback log line for one producer bug")
 		Expect(logged[0]).To(Equal(storedCorrelation),
 			"the log's correlation id must join to the persisted event, never a freshly generated one")
+	})
+
+	It("UT-AF-2946-009: a store rejection still drains the fallback, and a corrected re-emit does not re-report it", func() {
+		obs := &capturingFallbackObserver{}
+		rejectingStore := &validatingStore{validate: func(*ogenclient.AuditEventRequest) error {
+			return errors.New("persist-path validation rejected the event")
+		}}
+		core, logs := observer.New(zap.InfoLevel)
+		adapter := NewStoreAdapter(rejectingStore, zapr.NewLogger(zap.New(core)), WithEnumFallbackObserver(obs))
+
+		e := &Event{
+			Type:          EventSessionCreated,
+			CorrelationID: "sess-2946",
+			RequestID:     "sess-2946",
+			UserID:        "operator@corp",
+			Detail: map[string]string{
+				"session_id": "sess-1", "a2a_task_id": "task-1", "user_identity": "alice",
+				"join_mode": "bogus-value",
+			},
+		}
+		adapter.Emit(context.Background(), e)
+
+		Expect(rejectingStore.stored).To(BeEmpty(), "the rejecting store must persist nothing")
+		Expect(obs.observations).To(Equal([]fallbackObservation{
+			{site: "detail_enum", field: "join_mode"},
+		}), "the drain must fire on the store-failure path, not only the success path")
+		Expect(e.containmentFallbacks).To(BeEmpty(), "draining resets the per-event record")
+		Expect(logs.FilterField(zap.String("field", "join_mode")).Len()).To(Equal(1),
+			"the fallback log line must be emitted despite the store rejection")
+
+		// the same event re-emitted with the producer bug corrected must not
+		// re-report the drained fallback (drain-and-reset, not accumulate).
+		e.Detail["join_mode"] = "takeover"
+		adapter.Emit(context.Background(), e)
+		Expect(obs.observations).To(HaveLen(1), "a corrected re-emit records no new fallback")
 	})
 })
