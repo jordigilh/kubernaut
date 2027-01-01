@@ -401,7 +401,10 @@ func (inv *Investigator) doLLMCall(ctx context.Context, state *loopTurnState, me
 // for runLoopTurn to continue with on the next turn.
 func (inv *Investigator) handleTruncation(ctx context.Context, state *loopTurnState, messages []llm.Message, resp llm.ChatResponse, phase katypes.Phase, correlationID string) []llm.Message {
 	state.truncationRetried = true
-	state.maxTokens = escalateMaxTokens(resp.Usage.CompletionTokens)
+	state.maxTokens = resp.TruncationRetryMaxTokens
+	if state.maxTokens == 0 {
+		state.maxTokens = escalateMaxTokens(resp.Usage.CompletionTokens)
+	}
 	inv.logger.Info("LLM response truncated, retrying with escalated MaxTokens",
 		"phase", string(phase),
 		"escalated_max_tokens", state.maxTokens,
