@@ -62,13 +62,27 @@ injection names the required variable and stops startup. A failed
 reload retains the previous client. The provider reads the projected
 token on credential retrieval and picks up rotations automatically.
 
+Pod Identity sends the projected token directly to the node's link-local
+agent over HTTP, bypassing proxies. IRSA uses HTTPS to reach regional STS
+through the default HTTP transport. If your cluster uses `HTTPS_PROXY`,
+include the regional STS hostname in `NO_PROXY` when it requires direct
+access. Neither credential exchange follows redirects.
+
 Remove the other mode's variables and all ambient credential sources.
-Both modes reject `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_SESSION_TOKEN`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`,
-`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_PROFILE`,
-`AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_ENDPOINT_URL`,
-service endpoint overrides and `AWS_CA_BUNDLE`. Remove
-`AWS_BEARER_TOKEN_BEDROCK` because the Anthropic SDK prefers it to
+Both modes reject the following nonempty variables.
+
+- Credentials and legacy aliases include `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_ACCESS_KEY`,
+  `AWS_SECRET_KEY` and `AWS_SECURITY_TOKEN`.
+- Other role and container settings include `AWS_ROLE_SESSION_NAME`,
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN` and `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`.
+- Profile and file settings include `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`,
+  `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE`.
+- Endpoint and trust overrides include `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_STS`,
+  `AWS_ENDPOINT_URL_BEDROCK`, `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` and `AWS_CA_BUNDLE`.
+
+Both modes also reject `AWS_BEARER_TOKEN_BEDROCK` because the
+Anthropic SDK prefers it to
 signed requests. Shared `~/.aws` files and node credentials are ignored.
 
 To enable reasoning, set `ai.llm.reasoning` to

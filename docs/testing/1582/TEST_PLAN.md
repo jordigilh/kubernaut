@@ -1,6 +1,6 @@
 # Test plan for Kubernaut Agent on Amazon Bedrock
 
-TP-1582-v1.4 follows the [IEEE 829 hybrid template](../TEST_PLAN_TEMPLATE.md).
+TP-1582-v1.5 follows the [IEEE 829 hybrid template](../TEST_PLAN_TEMPLATE.md).
 BumaldaOverTheWater94, 2026-12-29, branch `BumaldaOverTheWater94/bedrock`.
 
 ## 1. Introduction
@@ -58,7 +58,7 @@ Ginkgo suites beside these packages.
 | BR-AI-086 AC1–4, AC7–9 | Both client families keep message mapping, opt-in reasoning, tool IDs and the existing restart rule |
 | BR-AI-090 | Every sibling resolves its own credential, route and model |
 | FedRAMP AC-4, AC-6, SC-8 and SI-10 | Conflicting authentication, malformed regions, unsupported IDs and redirects fail closed |
-| FedRAMP IA-5, Pod Identity | IT-014/015 require a projected token and agent-issued temporary credentials. Reject static keys and re-read the token on refresh. |
+| FedRAMP IA-5, Pod Identity | UT-011 and IT-014/015 require a direct node exchange with a projected token. Reject static keys and re-read the token on refresh. |
 | FedRAMP IA-5, IRSA | IT-014/015 require a projected token and role ARN. Reject static keys and exchange the current token with regional STS on refresh. |
 | SOC2 CC8.1 | DD-LLM-006 records the owner decision and migration. UT-003 and IT-014/015 bind the declared mode to its source at startup and reload. |
 
@@ -92,13 +92,14 @@ existing investigation audit tests.
 | IT-KA-1582-010 | Validate the 21,332 and 21,333 boundary on base profiles, siblings and reload. The previous client remains usable. | Yes |
 | IT-KA-1582-011 | Resolve the selected file before construction. An unresolved reference cannot become an anonymous request. | Yes |
 | UT-KA-1582-010 | IAM diagnostics name both key fields and never echo credentials. | Yes |
+| UT-KA-1582-011 | Pod Identity bypasses proxies with both standard and wrapped HTTP defaults. The default transport stays unchanged. | Yes |
 | IT-KA-1582-012 | A malformed or unresolved schema on an unused sibling stops all three routes before a request or callback. | Yes |
 | IT-KA-1582-013 | Every constraint reaches Claude and both Chat endpoints. Replay preserves the schema and call ID. Invalid arguments cannot reach dispatch. | Yes |
 | IT-KA-1582-014 | Missing injection or a competing source stops construction and reload before swap. A mounted AWS profile supplies no fallback. | Yes |
 | IT-KA-1582-015 | Capture the exact projected token and role or agent address, rotate the file and verify renewed SigV4 credentials. | Yes |
 | IT-KA-1582-016 | Run the investigation loop through a truncated answer and a successful retry. Test budgets at 16,384, 20,000 and 21,332, both transport limits and a conflicting explicit cap. | Yes |
 
-Require 10/10 unit scenarios and 16/16 wiring points. A focused AWS journey
+Require 11/11 unit scenarios and 16/16 wiring points. A focused AWS journey
 checks external wire behavior. It does not certify a deployed cluster.
 
 ## 9. Test cases
@@ -114,6 +115,12 @@ checks external wire behavior. It does not certify a deployed cluster.
 4. Try an unknown model, missing credentials, conflicting authentication,
    malformed region, override endpoint and incompatible reasoning setting.
    Verify the failure precedes model dispatch.
+5. Compare the rejected variables in IT-014 with the [setup guide](../../services/kubernaut-agent/bedrock.md#claude-using-the-agents-aws-role).
+   In IT-015, make proxy use fail for the node agent. Confirm the two
+   tokens reach the agent directly and IRSA still uses regional HTTPS.
+6. Check the EventStream dependency on the branch that imports Bedrock.
+   The Go scan flagged v1.6.3 for [GO-2026-5764](https://pkg.go.dev/vuln/GO-2026-5764).
+   Require v1.7.8 or later and a passing scan with the existing allowlist.
 
 ## 10. Environmental needs
 
@@ -141,11 +148,14 @@ from logs.
 ## 13. Execution
 
 ```sh
-go test ./internal/kubernautagent/config ./cmd/kubernautagent -count=1 -ginkgo.focus=1582
+go test ./internal/kubernautagent/config ./cmd/kubernautagent \
+  ./pkg/kubernautagent/llm/anthropicfamily -race -count=1 -ginkgo.focus=1582
 go test ./pkg/shared/types ./pkg/kubernautagent/llm/anthropicfamily ./pkg/kubernautagent/llm/openai
 go build ./...
 go test ./... -run='^$' -timeout=30s
 golangci-lint run --timeout=5m
+go list -m github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream
+IGNORE_FILE=.govulncheck-ignore.yaml ./scripts/ci/govulncheck-gated.sh
 make test
 ```
 

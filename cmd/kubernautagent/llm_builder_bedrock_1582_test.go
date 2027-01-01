@@ -21,7 +21,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,13 +53,36 @@ import (
 
 // Only the external HTTP peer is simulated. Client construction, request
 // signing, profile resolution and response parsing use the production path.
-type bedrockPeer func(*http.Request) (*http.Response, error)
+type bedrockRoundTrip1582 func(*http.Request) (*http.Response, error)
 
-func (f bedrockPeer) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.String() == podAgent1582 {
-		return bedrockReply(`{"AccessKeyId":"synthetic","SecretAccessKey":"test","Token":"session","Expiration":"2099-01-01T00:00:00Z"}`), nil
-	}
+func (f bedrockRoundTrip1582) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+func bedrockPeer(model bedrockRoundTrip1582) *http.Transport {
+	return bedrockTransport1582(model, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"AccessKeyId":"synthetic","SecretAccessKey":"test","Token":"session","Expiration":"2099-01-01T00:00:00Z"}`)
+	})
+}
+
+// Exercise the real HTTP transport for the node agent. Only redirect the
+// socket to loopback, preserving its target host, path and authorization.
+func bedrockTransport1582(https http.RoundTripper, agent http.HandlerFunc) *http.Transport {
+	server := httptest.NewServer(agent)
+	DeferCleanup(server.Close)
+	tr := &http.Transport{
+		Proxy: func(*http.Request) (*url.URL, error) {
+			return nil, fmt.Errorf("unexpected proxy lookup for Pod Identity")
+		},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr != "169.254.170.23:80" {
+				return nil, fmt.Errorf("unexpected dial to %s", addr)
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+		},
+	}
+	tr.RegisterProtocol("https", https)
+	return tr
 }
 
 func bedrockReply(body string) *http.Response {
@@ -233,14 +259,19 @@ type workloadPeer1582 struct {
 	signatures []string
 }
 
+func (p *workloadPeer1582) serveAgent(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	auth := r.Header.Get("Authorization")
+	p.exchanges = append(p.exchanges, "http://"+r.Host+r.URL.RequestURI()+" "+auth)
+	_, _ = fmt.Fprintf(w, `{"AccessKeyId":%q,"SecretAccessKey":"test","Token":"session","Expiration":"2020-01-01T00:00:00Z"}`, auth)
+}
+
 func (p *workloadPeer1582) RoundTrip(r *http.Request) (*http.Response, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	auth := r.Header.Get("Authorization")
 	switch r.URL.Host {
-	case "169.254.170.23":
-		p.exchanges = append(p.exchanges, r.URL.String()+" "+auth)
-		return bedrockReply(fmt.Sprintf(`{"AccessKeyId":%q,"SecretAccessKey":"test","Token":"session","Expiration":"2020-01-01T00:00:00Z"}`, auth)), nil
 	case "sts.us-east-1.amazonaws.com":
 		if err := r.ParseForm(); err != nil {
 			return nil, err
@@ -366,7 +397,7 @@ var _ = Describe("BR-AI-086, BR-AI-090 Bedrock client wiring", Serial, func() {
 
 			It("IT-KA-1582-015 re-reads the projected token after expiry without rebuilding", func(ctx SpecContext) {
 				peer := &workloadPeer1582{}
-				http.DefaultTransport = peer
+				http.DefaultTransport = bedrockTransport1582(peer, peer.serveAgent)
 				client, err := buildLLMClientFromConfig(ctx, cfg.AI.LLM)
 				Expect(err).NotTo(HaveOccurred())
 				DeferCleanup(client.Close)

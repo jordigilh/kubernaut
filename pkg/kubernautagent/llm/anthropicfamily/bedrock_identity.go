@@ -100,13 +100,7 @@ func bedrockCredentials(mode, region string) (aws.CredentialsProvider, error) {
 		return stscreds.NewWebIdentityRoleProvider(regional, source, projected), nil
 	}
 
-	// Keep the projected Pod Identity token on the node even when HTTP_PROXY
-	// is configured for outbound inference.
-	if transport, ok := http.DefaultTransport.(*http.Transport); ok {
-		direct := transport.Clone()
-		direct.Proxy = nil
-		client.Transport = direct
-	}
+	client.Transport = podIdentityTransport(http.DefaultTransport)
 	return endpointcreds.New(source, func(o *endpointcreds.Options) {
 		o.HTTPClient = client
 		o.AuthorizationTokenProvider = endpointcreds.TokenProviderFunc(func() (string, error) {
@@ -114,4 +108,16 @@ func bedrockCredentials(mode, region string) (aws.CredentialsProvider, error) {
 			return string(token), err
 		})
 	}), nil
+}
+
+// Keep the projected Pod Identity token on the node even when HTTP_PROXY
+// is configured for outbound inference.
+func podIdentityTransport(base http.RoundTripper) *http.Transport {
+	if transport, ok := base.(*http.Transport); ok {
+		direct := transport.Clone()
+		direct.Proxy = nil
+		return direct
+	}
+	// A nil client transport would send the token through the wrapper.
+	return &http.Transport{DisableKeepAlives: true}
 }
