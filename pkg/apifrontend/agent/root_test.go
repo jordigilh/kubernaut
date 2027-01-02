@@ -523,7 +523,46 @@ var _ = Describe("Root Agent", func() {
 			Expect(ev.UserID).To(Equal("blocked-user@example.com"))
 			Expect(ev.Detail["tool_name"]).To(Equal("kubernaut_investigate"))
 			Expect(ev.Detail["endpoint"]).To(Equal("a2a"))
-			Expect(ev.Detail["groups"]).To(Equal("observability"))
+			Expect(ev.Detail["user_role"]).To(Equal("observability"),
+				"#2991 (AU-3): the JWT's group claims must persist as user_role; the schema has no groups field")
+		})
+
+		It("UT-AF-2991-003: A2A tool-call rate-limit denial emits limit_type=a2a_tool (#2991, AU-3)", func() {
+			spyAuditor := &spyAuditEmitter{}
+			limiter := ratelimit.NewUserLimiter(ratelimit.PerUserConfig{
+				RequestsPerMinute:     60,
+				MaxConcurrentSessions: 3,
+				ToolCallsPerMinute:    1,
+			})
+			defer limiter.Stop()
+			guard := agentpkg.NewRateLimitGuardForTest(limiter, spyAuditor)
+
+			testTool, err := functiontool.New(functiontool.Config{
+				Name:        "kubernaut_investigate",
+				Description: "test tool for #2991",
+			}, func(_ agent.Context, _ struct{}) (struct{}, error) {
+				return struct{}{}, nil
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			baseCtx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{
+				Username: "flood@example.com",
+				Groups:   []string{"sre"},
+			})
+			ctx := mockToolCtx{Context: baseCtx, callID: "rl-a2a-003"}
+
+			_, err = guard(ctx, testTool, map[string]any{})
+			Expect(err).NotTo(HaveOccurred())
+			result, err := guard(ctx, testTool, map[string]any{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(HaveKey("error"), "the over-limit call must be denied")
+
+			Expect(spyAuditor.events).To(HaveLen(1))
+			d := spyAuditor.events[0].Detail
+			Expect(d["limit_type"]).To(Equal("a2a_tool"),
+				"#2991 (AU-3): the emitter must write the schema key limit_type so the persisted payload carries the tier")
+			Expect(d["limit_value"]).To(Equal("1"),
+				"#2991 round 2 (AU-3 parity): the configured tool-call rate must persist as limit_value")
 		})
 
 		It("UT-AF-1332-081: no-identity denial emits audit event with reason (SI-4)", func() {

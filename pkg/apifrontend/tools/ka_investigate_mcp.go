@@ -984,14 +984,14 @@ func acquireSessionSlot(ctx context.Context, cfg *InvestigateConfig, rrID, usern
 			UserID: username,
 			// Both fields are set explicitly so the refusal reconstructs by
 			// remediation_id (CC7.2), mirroring the console cancel handler.
+			// The schema key is limit_type: the payload builder reads
+			// limit_type/limit_value, never a tier key.
 			CorrelationID: rrID,
 			Detail: map[string]string{
-				// buildRateLimitDeniedPayload reads limit_type; the
-				// tier value rides both keys, tier kept as an extra.
-				"limit_type": "user_session",
-				"tier":       "user_session",
-				"rr_id":      rrID,
-				"reason":     "max_concurrent_sessions",
+				"limit_type":  "user_session",
+				"limit_value": cfg.SessionLimiter.SessionCapSnapshot(),
+				"rr_id":       rrID,
+				"reason":      "max_concurrent_sessions",
 			},
 		})
 	}

@@ -25,6 +25,14 @@ type IPLimiter struct {
 	stopOnce sync.Once
 }
 
+// burstSnapshot returns the configured burst as the audit limit_value,
+// under the lock so emission cannot race UpdateLimits.
+func (l *IPLimiter) burstSnapshot() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strconv.Itoa(l.cfg.Burst)
+}
+
 type ipEntry struct {
 	limiter  *rate.Limiter
 	lastSeen time.Time
@@ -109,6 +117,35 @@ type UserLimiter struct {
 	tools    map[string]*userEntry
 	stopCh   chan struct{}
 	stopOnce sync.Once
+}
+
+// requestRateSnapshot returns the configured per-minute request rate as
+// the audit limit_value, under the lock so emission cannot race
+// UpdateRequestRate.
+func (l *UserLimiter) requestRateSnapshot() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strconv.Itoa(l.cfg.RequestsPerMinute)
+}
+
+// ToolCallsSnapshot returns the configured per-minute tool-call rate as
+// the audit limit_value for the a2a_tool tier, under the lock (same
+// contract as requestRateSnapshot). Exported: consumed by the agent
+// package's A2A guard emitter.
+func (l *UserLimiter) ToolCallsSnapshot() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strconv.Itoa(l.cfg.ToolCallsPerMinute)
+}
+
+// SessionCapSnapshot returns the configured concurrent-session cap as the
+// audit limit_value for the user_session tier, under the lock (same
+// contract as requestRateSnapshot). Exported: consumed by the tools
+// package's session-cap emitter.
+func (l *UserLimiter) SessionCapSnapshot() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strconv.Itoa(l.cfg.MaxConcurrentSessions)
 }
 
 type userEntry struct {
@@ -381,7 +418,12 @@ func PreAuthMiddlewareWithConfig(cfg PreAuthMiddlewareConfig) func(http.Handler)
 					cfg.Auditor.Emit(r.Context(), &audit.Event{
 						Type:     audit.EventRateLimitDenied,
 						SourceIP: ip,
-						Detail:   map[string]string{"tier": "ip"},
+						// Schema keys: limit_type is the wire contract;
+						// burst is the cap actually exceeded.
+						Detail: map[string]string{
+							"limit_type":  "ip",
+							"limit_value": cfg.Limiter.burstSnapshot(),
+						},
 					})
 				}
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
@@ -421,7 +463,12 @@ func PostAuthMiddlewareWithConfig(cfg PostAuthMiddlewareConfig) func(http.Handle
 						Type:     audit.EventRateLimitDenied,
 						UserID:   identity.Username,
 						SourceIP: httputil.ExtractClientIP(r),
-						Detail:   map[string]string{"tier": "user"},
+						// Schema keys: limit_type is the wire contract;
+						// the per-minute rate is the configured limit.
+						Detail: map[string]string{
+							"limit_type":  "user",
+							"limit_value": cfg.Limiter.requestRateSnapshot(),
+						},
 					})
 				}
 				w.Header().Set("Retry-After", "1")
