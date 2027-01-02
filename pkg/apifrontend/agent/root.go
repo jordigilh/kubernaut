@@ -697,7 +697,12 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 		enrichEvidenceReadFingerprint(t, output, toolErr, detail)
 
 		// #2994: duration from the paired Before callback's start capture;
-		// no start (before never ran) omits the key — never fabricated.
+		// no start (before never ran) omits the Detail key — never
+		// fabricated at the map level. Wire truth (#2994): the payload's
+		// ExecutionDurationMs is a REQUIRED plain int, so the absent key
+		// persists as 0 on the wire; distinguishing data lives in the
+		// Detail-map omission, and a schema amendment (optional duration)
+		// is deferred to Slice 2.
 		recordAuditToolDuration(&starts, ctx, detail)
 
 		userID := ""
@@ -735,7 +740,10 @@ func enrichEvidenceReadFingerprint(t tool.Tool, output map[string]any, toolErr e
 // recordAuditToolDuration writes execution_duration_ms (#2994) from the
 // paired Before callback's start capture, mirroring recordToolDuration's
 // sync.Map-by-FunctionCallID pattern; no start (before never ran) omits the
-// key — never fabricated.
+// Detail key — never fabricated at the map level. Wire truth (#2994): the
+// payload's ExecutionDurationMs is a REQUIRED plain int, so the absent key
+// persists as 0 on the wire; a schema amendment (optional duration) is
+// deferred to Slice 2.
 func recordAuditToolDuration(starts *sync.Map, ctx agent.Context, detail map[string]string) {
 	raw, ok := starts.LoadAndDelete(ctx.FunctionCallID())
 	if !ok {

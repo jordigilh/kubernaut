@@ -99,4 +99,47 @@ var _ = Describe("StoreAdapter builder mappings (#2994)", func() {
 		_, present := payload.RrName.Get()
 		Expect(present).To(BeFalse())
 	})
+
+	// #2994 wire truth (agent family): the emitter-side contract "omit the
+	// key, never write 0" is unenforceable at the wire —
+	// ApifrontendToolExecutedPayload.ExecutionDurationMs is a REQUIRED plain
+	// int, so an absent Detail key serializes as 0. These cells pin that
+	// truth (SOC2 CC7.2, FedRAMP AU-3, ASVS v5.0.0 V16.2.4/V16.5.3).
+	It("UT-AF-2994-024: absent execution_duration_ms persists 0 on the REQUIRED tool.executed field (wire truth)", func() {
+		adapter.Emit(context.Background(), &audit.Event{
+			Type: audit.EventToolExecuted,
+			Detail: map[string]string{
+				"session_id":   "sess-2994-024",
+				"tool_name":    "kubectl_get",
+				"tool_outcome": "success",
+			},
+		})
+
+		ev := store.lastEvent()
+		Expect(ev).NotTo(BeNil())
+		payload, ok := ev.EventData.GetApifrontendToolExecutedPayload()
+		Expect(ok).To(BeTrue())
+		Expect(payload.ExecutionDurationMs).To(Equal(0),
+			"#2994 wire truth: ExecutionDurationMs is a REQUIRED plain int; the agent emitter's Detail-map omission (agent/root.go recordAuditToolDuration) persists as 0, distinguishing data lives in the Detail-map omission, and a schema amendment (optional duration) is deferred to Slice 2")
+	})
+
+	// #2994 wire truth (launcher family): same class —
+	// ApifrontendTriageCompletedPayload.TriageDurationMs is a REQUIRED plain
+	// int, so the launcher emitter's zero-start key omission persists as 0.
+	It("UT-AF-2994-025: absent triage_duration_ms persists 0 on the REQUIRED triage.completed field (wire truth)", func() {
+		adapter.Emit(context.Background(), &audit.Event{
+			Type: audit.EventTriageCompleted,
+			Detail: map[string]string{
+				"session_id":     "sess-2994-025",
+				"triage_outcome": "no_issue_found",
+			},
+		})
+
+		ev := store.lastEvent()
+		Expect(ev).NotTo(BeNil())
+		payload, ok := ev.EventData.GetApifrontendTriageCompletedPayload()
+		Expect(ok).To(BeTrue())
+		Expect(payload.TriageDurationMs).To(Equal(0),
+			"#2994 wire truth: TriageDurationMs is a REQUIRED plain int; the launcher emitter's zero-start Detail-map omission (launcher/launcher.go) persists as 0, distinguishing data lives in the Detail-map omission, and a schema amendment (optional duration) is deferred to Slice 2")
+	})
 })

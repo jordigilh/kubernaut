@@ -259,8 +259,11 @@ func buildAfterExecuteCallback(log logr.Logger, auditor audit.Emitter) adka2a.Af
 				triageOutcome = string(ogenclient.ApifrontendTriageCompletedPayloadTriageOutcomeRrCreated)
 			}
 			// #2994: triage_duration_ms rides the CreateContext the Before
-			// callback injected; a zero start (no Before ran) omits the key
-			// rather than fabricating 0.
+			// callback injected; a zero start (no Before ran) omits the
+			// Detail key — never fabricated at the map level. Wire truth
+			// (#2994): the payload's TriageDurationMs is a REQUIRED plain
+			// int, so the absent key persists as 0 on the wire; a schema
+			// amendment (optional duration) is deferred to Slice 2.
 			triageDetail := map[string]string{
 				"task_id":        ids.TaskID,
 				"session_id":     ids.SessionID,
