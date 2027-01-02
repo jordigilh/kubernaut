@@ -61,8 +61,11 @@ func (t *AuditingJWTDelegationTransport) RoundTrip(req *http.Request) (*http.Res
 			Type:   audit.EventJWTDelegation,
 			UserID: username,
 			Detail: map[string]string{
-				"target_host": req.URL.Scheme + "://" + req.URL.Host,
-				"method":      req.Method,
+				// #2994: the builder (buildJWTDelegationPayload) reads
+				// "target_service"; the old "target_host" key left the
+				// REQUIRED payload field persisting empty.
+				"target_service": req.URL.Scheme + "://" + req.URL.Host,
+				"method":         req.Method,
 			},
 		})
 	}
