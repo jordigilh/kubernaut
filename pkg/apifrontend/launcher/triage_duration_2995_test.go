@@ -43,7 +43,7 @@ var _ sharedaudit.AuditStore = (*stubAuditStore)(nil)
 // UT-AF-2995-P1 [BR-AUDIT-005, AU-3, SI-10]: the real before→after callback
 // pair measures a numeric triage_duration_ms on triage.completed, so the
 // detail_int containment site records no fallback — the launcher producer
-// bug (#2993) is closed in this PR rather than deferred.
+// gap is closed in this PR rather than deferred.
 var _ = Describe("triage duration measurement (#2995 producer fix)", func() {
 	It("UT-AF-2995-P1: before→after measures a numeric triage_duration_ms and raises no detail_int fallback", func() {
 		obs := &capturingFallbackObserver{}
