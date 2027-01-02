@@ -304,4 +304,53 @@ eval instant at 11m %s
 		engine := promqltest.NewTestEngine(suiteT, false, 0, promqltest.DefaultMaxSamplesPerQuery)
 		promqltest.RunTest(suiteT, testInput, engine)
 	})
+
+	// UT-AF-2989-013: the alert split. The critical
+	// ApifrontendAuditEnumFallback alert never fires for the remaining
+	// known pre-existing detail_int producer series (total_duration_ms,
+	// the statemachine degraded path) while still firing for every other
+	// series — including triage_duration_ms, whose producer now measures
+	// the task span so a firing is a genuine regression; the
+	// warning-severity ApifrontendAuditEnumFallbackKnownSeries alert fires
+	// for exactly the known series. Both expressions are loaded from the
+	// rules fixture, never copied.
+	It("UT-AF-2989-013: the known detail_int series pages warning, everything else pages critical", func() {
+		prf := loadPrometheusRules()
+		var criticalExpr, warningExpr string
+		for _, group := range prf.Spec.Groups {
+			for _, r := range group.Rules {
+				switch r.Alert {
+				case "ApifrontendAuditEnumFallback":
+					criticalExpr = strings.TrimSpace(r.Expr)
+				case "ApifrontendAuditEnumFallbackKnownSeries":
+					warningExpr = strings.TrimSpace(r.Expr)
+				}
+			}
+		}
+		Expect(criticalExpr).NotTo(BeEmpty(), "the critical alert must exist in the rules fixture")
+		Expect(warningExpr).NotTo(BeEmpty(), "the warning-severity known-series alert must exist in the rules fixture")
+		critical := strings.Join(strings.Fields(criticalExpr), " ")
+		warning := strings.Join(strings.Fields(warningExpr), " ")
+
+		// No zero baseline anywhere: every series is the no-baseline shape
+		// the unless arm must catch.
+		testInput := fmt.Sprintf(`
+load 1m
+  af_audit_enum_fallback_total{job="apifrontend",site="detail_int",field="failure_count"} 1+0x15
+  af_audit_enum_fallback_total{job="apifrontend",site="detail_int",field="triage_duration_ms"} 1+0x15
+  af_audit_enum_fallback_total{job="apifrontend",site="detail_int",field="total_duration_ms"} 1+0x15
+  af_audit_enum_fallback_total{job="apifrontend",site="detail_enum",field="join_mode"} 1+0x15
+
+eval instant at 3m %s
+  af_audit_enum_fallback_total{job="apifrontend",site="detail_int",field="failure_count"} 1
+  af_audit_enum_fallback_total{job="apifrontend",site="detail_int",field="triage_duration_ms"} 1
+  af_audit_enum_fallback_total{job="apifrontend",site="detail_enum",field="join_mode"} 1
+
+eval instant at 3m %s
+  af_audit_enum_fallback_total{job="apifrontend",site="detail_int",field="total_duration_ms"} 1
+`, critical, warning)
+
+		engine := promqltest.NewTestEngine(suiteT, false, 0, promqltest.DefaultMaxSamplesPerQuery)
+		promqltest.RunTest(suiteT, testInput, engine)
+	})
 })

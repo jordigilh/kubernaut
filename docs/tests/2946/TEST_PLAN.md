@@ -63,7 +63,7 @@ Side fix required by the observability: `isConsoleReadFailure` previously comput
 
 ## 6. Out of scope (receipted)
 
-- **`detailInt` silent default** (`strconv.Atoi` → 0): a sibling silent-fallback class in the same file, but outside the issue's four named containment sites; routing to a follow-up if the owner wants numeric containment in the same family.
+- **`detailInt` silent default** (`strconv.Atoi` → 0): a sibling silent-fallback class in the same file, but outside the issue's four named containment sites; routing to a follow-up if the owner wants numeric containment in the same family. *(Resolved by #2989: the numeric family is now observable via site `detail_int` — see docs/tests/2989/TEST_PLAN.md.)*
 - `EventKAResultReceived`'s raw (unnormalized) `tool_outcome` classification (#2370 behavior) — intentionally unchanged.
 - The `#2500` endpoint exemption (fail-closed) — unchanged per UT-AF-2930-009.
 

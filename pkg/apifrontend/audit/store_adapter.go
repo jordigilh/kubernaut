@@ -143,16 +143,40 @@ func detailStr(d map[string]string, key string) string {
 	return d[key]
 }
 
-func detailInt(d map[string]string, key string) int {
-	v, _ := strconv.Atoi(detailStr(d, key))
+// detailInt returns the Detail value for key as int, defaulting to 0 — the
+// numeric containment family (site detail_int): a malformed value is
+// always a producer bug, and an absent key is a bug at the schema-required
+// sites, so the default path records a containment-fallback observation on
+// the event (log + af_audit_enum_fallback_total) instead of silently
+// persisting a semantically different value (AU-3, SI-10). A negative value
+// is the same corruption class: every detailInt field is a count, duration
+// or threshold with no legitimate negative (a duration computed by
+// subtraction can go negative on clock skew) — observed, 0 persisted. An
+// out-of-range value (strconv.ErrRange) persists the 0 default too — never
+// strconv's clamped value, which is equally fabricated. The optional
+// sites (total_events, event_count, failure_threshold) guard key presence
+// at the call site, so a legitimately absent optional count never records
+// a fallback.
+func detailInt(e *Event, key string) int {
+	raw, present := e.Detail[key]
+	if !present {
+		recordContainmentFallback(e, containmentSiteDetailInt, key, "")
+		return 0
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		recordContainmentFallback(e, containmentSiteDetailInt, key, raw)
+		return 0
+	}
 	return v
 }
 
-// containmentFallback is one enum-containment fallback taken while building
-// an event's typed payload: the producer value for a field was missing or
-// not an allowed enum member, and the lineage default was substituted (or
-// the field skipped) to keep the AU-12 event persistable — an emitter bug
-// recorded as a semantically different value unless made observable
+// containmentFallback is one containment fallback taken while building an
+// event's typed payload — enum (value not an allowed member) or numeric
+// (value not a parseable number / required key absent): the producer value
+// was missing or out of contract and the lineage default was substituted
+// (or the field skipped) to keep the AU-12 event persistable — an emitter
+// bug recorded as a semantically different value unless made observable
 // (corruption detectability, AU-3, SI-10).
 type containmentFallback struct {
 	site  string
@@ -164,6 +188,7 @@ type containmentFallback struct {
 // label): one per containment family in this file.
 const (
 	containmentSiteDetailEnum         = "detail_enum"
+	containmentSiteDetailInt          = "detail_int"
 	containmentSiteDegradedMarker     = "degraded_marker"
 	containmentSiteAmbiguityReason    = "ambiguity_reason"
 	containmentSiteConsoleResultState = "console_result_state"
@@ -192,7 +217,7 @@ func (a *StoreAdapter) observeContainmentFallbacks(e *Event, correlation string)
 	fallbacks := e.containmentFallbacks
 	e.containmentFallbacks = nil
 	for _, f := range fallbacks {
-		a.logger.Info("audit enum containment fallback: producer value missing or out of contract, lineage default applied",
+		a.logger.Info("audit containment fallback: producer value missing or out of contract, lineage default applied",
 			"site", f.site,
 			"field", f.field,
 			"raw_value", f.raw,
@@ -601,11 +626,18 @@ func buildRateLimitDeniedPayload(e *Event) ogenclient.AuditEventRequestEventData
 
 func buildCircuitBreakerTripPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
-	return ogenclient.NewApifrontendCircuitbreakerTripPayloadAuditEventRequestEventData(ogenclient.ApifrontendCircuitbreakerTripPayload{
+	payload := ogenclient.ApifrontendCircuitbreakerTripPayload{
 		EventType:    ogenclient.ApifrontendCircuitbreakerTripPayloadEventTypeApifrontendCircuitbreakerTrip,
 		CircuitName:  detailStr(d, "circuit_name"),
-		FailureCount: detailInt(d, "failure_count"),
-	})
+		FailureCount: detailInt(e, "failure_count"),
+	}
+	// failure_threshold is optional: present only when the emitter reports
+	// its configured threshold so the trip's count and the config read side
+	// by side (a recovery transition carries count 0 + the threshold).
+	if _, ok := d["failure_threshold"]; ok {
+		payload.Threshold = ogenclient.NewOptInt(detailInt(e, "failure_threshold"))
+	}
+	return ogenclient.NewApifrontendCircuitbreakerTripPayloadAuditEventRequestEventData(payload)
 }
 
 func buildJWTDelegationPayload(e *Event) ogenclient.AuditEventRequestEventData {
@@ -692,7 +724,7 @@ func buildSessionCompletedPayload(e *Event) ogenclient.AuditEventRequestEventDat
 		EventType:       ogenclient.ApifrontendSessionCompletedPayloadEventTypeApifrontendSessionCompleted,
 		SessionID:       detailStr(d, "session_id"),
 		TerminalPhase:   detailEnum(e, "terminal_phase", ogenclient.ApifrontendSessionCompletedPayloadTerminalPhaseFailed),
-		TotalDurationMs: detailInt(d, "total_duration_ms"),
+		TotalDurationMs: detailInt(e, "total_duration_ms"),
 	})
 }
 
@@ -946,8 +978,20 @@ func buildConsoleAuditLifecycleReadPayload(e *Event) ogenclient.AuditEventReques
 		Truncated:   ogenclient.NewOptBool(detailStr(e.Detail, "truncated") == "true"),
 		RequestID:   ogenclient.NewOptString(e.RequestID),
 	}
-	if total := detailInt(e.Detail, "total_events"); total > 0 {
-		payload.TotalEvents = ogenclient.NewOptInt64(int64(total))
+	// total_events is optional in the payload schema, so only a present-but
+	// malformed value records a containment fallback (detailInt observes
+	// absent keys for required sites only). A present-but-zero count stays
+	// unset — deliberately unlike the sibling event_count in
+	// buildConsoleSessionTranscriptReadPayload, whose explicit zero is a
+	// recorded fact: this slice's invariant is persisted values unchanged
+	// for in-range values, and the total > 0 zero-drop is the pre-slice
+	// behavior. Whether a zero-count lifecycle read should also persist as
+	// a recorded fact is a producer-schema decision for the lifecycle-read
+	// owner, not this observability slice.
+	if _, ok := e.Detail["total_events"]; ok {
+		if total := detailInt(e, "total_events"); total > 0 {
+			payload.TotalEvents = ogenclient.NewOptInt64(int64(total))
+		}
 	}
 	if fingerprint := detailStr(e.Detail, "correlation_fingerprint"); fingerprint != "" {
 		payload.CorrelationFingerprint = ogenclient.NewOptString(opaqueFingerprint(fingerprint))
@@ -975,8 +1019,12 @@ func buildConsoleSessionTranscriptReadPayload(e *Event) ogenclient.AuditEventReq
 	// read), not an absent one: set the optional field whenever the emitter
 	// recorded a count, so a stored zero stays distinguishable from an
 	// unrecorded count (#2903 CodeRabbit review).
+	// event_count is optional (the presence guard keeps an absent count
+	// unset — an explicit zero is a recorded fact); a present-but-malformed
+	// count records a containment fallback via detailInt while still
+	// persisting the recorded (corrupted) 0.
 	if _, ok := e.Detail["event_count"]; ok {
-		payload.EventCount = ogenclient.NewOptInt64(int64(detailInt(e.Detail, "event_count")))
+		payload.EventCount = ogenclient.NewOptInt64(int64(detailInt(e, "event_count")))
 	}
 	return ogenclient.NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData(payload)
 }
@@ -1284,7 +1332,7 @@ func buildTriageCompletedPayload(e *Event) ogenclient.AuditEventRequestEventData
 		EventType:        ogenclient.ApifrontendTriageCompletedPayloadEventTypeApifrontendTriageCompleted,
 		SessionID:        detailStr(d, "session_id"),
 		TriageOutcome:    detailEnum(e, "triage_outcome", ogenclient.ApifrontendTriageCompletedPayloadTriageOutcomeError),
-		TriageDurationMs: detailInt(d, "triage_duration_ms"),
+		TriageDurationMs: detailInt(e, "triage_duration_ms"),
 	})
 }
 
@@ -1376,7 +1424,7 @@ func buildToolExecutedPayloadChecked(e *Event) (ogenclient.AuditEventRequestEven
 		EventType:           ogenclient.ApifrontendToolExecutedPayloadEventTypeApifrontendToolExecuted,
 		SessionID:           detailStr(d, "session_id"),
 		ToolName:            detailStr(d, "tool_name"),
-		ExecutionDurationMs: detailInt(d, "execution_duration_ms"),
+		ExecutionDurationMs: detailInt(e, "execution_duration_ms"),
 		ToolOutcome:         detailEnum(e, "tool_outcome", ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure),
 	}
 	applyToolExecutedOptionalFields(&payload, d)
@@ -1479,6 +1527,6 @@ func buildWorkflowDiscoveryPayload(e *Event) ogenclient.AuditEventRequestEventDa
 	return ogenclient.NewApifrontendWorkflowDiscoveryPayloadAuditEventRequestEventData(ogenclient.ApifrontendWorkflowDiscoveryPayload{
 		EventType:     ogenclient.ApifrontendWorkflowDiscoveryPayloadEventTypeApifrontendWorkflowDiscovery,
 		RrID:          detailStr(d, "rr_id"),
-		WorkflowCount: detailInt(d, "workflow_count"),
+		WorkflowCount: detailInt(e, "workflow_count"),
 	})
 }

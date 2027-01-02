@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -195,6 +196,7 @@ func registerStubTools(srv *mcp.Server, cfg MCPConfig, interactiveEnabled bool) 
 		auditor := cfg.Auditor
 		toolName := t.Name
 		srv.AddTool(toolDef, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			start := time.Now()
 			if cb != nil {
 				cb(ctx, toolName)
 			}
@@ -206,7 +208,14 @@ func registerStubTools(srv *mcp.Server, cfg MCPConfig, interactiveEnabled bool) 
 				auditor.Emit(ctx, &audit.Event{
 					Type:   audit.EventToolExecuted,
 					UserID: username,
-					Detail: map[string]string{"tool_name": toolName, "tool_outcome": string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure)},
+					Detail: map[string]string{
+						"tool_name": toolName,
+						"tool_outcome": string(
+							ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure),
+						// Schema-required numeric: the measured stub wall
+						// time, so this fallback emitter is contract-complete.
+						"execution_duration_ms": strconv.FormatInt(time.Since(start).Milliseconds(), 10),
+					},
 				})
 			}
 			return &mcp.CallToolResult{
