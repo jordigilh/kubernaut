@@ -534,6 +534,7 @@ var _ = Describe("Root Agent", func() {
 				MaxConcurrentSessions: 3,
 				ToolCallsPerMinute:    1,
 			})
+			defer limiter.Stop()
 			guard := agentpkg.NewRateLimitGuardForTest(limiter, spyAuditor)
 
 			testTool, err := functiontool.New(functiontool.Config{

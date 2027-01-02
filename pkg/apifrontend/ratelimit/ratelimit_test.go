@@ -239,6 +239,7 @@ var _ = Describe("Rate limiting", func() {
 				ToolCallsPerMinute:    60,
 			}
 			limiter := ratelimit.NewUserLimiter(cfg)
+			defer limiter.Stop()
 			recorder := &auditRecorder{}
 			handler := ratelimit.PostAuthMiddlewareWithConfig(ratelimit.PostAuthMiddlewareConfig{
 				Limiter: limiter,
