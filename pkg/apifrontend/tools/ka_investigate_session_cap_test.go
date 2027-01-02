@@ -180,7 +180,10 @@ var _ = Describe("AF per-user concurrent session cap (#2853, AF-CRIT-2, BR-RBAC-
 			Expect(denial).NotTo(BeNil(), "EventRateLimitDenied must be emitted on cap refusal")
 			Expect(denial.UserID).To(Equal("alice"))
 			Expect(denial.Detail["rr_id"]).To(Equal("rr-cap-005b"))
-			Expect(denial.Detail["tier"]).To(Equal("user_session"))
+			Expect(denial.Detail["limit_type"]).To(Equal("user_session"),
+				"#2991 (AU-3): the emitter must write the schema key limit_type so the persisted payload carries the tier")
+			Expect(denial.Detail["limit_value"]).To(Equal("1"),
+				"#2991 round 2 (AU-3 parity): the configured session cap must persist as limit_value")
 		})
 	})
 

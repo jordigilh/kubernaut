@@ -109,6 +109,8 @@ var _ = Describe("Console Access Endpoint (#1919)", func() {
 		Expect(ev.Type).To(Equal(audit.EventAuthAccessDenied))
 		Expect(ev.UserID).To(Equal(consoleTestUser.Username))
 		Expect(ev.Detail["endpoint"]).To(Equal("console"))
+		Expect(ev.Detail["user_role"]).To(Equal("sre"),
+			"#2991 (AU-3): the JWT's group claims must persist as user_role")
 	})
 
 	It("IT-AF-1919-004 [IA-2]: GET /a2a/access returns 401 without a bearer token (route sits behind AuthMiddleware)", func() {
