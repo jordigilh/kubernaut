@@ -81,6 +81,8 @@ var _ = Describe("CircuitBreakerAuditFunc numeric containment (#2989)", func() {
 		Expect(json.Unmarshal(raw, &envelope)).To(Succeed())
 		Expect(envelope.EventData).To(HaveKeyWithValue("failure_count", float64(2)),
 			"failure_count must carry the consecutive-failure count at the trip: the threshold, since ReadyToTrip fires at equality")
+		Expect(envelope.EventData).To(HaveKeyWithValue("circuit_name", "ka"),
+			"the payload's schema-required circuit_name carries the dependency name, never empty")
 		Expect(obs.observations).To(BeEmpty(),
 			"a contract-complete emitter must not raise a numeric containment fallback")
 	})

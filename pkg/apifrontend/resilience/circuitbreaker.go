@@ -32,7 +32,10 @@ func CircuitBreakerAuditFunc(auditor audit.Emitter) func(string, gobreaker.State
 			auditor.Emit(context.Background(), &audit.Event{
 				Type: audit.EventCircuitBreakerTrip,
 				Detail: map[string]string{
-					"dependency":        dep,
+					"dependency": dep,
+					// circuit_name is the payload schema's required field for
+					// this event; the emitter's dependency name fills it.
+					"circuit_name":      dep,
 					"from_state":        from.String(),
 					"to_state":          to.String(),
 					"failure_count":     strconv.FormatUint(uint64(failureCount), 10),
