@@ -71,8 +71,8 @@ Alerting rules are defined in `test/fixtures/kubernetes/apifrontend/base/05-prom
 | `ApifrontendToolErrorRate` | SLO-4 | Tool error rate > 5% for 5m | critical |
 | `ApifrontendAuthLatencyHigh` | SLO-5 | Auth P99 > 1s for 5m | warning |
 | `ApifrontendSustainedAttackPattern` | Operational | Rate limits + 401s concurrently > 5/s for 5m | critical |
-| `ApifrontendAuditEnumFallback` | FedRAMP AU-3/SI-10 | Any containment fallback (enum or numeric) except the two known detail_int producer series, immediate | critical |
-| `ApifrontendAuditEnumFallbackKnownSeries` | FedRAMP AU-3/SI-10 | The two receipted pre-existing detail_int producer series (triage_duration_ms, total_duration_ms), immediate | warning |
+| `ApifrontendAuditEnumFallback` | FedRAMP AU-3/SI-10 | Any containment fallback (enum or numeric) except the known detail_int total_duration_ms producer series, immediate | critical |
+| `ApifrontendAuditEnumFallbackKnownSeries` | FedRAMP AU-3/SI-10 | The receipted pre-existing detail_int total_duration_ms producer series (statemachine degraded path, logged at the producer), immediate | warning |
 
 Removed from this table (triaged 2027-01-01, PR #2990 round):
 

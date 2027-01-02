@@ -23,28 +23,32 @@ emission path stopped setting a required key. Producers are expected to write
 compile-time constants or typed values, so a critical firing is a code defect —
 never user input.
 
-Known-firing series at deploy time (pre-existing producer bugs this observability
-surfaced, not regressions of the fallback machinery) — these page the
+Known-firing series at deploy time (a pre-existing producer gap this observability
+surfaced, not a regression of the fallback machinery) — it pages the
 **warning**-severity `ApifrontendAuditEnumFallbackKnownSeries` alert, never
-critical, until their fixes land:
+critical, until a producer fix lands:
 
-- `detail_int`/`triage_duration_ms` — the launcher's triage.completed emitter never
-  sets the schema-required key (#2993). Every stored triage.completed event carries
-  a fabricated `triage_duration_ms: 0` until #2993 lands.
-- `detail_int`/`total_duration_ms` — session/statemachine.go omits the key when the
-  terminal-transition CRD re-read fails or the creation timestamp is zero (the error
-  is swallowed on that path); the stored 0 is fabricated there.
+- `detail_int`/`total_duration_ms` — session/statemachine.go omits the key when
+  the terminal-transition CRD re-read fails or the creation timestamp is zero;
+  both degraded paths now LOG at the producer, so the firing joins to a visible
+  cause. The stored 0 is fabricated there.
+
+The `triage_duration_ms` series graduated off the known-series alert: the
+launcher's triage.completed emitter now measures the task span (a start time
+threaded from the A2A before-callback to the after-callback), so any future
+firing is a genuine regression and pages critical.
 
 The high-frequency emitters were fixed in this slice so ordinary traffic stays
 alert-silent: the A2A tool-call callback, the interactive `kubernaut_message`/
 `kubernaut_status` tools, and the MCP stub fallback handler now measure and emit
-`execution_duration_ms`, and `CircuitBreakerAuditFunc` emits a per-transition
-`failure_count` — the trip-relevant consecutive-failure count derived from
-the transition shape (the configured threshold on a Closed→Open trip, since
-ReadyToTrip fires at equality; 1 on a HalfOpen→Open trip, since gobreaker
-trips a half-open breaker on its first failed probe; 0 on a recovery
-transition, where the reset counters are factually 0) — plus the optional
-`threshold` field carrying the configured value.
+`execution_duration_ms`; the launcher's triage.completed emitter measures
+`triage_duration_ms` across the A2A task span; and `CircuitBreakerAuditFunc`
+emits a per-transition `failure_count` — the trip-relevant consecutive-failure
+count derived from the transition shape (the configured threshold on a
+Closed→Open trip, since ReadyToTrip fires at equality; 1 on a HalfOpen→Open
+trip, since gobreaker trips a half-open breaker on its first failed probe; 0 on
+a recovery transition, where the reset counters are factually 0) — plus the
+optional `threshold` field carrying the configured value.
 
 Metric: `af_audit_enum_fallback_total{site, field}`, incremented once per event per
 distinct fallback (deduplicated within an event). Sites:

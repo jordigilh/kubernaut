@@ -306,14 +306,15 @@ eval instant at 11m %s
 	})
 
 	// UT-AF-2989-013: the alert split. The critical
-	// ApifrontendAuditEnumFallback alert never fires for the two known
-	// pre-existing detail_int producer series (triage_duration_ms,
-	// total_duration_ms) while still firing for every other series
-	// (including other sites); the warning-severity
-	// ApifrontendAuditEnumFallbackKnownSeries alert fires for exactly
-	// those two known series. Both expressions are loaded from the rules
-	// fixture, never copied.
-	It("UT-AF-2989-013: the known detail_int series page warning, everything else pages critical", func() {
+	// ApifrontendAuditEnumFallback alert never fires for the remaining
+	// known pre-existing detail_int producer series (total_duration_ms,
+	// the statemachine degraded path) while still firing for every other
+	// series — including triage_duration_ms, whose producer now measures
+	// the task span so a firing is a genuine regression; the
+	// warning-severity ApifrontendAuditEnumFallbackKnownSeries alert fires
+	// for exactly the known series. Both expressions are loaded from the
+	// rules fixture, never copied.
+	It("UT-AF-2989-013: the known detail_int series pages warning, everything else pages critical", func() {
 		prf := loadPrometheusRules()
 		var criticalExpr, warningExpr string
 		for _, group := range prf.Spec.Groups {
@@ -342,10 +343,10 @@ load 1m
 
 eval instant at 3m %s
   af_audit_enum_fallback_total{job="apifrontend",site="detail_int",field="failure_count"} 1
+  af_audit_enum_fallback_total{job="apifrontend",site="detail_int",field="triage_duration_ms"} 1
   af_audit_enum_fallback_total{job="apifrontend",site="detail_enum",field="join_mode"} 1
 
 eval instant at 3m %s
-  af_audit_enum_fallback_total{job="apifrontend",site="detail_int",field="triage_duration_ms"} 1
   af_audit_enum_fallback_total{job="apifrontend",site="detail_int",field="total_duration_ms"} 1
 `, critical, warning)
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -128,11 +129,18 @@ func NewA2AHandler(cfg A2AConfig) (http.Handler, error) { //nolint:gocritic // h
 	}), nil
 }
 
+// triageStartKey carries the A2A task's triage start time from the
+// BeforeExecuteCallback to the AfterExecuteCallback, so the
+// schema-required triage_duration_ms is measured across the real task
+// span, never fabricated.
+type triageStartKey struct{}
+
 // buildBeforeExecuteCallback wraps the user-supplied callback and emits an
 // audit event when an A2A task starts (AU-2 compliance).
 // It also injects CreateContext so the decorator can enrich session creation.
 func buildBeforeExecuteCallback(userCb func(ctx context.Context) (context.Context, error), auditor audit.Emitter) adka2a.BeforeExecuteCallback {
 	return func(ctx context.Context, reqCtx *a2asrv.RequestContext) (context.Context, error) {
+		ctx = context.WithValue(ctx, triageStartKey{}, time.Now())
 		user := auth.UserIdentityFromContext(ctx)
 		username := ""
 		if user != nil {
@@ -256,16 +264,24 @@ func buildAfterExecuteCallback(log logr.Logger, auditor audit.Emitter) adka2a.Af
 			if detail["rr_name"] != "" {
 				triageOutcome = string(ogenclient.ApifrontendTriageCompletedPayloadTriageOutcomeRrCreated)
 			}
+			triageDetail := map[string]string{
+				"task_id":        ids.TaskID,
+				"session_id":     ids.SessionID,
+				"triage_outcome": triageOutcome,
+			}
+			// triage_duration_ms is schema-required: the measured task span
+			// from the before-callback's start. Absent only when the before
+			// callback never ran (an abnormal flow) — the detail_int
+			// observation then correctly signals it.
+			if start, ok := ctx.Value(triageStartKey{}).(time.Time); ok {
+				triageDetail["triage_duration_ms"] = strconv.FormatInt(time.Since(start).Milliseconds(), 10)
+			}
 			auditor.Emit(ctx, &audit.Event{
 				Type:          audit.EventTriageCompleted,
 				CorrelationID: ids.CorrelationID,
 				RequestID:     ids.RequestID,
 				UserID:        username,
-				Detail: map[string]string{
-					"task_id":        ids.TaskID,
-					"session_id":     ids.SessionID,
-					"triage_outcome": triageOutcome,
-				},
+				Detail:        triageDetail,
 			})
 		}
 		return nil

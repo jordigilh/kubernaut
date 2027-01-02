@@ -55,16 +55,19 @@ is receipted below.
   threshold also rides the payload's optional `threshold` field on every
   transition, presence-guarded from the emitter's `failure_threshold` detail
   key.
-- `triage_duration_ms`: **no production emitter ever writes it** — the only
-  triage.completed emitter (launcher/launcher.go) omits the schema-required
-  key, so every event persists a fabricated 0 today. The detail_int observation
-  will fire on deploy and correctly reveals this pre-existing producer bug;
-  fixing the emitter is producer-side work routed to #2993 (the
-  observability slice does not fabricate a duration the launcher never measured).
-- `total_duration_ms`: session/statemachine.go legitimately omits the key
-  when the CRD re-read fails or the creation timestamp is zero — the error is
-  currently swallowed; the observation surfaces that the persisted 0 is
-  fabricated on that path (fail-open safety).
+- `triage_duration_ms`: now measured and written by the launcher's
+  triage.completed emitter (this PR's producer fix, closing #2993): a start
+  time threaded from the A2A BeforeExecuteCallback to the AfterExecuteCallback
+  (the before-callback's returned context reaches the after-callback — verified
+  in the ADK executor wiring). Absent only on an abnormal flow whose
+  before-callback never ran, where the detail_int observation correctly
+  signals it. Pinned by UT-AF-2995-P1.
+- `total_duration_ms`: session/statemachine.go omits the key when the CRD
+  re-read fails or the creation timestamp is zero — both degraded paths now
+  LOG at the producer (the previously swallowed error is visible), and the
+  detail_int observation joins the firing to that logged cause. The series
+  stays on the warning-severity known-series alert until a producer fix
+  lands.
 
 ### Range-error and negative-value decision (review receipts)
 
@@ -90,13 +93,16 @@ its help text and the runbook prose generalize to "containment".
 
 ### Alert split decision (round 2)
 
-The two receipted pre-existing producer series (`triage_duration_ms`,
-`total_duration_ms`) fire on ordinary traffic, so they are excluded from the
-critical `ApifrontendAuditEnumFallback` alert and covered by the new
-warning-severity `ApifrontendAuditEnumFallbackKnownSeries` alert (both arms of
-the critical expression exclude `field=~"triage_duration_ms|total_duration_ms"`;
-the warning alert matches exactly those two series) until their producer fixes
-land. Every other containment series still pages critical.
+The receipted pre-existing producer series fire on ordinary traffic, so they
+are excluded from the critical `ApifrontendAuditEnumFallback` alert and
+covered by the new warning-severity `ApifrontendAuditEnumFallbackKnownSeries`
+alert (both arms of the critical expression exclude the known field name; the
+warning alert matches exactly that series). After the launcher producer fix
+(UT-AF-2995-P1), `triage_duration_ms` graduated off the split: the exclusion
+narrowed to `total_duration_ms` alone (the statemachine degraded path, now
+logged at the producer), so a future `triage_duration_ms` firing — a genuine
+regression of the fixed producer — pages critical. Every other containment
+series pages critical.
 
 ## 2. Cells
 
@@ -121,6 +127,7 @@ All specs emit through the real persist path (validatingStore lineage,
 | UT-AF-2989-013 | Alert split (promql behavioral, both expressions loaded from the rules fixture): the two known detail_int series never fire critical but do fire the warning-severity known-series alert; other sites/fields still fire critical |
 | UT-AF-2989-014 | Sweep retention: an active kubernaut_watch start 6 minutes into a 15-minute run survives a sweep pass (retention = max watch duration + 5m margin); abandoned entries past retention still evicted |
 | UT-AF-2989-015 | Negative values (required and optional): observed as the same corruption class, 0 persisted |
+| UT-AF-2995-P1 | Launcher triage.completed (real before→after callback pair through the ADK context flow): measured numeric triage_duration_ms, no fallback |
 | IT-AF-2989-001 | Wiring: fallback increments `af_audit_enum_fallback_total{site="detail_int",field="failure_count"}` on the real `metrics.Registry` while the event persists |
 
 ## 3. Regressions guarded

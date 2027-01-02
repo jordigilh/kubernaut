@@ -186,22 +186,25 @@ spec:
           # CounterVec children are created lazily, so a new (site, field)
           # series is first scraped already at 1 with no zero baseline, and
           # increase() alone would miss the fallback that created it.
-          # The two known-firing detail_int series (triage_duration_ms,
-          # total_duration_ms — pre-existing producer bugs receipted in the
-          # runbook) are excluded here and covered by the warning-level
-          # ApifrontendAuditEnumFallbackKnownSeries alert below, so ordinary
-          # traffic does not page critical while their fixes land (#2993).
+          # The remaining known-firing detail_int series
+          # (total_duration_ms — the receipted statemachine.go degraded
+          # path, now LOGGED at the producer) is excluded here and covered
+          # by the warning-level ApifrontendAuditEnumFallbackKnownSeries
+          # alert below until its producer lands a fix. triage_duration_ms
+          # is NO LONGER excluded: its producer was fixed to measure the
+          # task span (launcher before→after start time), so a future
+          # firing is a genuine regression and pages critical.
           # The field-name exclusion necessarily applies to every site
           # (Prometheus matchers are conjunctive — a site pin here would
-          # silence ALL other sites), which is safe: both names are
-          # integer-typed OpenAPI fields, never emitted by another
+          # silence ALL other sites), which is safe: the name is an
+          # integer-typed OpenAPI field, never emitted by another
           # containment site.
           expr: |
-            increase(af_audit_enum_fallback_total{job="apifrontend", field!~"triage_duration_ms|total_duration_ms"}[5m]) > 0
+            increase(af_audit_enum_fallback_total{job="apifrontend", field!="total_duration_ms"}[5m]) > 0
             or
             (
-              af_audit_enum_fallback_total{job="apifrontend", field!~"triage_duration_ms|total_duration_ms"} > 0
-              unless on(site, field, instance) af_audit_enum_fallback_total{job="apifrontend", field!~"triage_duration_ms|total_duration_ms"} offset 5m
+              af_audit_enum_fallback_total{job="apifrontend", field!="total_duration_ms"} > 0
+              unless on(site, field, instance) af_audit_enum_fallback_total{job="apifrontend", field!="total_duration_ms"} offset 5m
             )
           for: 0m
           labels:
@@ -212,20 +215,20 @@ spec:
             runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/apifrontend-audit-enum-fallback-runbook.md"
 
         - alert: ApifrontendAuditEnumFallbackKnownSeries
-          # The two receipted pre-existing producer bugs (runbook
-          # known-firing section): the launcher's triage.completed emitter
-          # never writes the schema-required triage_duration_ms (#2993),
-          # and statemachine.go's swallowed CRD re-read omits
-          # total_duration_ms. They fire on ordinary traffic, so they page
-          # at warning severity here — never critical — until their fixes
-          # land; every OTHER containment series stays on the critical
-          # alert above.
+          # The one remaining receipted producer gap (runbook known-firing
+          # section): statemachine.go's degraded terminal-transition path
+          # (CRD re-read failure or zero creation timestamp) omits the
+          # required total_duration_ms — the path now LOGS at the producer,
+          # and this series pages at warning, never critical, until a
+          # producer fix lands. triage_duration_ms graduated off this
+          # alert: its producer now measures the task span, so it pages
+          # critical on any future firing.
           expr: |
-            increase(af_audit_enum_fallback_total{job="apifrontend", site="detail_int", field=~"triage_duration_ms|total_duration_ms"}[5m]) > 0
+            increase(af_audit_enum_fallback_total{job="apifrontend", site="detail_int", field="total_duration_ms"}[5m]) > 0
             or
             (
-              af_audit_enum_fallback_total{job="apifrontend", site="detail_int", field=~"triage_duration_ms|total_duration_ms"} > 0
-              unless on(site, field, instance) af_audit_enum_fallback_total{job="apifrontend", site="detail_int", field=~"triage_duration_ms|total_duration_ms"} offset 5m
+              af_audit_enum_fallback_total{job="apifrontend", site="detail_int", field="total_duration_ms"} > 0
+              unless on(site, field, instance) af_audit_enum_fallback_total{job="apifrontend", site="detail_int", field="total_duration_ms"} offset 5m
             )
           for: 0m
           labels:

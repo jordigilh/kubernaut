@@ -487,12 +487,20 @@ func (s *CRDSessionService) emitSessionCompletedAudit(ctx context.Context, nn ty
 		"session_id":     sessionID,
 		"terminal_phase": string(to),
 	}
+	// The duration is a best-effort enrichment: the CRD re-read can fail
+	// (or carry a zero creation timestamp) mid-transition, and the event
+	// must still be emitted. Both degraded paths log at the producer so
+	// the detail_int observation that follows (the stored 0 is fabricated)
+	// joins to a visible cause — never a silent swallow.
 	var crdForDuration v1alpha1.InvestigationSession
-	if err := s.getReader().Get(ctx, nn, &crdForDuration); err == nil {
-		created := crdForDuration.CreationTimestamp.Time
-		if !created.IsZero() {
-			detail["total_duration_ms"] = fmt.Sprintf("%d", time.Since(created).Milliseconds())
-		}
+	if err := s.getReader().Get(ctx, nn, &crdForDuration); err != nil {
+		s.logger.Error(err, "session completed without total duration: CRD re-read failed",
+			"session_id", sessionID, "phase", string(to))
+	} else if created := crdForDuration.CreationTimestamp.Time; created.IsZero() {
+		s.logger.Info("session completed without total duration: zero creation timestamp",
+			"session_id", sessionID, "phase", string(to))
+	} else {
+		detail["total_duration_ms"] = fmt.Sprintf("%d", time.Since(created).Milliseconds())
 	}
 	s.emitAudit(ctx, audit.EventSessionCompleted, userID, detail)
 }
