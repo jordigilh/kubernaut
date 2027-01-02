@@ -45,24 +45,11 @@ func LoadLLMRuntime(data []byte) (*LLMRuntimeConfig, error) {
 	return &rt, nil
 }
 
-// Validate checks that the LLM runtime config has the minimum required fields.
-// providersWithoutEndpointRequirement lists providers that resolve their
-// endpoint implicitly (via SDK defaults or region config), so an explicit
-// runtime.endpoint is not required for them.
-//
-// #2258: "bedrock", "huggingface", and "openai" were removed from this map.
-// bedrock/huggingface are not supported providers at all (rejected
-// downstream regardless of endpoint -- dead entries left over from the
-// pre-#1598 langchaingo dispatch removal). openai IS a supported provider,
-// but the openaicompat client has no default base URL -- an empty endpoint
-// previously passed validation here and only failed at request time, not
-// startup; this now fails closed at startup like every other non-exempt
-// provider. "vertex" is intentionally retained: though rejected downstream
-// like bedrock/huggingface, it is still documented and tested as an
-// endpoint-optional legacy provider string (configuration-reference.md
-// §5.1, UT-KA-684-103b).
+// These providers derive a regional endpoint or have a default endpoint.
+// Keep the legacy "vertex" exemption for UT-KA-684-103b. Bedrock routes
+// are checked with the complete effective profile in ResolveEffectiveLLM.
 var providersWithoutEndpointRequirement = map[string]bool{
-	"anthropic": true, "vertex": true, "vertex_ai": true,
+	"anthropic": true, "vertex": true, "vertex_ai": true, types.LLMProviderBedrock: true,
 }
 
 func (r *LLMRuntimeConfig) Validate(provider string) error {
@@ -85,7 +72,7 @@ func (r *LLMRuntimeConfig) Validate(provider string) error {
 			return fmt.Errorf("phaseModels[%q]: complete profile is required", phase)
 		}
 		prefix := fmt.Sprintf("phaseModels[%q]", phase)
-		if err := profile.Validate(prefix); err != nil {
+		if err := validateLLMProfile(profile, prefix); err != nil {
 			return err
 		}
 		if len(profile.CustomHeaders) > 0 {

@@ -31,10 +31,12 @@ import (
 // HuggingFace TGI, DeepSeek, Bedrock's OpenAI-compatible surface, or an
 // arbitrary self-hosted/custom endpoint).
 type Client struct {
-	model      string
-	endpoint   string
-	apiKey     string
-	httpClient *http.Client
+	model        string
+	endpoint     string
+	apiKey       string
+	httpClient   *http.Client
+	bedrock      bool
+	mantleStream bool
 	// azureAPIVersion, when non-empty, switches do() from the flat
 	// /chat/completions path + Bearer auth every other provider in this
 	// package's doc comment uses, to Azure OpenAI's own deployment-scoped
@@ -46,6 +48,15 @@ type Client struct {
 
 // Option configures the Client.
 type Option func(*Client)
+
+// WithBedrock checks assistant responses and assembles complete streams.
+// Only Mantle may finish on a trailing usage record.
+func WithBedrock(mantle bool) Option {
+	return func(c *Client) {
+		c.bedrock = true
+		c.mantleStream = mantle
+	}
+}
 
 // WithHTTPClient injects a custom HTTP client for transport chain support
 // (TLS CA, OAuth2, custom headers, circuit breaker — issue #1342).
@@ -92,6 +103,9 @@ func (c *Client) Chat(ctx context.Context, req Request) (*Response, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&wire); err != nil {
 		return nil, fmt.Errorf("openaicompat: decode response: %w", err)
 	}
+	if c.bedrock && (len(wire.Choices) != 1 || wire.Choices[0].Message.Role != "assistant") {
+		return nil, invalidBedrockResponse("expected one assistant response")
+	}
 	return mapResponse(&wire), nil
 }
 
@@ -105,7 +119,7 @@ func (c *Client) StreamChat(ctx context.Context, req Request, yield func(StreamE
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	return streamResponse(resp.Body, yield)
+	return c.streamResponse(resp.Body, yield)
 }
 
 // do builds and sends the HTTP request, returning the raw response after
@@ -135,6 +149,10 @@ func (c *Client) do(ctx context.Context, req Request, stream bool) (*http.Respon
 
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()
+		if c.bedrock {
+			// Never include an echoed prompt or secret in the investigation log.
+			return nil, &APIError{StatusCode: resp.StatusCode, Body: http.StatusText(resp.StatusCode)}
+		}
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(bodyBytes)}
 	}

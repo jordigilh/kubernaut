@@ -98,6 +98,7 @@ func mapResponse(resp *chatCompletionResponse) *Response {
 
 // Streaming wire types.
 type chatCompletionChunk struct {
+	Error   *json.RawMessage            `json:"error,omitempty"`
 	Choices []chatCompletionChunkChoice `json:"choices"`
 	// Usage carries the provider-reported token counts. OpenAI-protocol
 	// servers send it once, typically as a trailing chunk with empty
@@ -107,6 +108,7 @@ type chatCompletionChunk struct {
 }
 
 type chatCompletionChunkChoice struct {
+	Index        json.RawMessage          `json:"index"`
 	Delta        chatCompletionChunkDelta `json:"delta"`
 	FinishReason *string                  `json:"finish_reason"`
 }
@@ -119,7 +121,7 @@ type chatCompletionChunkDelta struct {
 }
 
 type chatChunkToolCall struct {
-	Index    int             `json:"index"`
+	Index    *int            `json:"index"`
 	ID       string          `json:"id,omitempty"`
 	Function chatChunkToolFn `json:"function"`
 }
@@ -150,9 +152,95 @@ type toolCallAccumulator struct {
 // AFTER the finish_reason chunk — emitting at finish_reason time would
 // leave Final.Usage permanently zero — #2387.
 type streamTerminal struct {
-	usage   TokenUsage
-	pending *StreamEvent
-	yield   func(StreamEvent) bool
+	usage        TokenUsage
+	pending      *StreamEvent
+	yield        func(StreamEvent) bool
+	bedrock      bool
+	assistant    bool
+	text         strings.Builder
+	usageTrailer bool
+}
+
+// BedrockResponseError keeps wire validation in the shared client. KA
+// owns retry policy, so the reader does not import the agent's llm package.
+type BedrockResponseError struct {
+	detail    string
+	Retryable bool
+}
+
+func (e *BedrockResponseError) Error() string {
+	return "openaicompat: bedrock " + e.detail
+}
+
+func invalidBedrockResponse(reason string) error {
+	return &BedrockResponseError{detail: reason}
+}
+
+// Provider text can echo credentials or prompts. Surface only recognized
+// codes and types, retaining the default retry policy for unknown errors.
+func bedrockServiceError(raw json.RawMessage) error {
+	var data struct {
+		Code string `json:"code"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &data); err == nil {
+		for _, kind := range []string{data.Code, data.Type} {
+			switch kind {
+			case "invalid_request_error", "invalid_api_key", "authentication_error", "permission_error",
+				"ValidationException", "AccessDeniedException", "ResourceNotFoundException":
+				return &BedrockResponseError{detail: "provider error (" + kind + ")"}
+			case "rate_limit_error", "rate_limit_exceeded", "server_error", "overloaded_error",
+				"ThrottlingException", "InternalServerException", "ServiceUnavailableException":
+				return &BedrockResponseError{detail: "provider error (" + kind + ")", Retryable: true}
+			}
+		}
+	}
+	return &BedrockResponseError{detail: "provider error", Retryable: true}
+}
+
+// Bedrock returns one choice. Its final usage can follow the finish
+// reason, but no additional deltas or errors can complete a tool turn.
+func (t *streamTerminal) checkBedrockChunk(chunk *chatCompletionChunk, calls map[int]*toolCallAccumulator) error {
+	if !t.bedrock {
+		return nil
+	}
+	if chunk.Error != nil {
+		return bedrockServiceError(*chunk.Error)
+	}
+	if len(chunk.Choices) == 0 && chunk.Usage != nil {
+		t.usageTrailer = t.pending != nil
+		return nil
+	}
+	// Only the Bedrock route requires an explicit choice zero. Keep
+	// other providers' index representations opaque.
+	if len(chunk.Choices) != 1 || string(chunk.Choices[0].Index) != "0" || t.pending != nil {
+		return invalidBedrockResponse("unexpected stream choice")
+	}
+	delta := chunk.Choices[0].Delta
+	if (!t.assistant || delta.Role != "") && delta.Role != "assistant" {
+		return invalidBedrockResponse("expected an assistant stream")
+	}
+	t.assistant = true
+	return checkBedrockTools(delta.ToolCalls, calls)
+}
+
+func checkBedrockTools(parts []chatChunkToolCall, calls map[int]*toolCallAccumulator) error {
+	seen := make(map[int]bool, len(parts))
+	for _, part := range parts {
+		if part.Index == nil || *part.Index < 0 || seen[*part.Index] {
+			return invalidBedrockResponse("invalid tool index")
+		}
+		seen[*part.Index] = true
+		if call := calls[*part.Index]; call != nil {
+			if part.ID != "" && call.id != "" && part.ID != call.id {
+				return invalidBedrockResponse("tool ID changed")
+			}
+			if part.Function.Name != "" && call.name != "" && part.Function.Name != call.name {
+				return invalidBedrockResponse("tool name changed")
+			}
+		}
+	}
+	return nil
 }
 
 // feed incorporates one decoded chunk: usage capture (last-write wins —
@@ -178,6 +266,9 @@ func (t *streamTerminal) buffer(ev StreamEvent) bool {
 		t.pending = &ev
 		return true
 	}
+	if t.bedrock {
+		t.text.WriteString(ev.Delta)
+	}
 	return t.yield(ev)
 }
 
@@ -189,19 +280,35 @@ func (t *streamTerminal) flush() bool {
 	}
 	if t.pending.Final != nil {
 		t.pending.Final.Usage = t.usage
+		if t.bedrock {
+			t.pending.Final.Message.Content = t.text.String()
+		}
 	}
 	return t.yield(*t.pending)
 }
 
-func streamResponse(body io.Reader, yield func(StreamEvent) bool) error {
+func (t *streamTerminal) validateEnd(sawDone, mantle bool) error {
+	if t.bedrock && (t.pending == nil || t.pending.Final == nil || t.pending.Final.FinishReason == "") {
+		return invalidBedrockResponse("stream ended before a finish reason")
+	}
+	if sawDone || (mantle && t.usageTrailer) {
+		return nil
+	}
+	if t.bedrock {
+		return invalidBedrockResponse("stream ended before [DONE]")
+	}
+	return fmt.Errorf("openaicompat: stream ended before [DONE]")
+}
+
+func (c *Client) streamResponse(body io.Reader, yield func(StreamEvent) bool) error {
 	accumulators := make(map[int]*toolCallAccumulator)
 	var reasoning strings.Builder
-	terminal := &streamTerminal{yield: yield}
+	terminal := &streamTerminal{yield: yield, bedrock: c.bedrock}
 	scanner := bufio.NewScanner(body)
 	sawDone := false
 
 	for scanner.Scan() {
-		data, ok := sseDataLine(scanner.Text())
+		data, ok := c.sseDataLine(scanner.Text())
 		if !ok {
 			continue
 		}
@@ -212,7 +319,13 @@ func streamResponse(body io.Reader, yield func(StreamEvent) bool) error {
 
 		var chunk chatCompletionChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			if c.bedrock {
+				return invalidBedrockResponse("cannot decode SSE chunk")
+			}
 			return fmt.Errorf("openaicompat: decode SSE chunk: %w", err)
+		}
+		if err := terminal.checkBedrockChunk(&chunk, accumulators); err != nil {
+			return err
 		}
 		if !terminal.feed(&chunk, accumulators, &reasoning) {
 			return nil
@@ -222,8 +335,8 @@ func streamResponse(body io.Reader, yield func(StreamEvent) bool) error {
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("openaicompat: read SSE stream: %w", err)
 	}
-	if !sawDone {
-		return fmt.Errorf("openaicompat: stream ended before [DONE]")
+	if err := terminal.validateEnd(sawDone, c.mantleStream); err != nil {
+		return err
 	}
 	if !terminal.flush() {
 		return nil
@@ -233,7 +346,13 @@ func streamResponse(body io.Reader, yield func(StreamEvent) bool) error {
 
 // sseDataLine extracts the payload from an SSE "data: ..." line. ok is
 // false for lines that are not data lines (comments, blank keep-alives).
-func sseDataLine(line string) (data string, ok bool) {
+func (c *Client) sseDataLine(line string) (data string, ok bool) {
+	if c.bedrock {
+		// The SSE field separator may be followed by one optional space.
+		// A compact error must invalidate any buffered tool turn.
+		value, found := strings.CutPrefix(line, "data:")
+		return strings.TrimPrefix(value, " "), found
+	}
 	if !strings.HasPrefix(line, "data: ") {
 		return "", false
 	}
@@ -267,10 +386,15 @@ func processStreamChoice(choice chatCompletionChunkChoice, accumulators map[int]
 // per-index accumulator.
 func accumulateToolCallDeltas(toolCalls []chatChunkToolCall, accumulators map[int]*toolCallAccumulator) {
 	for _, tc := range toolCalls {
-		acc, exists := accumulators[tc.Index]
+		// Preserve the implicit zero used by other compatible providers.
+		index := 0
+		if tc.Index != nil {
+			index = *tc.Index
+		}
+		acc, exists := accumulators[index]
 		if !exists {
 			acc = &toolCallAccumulator{}
-			accumulators[tc.Index] = acc
+			accumulators[index] = acc
 		}
 		if tc.ID != "" {
 			acc.id = tc.ID

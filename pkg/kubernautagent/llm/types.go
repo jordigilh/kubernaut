@@ -75,6 +75,9 @@ type ChatResponse struct {
 	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
 	Usage        TokenUsage `json:"usage,omitempty"`
 	FinishReason string     `json:"finish_reason,omitempty"`
+	// TruncationRetryMaxTokens is a provider-calculated total for the
+	// investigator's one retry. Zero keeps the usual usage-based policy.
+	TruncationRetryMaxTokens int `json:"-"`
 }
 
 // Message represents a single conversation message.
