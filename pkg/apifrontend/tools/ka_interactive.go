@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -57,6 +59,9 @@ func invokeInteractiveAction(ctx context.Context, mcpClient ka.MCPClient, action
 	toolCtx, cancel := context.WithTimeout(ctx, PooledToolCallTimeout)
 	defer cancel()
 	toolCtx = ka.WithEventLifetime(toolCtx, ctx)
+	// #2994: time the InvokeAction call so tool.executed carries
+	// execution_duration_ms (buildToolExecutedPayload reads it).
+	invokeStart := time.Now()
 	result, err := mcpClient.InvokeAction(toolCtx, ka.InvokeActionArgs{
 		RRID:    args.RRID,
 		Action:  action,
@@ -68,6 +73,7 @@ func invokeInteractiveAction(ctx context.Context, mcpClient ka.MCPClient, action
 
 	if auditor != nil {
 		detail := interactiveAuditDetail(action, args.RRID, result, auditType)
+		detail["execution_duration_ms"] = strconv.FormatInt(time.Since(invokeStart).Milliseconds(), 10)
 		clusterID := ClusterIDFromContext(ctx)
 		if clusterID != "" {
 			detail["cluster_id"] = clusterID

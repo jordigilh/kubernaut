@@ -290,20 +290,12 @@ type GetApprovalRequestArgs struct {
 	IncludeParentEvidence bool   `json:"include_parent_evidence,omitempty"`
 }
 
-// AuditFields implements AuditableInput for audit enrichment.
+// AuditFields implements AuditableInput for audit enrichment (#2994): the
+// identity key is resource_name + correlation_fingerprint per the #2761
+// frozen contract, mirroring tools/rar_evidence.go RAREvidenceAuditFields —
+// resource_id was never read by the builder.
 func (a GetApprovalRequestArgs) AuditFields() map[string]string {
-	fields := map[string]string{}
-	if a.RARID != "" {
-		fields["resource_id"] = a.RARID
-	} else {
-		if a.Namespace != "" {
-			fields["namespace"] = a.Namespace
-		}
-		if a.Name != "" {
-			fields["resource_name"] = a.Name
-		}
-	}
-	return fields
+	return RAREvidenceAuditFields(a.RARID, a.Name)
 }
 
 // GetApprovalRequestResult is the detailed output of kubernaut_get_approval_request.

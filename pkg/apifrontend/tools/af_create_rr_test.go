@@ -1047,7 +1047,7 @@ var _ = Describe("HandleCreateRR (#1282 refactor)", func() {
 			ev := rec.events[0]
 			Expect(ev.Type).To(Equal(audit.EventRRDeduplicated))
 			Expect(ev.UserID).To(Equal("bob"))
-			Expect(ev.Detail["existing_rr"]).To(Equal(result.RRID))
+			Expect(ev.Detail["existing_rr_name"]).To(Equal(result.RRID))
 		})
 
 		It("UT-AF-1409-010: EventRRCreated Detail map includes cluster_id for fleet-originated RRs", func() {
