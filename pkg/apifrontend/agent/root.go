@@ -756,14 +756,15 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 	return before, after
 }
 
-// measuredToolDurationMs returns the tool call's measured wall time in
-// milliseconds. execution_duration_ms is schema-required on tool.executed:
-// the measured call wall time, so the numeric containment site records no
-// fallback for a contract-complete emitter. An absent start (a
-// before-callback that never ran, or a genuinely abandoned entry past the
-// retention horizon — which exceeds the longest supported tool call)
-// records a measured ~0 rather than skipping the key: the denial path must
-// stay contract-complete too.
+// measuredToolDurationMs returns the tool call's measured call-attempt wall
+// time in milliseconds (guard evaluation plus tool run — the before-callback
+// records the start ahead of the guards so denial paths stay measurable).
+// execution_duration_ms is schema-required on tool.executed: the numeric
+// containment site records no fallback for a contract-complete emitter. An
+// absent start (a before-callback that never ran, or a genuinely abandoned
+// entry past the retention horizon — which exceeds the longest supported
+// tool call) records a measured ~0 rather than skipping the key: the denial
+// path must stay contract-complete too.
 func measuredToolDurationMs(starts *sync.Map, ctx agent.Context) string {
 	elapsed := time.Duration(0)
 	if raw, ok := starts.LoadAndDelete(ctx.FunctionCallID()); ok {
