@@ -206,7 +206,11 @@ func (w *FileWatcher) loadInitial(ctx context.Context) error {
 		w.auditor.Emit(ctx, &audit.Event{
 			Type: audit.EventConfigReloaded,
 			Detail: map[string]string{
-				"path":           w.path,
+				"path": w.path,
+				// #2994: changed_keys identifies which hot-reloadable
+				// component was reloaded (mirrors the #2285 CA-cert
+				// watcher's contract); buildConfigReloadedPayload reads it.
+				"changed_keys":   filepath.Base(w.path),
 				"config_version": hash,
 				"trigger":        "initial_load",
 			},
@@ -294,7 +298,11 @@ func (w *FileWatcher) handleFileChange(ctx context.Context) {
 		w.auditor.Emit(ctx, &audit.Event{
 			Type: audit.EventConfigReloaded,
 			Detail: map[string]string{
-				"path":           w.path,
+				"path": w.path,
+				// #2994: changed_keys identifies which hot-reloadable
+				// component was reloaded (mirrors the #2285 CA-cert
+				// watcher's contract); buildConfigReloadedPayload reads it.
+				"changed_keys":   filepath.Base(w.path),
 				"config_version": newHash,
 			},
 		})
