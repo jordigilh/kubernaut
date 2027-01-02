@@ -42,9 +42,10 @@ var _ sharedaudit.AuditStore = (*stubAuditStore)(nil)
 
 // UT-AF-2989-010 [BR-AUDIT-005, AU-3, SI-10]: a circuitbreaker.trip emitted
 // by the real transport carries a truthful numeric failure_count (the
-// configured threshold on any transition to open — threshold-as-count, the
-// launcher emitter's ratified convention), so the detail_int containment site
-// records no fallback. Numeric-contract-complete only: the same events still
+// configured threshold on a Closed→Open trip — ReadyToTrip fires at
+// ConsecutiveFailures >= threshold and the first crossing is equality), so
+// the detail_int containment site records no fallback.
+// Numeric-contract-complete only: the same events still
 // persist an empty required circuit_name (string family, deferred out of
 // scope in docs/tests/2989/TEST_PLAN.md §5).
 var _ = Describe("CircuitBreakerAuditFunc numeric containment (#2989)", func() {
@@ -79,17 +80,19 @@ var _ = Describe("CircuitBreakerAuditFunc numeric containment (#2989)", func() {
 		}
 		Expect(json.Unmarshal(raw, &envelope)).To(Succeed())
 		Expect(envelope.EventData).To(HaveKeyWithValue("failure_count", float64(2)),
-			"failure_count must carry the configured threshold the trip decision used")
+			"failure_count must carry the consecutive-failure count at the trip: the threshold, since ReadyToTrip fires at equality")
 		Expect(obs.observations).To(BeEmpty(),
 			"a contract-complete emitter must not raise a numeric containment fallback")
 	})
 })
 
-// UT-AF-2989-011 [BR-AUDIT-005, AU-3, SI-10]: a RECOVERY transition (open →
-// half-open) carries failure_count 0 — factually what gobreaker's reset
-// counters hold at that transition — plus the configured threshold via the
-// payload's optional threshold field; the trip transition carries the
-// threshold-as-count. Both stay contract-complete: no detail_int fallback.
+// UT-AF-2989-011 [BR-AUDIT-005, AU-3, SI-10]: the transition-shape counts:
+// a RECOVERY transition (open → half-open) carries failure_count 0 —
+// factually what gobreaker's reset counters hold at that transition — and
+// the half-open re-trip (half-open → open) carries 1, since gobreaker trips
+// a half-open breaker on its first failed probe; both carry the configured
+// threshold via the payload's optional threshold field. All stay
+// contract-complete: no detail_int fallback.
 var _ = Describe("CircuitBreakerAuditFunc per-transition failure_count (#2989 fresh-eyes)", func() {
 	It("UT-AF-2989-011: a recovery transition emits failure_count 0 and the threshold, raising no fallback", func() {
 		obs := &capturingFallbackObserver{}
@@ -128,6 +131,12 @@ var _ = Describe("CircuitBreakerAuditFunc per-transition failure_count (#2989 fr
 			"a recovery transition carries the factually-reset 0, not the trip threshold")
 		Expect(envelope.EventData).To(HaveKeyWithValue("threshold", float64(2)),
 			"the configured threshold rides the optional threshold field on every transition")
+		rawTrip, err := store.stored[2].MarshalJSON()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(json.Unmarshal(rawTrip, &envelope)).To(Succeed())
+		Expect(envelope.EventData).To(HaveKeyWithValue("failure_count", float64(1)),
+			"a half-open breaker trips on its FIRST failed probe, so the trip count is 1, not the threshold")
+		Expect(envelope.EventData).To(HaveKeyWithValue("threshold", float64(2)))
 		Expect(obs.observations).To(BeEmpty())
 	})
 })

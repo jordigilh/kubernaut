@@ -39,10 +39,11 @@ The high-frequency emitters were fixed in this slice so ordinary traffic stays
 alert-silent: the A2A tool-call callback, the interactive `kubernaut_message`/
 `kubernaut_status` tools, and the MCP stub fallback handler now measure and emit
 `execution_duration_ms`, and `CircuitBreakerAuditFunc` emits a per-transition
-`failure_count` (the configured threshold on any transition to open —
-threshold-as-count, the ratified launcher-emitter convention, since gobreaker's
-reset counters are unobservable at emission time; 0 on a recovery transition,
-where they are factually 0) plus the optional
+`failure_count` — the trip-relevant consecutive-failure count derived from
+the transition shape (the configured threshold on a Closed→Open trip, since
+ReadyToTrip fires at equality; 1 on a HalfOpen→Open trip, since gobreaker
+trips a half-open breaker on its first failed probe; 0 on a recovery
+transition, where the reset counters are factually 0) — plus the optional
 `threshold` field carrying the configured value.
 
 Metric: `af_audit_enum_fallback_total{site, field}`, incremented once per event per

@@ -44,15 +44,17 @@ is receipted below.
   bridge (pre-existing), and the MCP stub fallback handler
   (handler/mcp.go DefaultMCPTools path — the fresh-eyes fourth emitter).
 - `failure_count` is written by both circuitbreaker.trip emitters: the
-  launcher (its retry threshold) and CircuitBreakerAuditFunc, now with
-  per-transition semantics: the configured failure threshold on a trip to
-  Open (the value the trip decision used — gobreaker resets its counters
-  before OnStateChange fires, so the live count is unobservable there; the
-  launcher's threshold-as-count semantics are the ratified precedent), and
-  factually 0 on a recovery transition (gobreaker's reset counters are 0
-  there). The configured threshold also rides the payload's optional
-  `threshold` field on every transition, presence-guarded from the
-  emitter's `failure_threshold` detail key.
+  launcher (its retry threshold) and CircuitBreakerAuditFunc, with the
+  trip-relevant consecutive-failure count derived from the transition shape
+  (gobreaker resets its counters in setState before OnStateChange fires, so
+  the live count is unobservable at emission time): the configured threshold
+  on a Closed→Open trip (ReadyToTrip fires at ConsecutiveFailures >=
+  threshold, and the first crossing is equality), 1 on a HalfOpen→Open trip
+  (gobreaker v2.4.0 trips a half-open breaker on its first failed probe,
+  gobreaker.go:295-296), and 0 on a recovery transition. The configured
+  threshold also rides the payload's optional `threshold` field on every
+  transition, presence-guarded from the emitter's `failure_threshold` detail
+  key.
 - `triage_duration_ms`: **no production emitter ever writes it** — the only
   triage.completed emitter (launcher/launcher.go) omits the schema-required
   key, so every event persists a fabricated 0 today. The detail_int observation
@@ -109,8 +111,8 @@ All specs emit through the real persist path (validatingStore lineage,
 | UT-AF-2989-008 | Interactive `kubernaut_status`: measured numeric `execution_duration_ms` on tool.executed, no fallback (happy path; the interactive emitters have no other numeric sites) |
 | UT-AF-2989-009 | A2A tool call: measured numeric `execution_duration_ms` on tool.executed via the real before/after callback pair, no fallback (agent/root.go) |
 | UT-AF-2989-009b | A2A denial path: a guard-short-circuited call (no tool run) still records `execution_duration_ms` — ADK runs after-callbacks even then |
-| UT-AF-2989-010 | Circuit breaker trip transition: `failure_count` == configured threshold (threshold-as-count convention), numeric-contract-complete, no fallback (resilience/circuitbreaker.go) |
-| UT-AF-2989-011 | Recovery transition (open → half-open → open): `failure_count` == 0 (gobreaker's reset counters) + optional `threshold` == configured value, no fallback |
+| UT-AF-2989-010 | Circuit breaker trip transition (Closed→Open): `failure_count` == configured threshold (ReadyToTrip fires at equality), numeric-contract-complete, no fallback (resilience/circuitbreaker.go) |
+| UT-AF-2989-011 | Recovery transition (open → half-open → open): `failure_count` == 0 on the recovery transition (gobreaker's reset counters) and == 1 on the half-open re-trip (first failed probe), + optional `threshold` == configured value, no fallback |
 | UT-AF-2989-012 | MCP stub fallback handler (DefaultMCPTools, no Bridge): real MCP JSON-RPC over httptest (initialize + tools/call) → measured numeric `execution_duration_ms` on tool.executed, no fallback |
 | UT-AF-2989-013 | Alert split (promql behavioral, both expressions loaded from the rules fixture): the two known detail_int series never fire critical but do fire the warning-severity known-series alert; other sites/fields still fire critical |
 | IT-AF-2989-001 | Wiring: fallback increments `af_audit_enum_fallback_total{site="detail_int",field="failure_count"}` on the real `metrics.Registry` while the event persists |
@@ -145,8 +147,3 @@ OCR gate per AGENTS.md.
   (or tool.failed) record at all. No numeric containment fallback fires there
   (nothing is emitted), so the alert stays quiet; making failed interactive
   calls auditable is a separate slice, receipted here.
-- Half-open probe trip semantics: on a failed half-open probe the trip
-  decision used one failed probe, but `failure_count` carries the configured
-  threshold (threshold-as-count convention, matching the launcher emitter);
-  the payload's optional `threshold` field disambiguates. Receipted here
-  rather than minting a third count semantic for one transition kind.

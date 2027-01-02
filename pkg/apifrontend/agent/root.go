@@ -675,7 +675,13 @@ func (a *alertISSignalerAdapter) BackfillOwnerReference(ctx context.Context, rrN
 //nolint:unparam // sessionSvc is intentionally unused (see doc comment above); kept in the signature -- and in cfg.SessionService at the sole call site -- for the planned future re-wiring rather than churning callers twice (Issue #1546 Tier 4)
 func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSessionService, controllerNS string) (llmagent.BeforeToolCallback, llmagent.AfterToolCallback) {
 	var starts sync.Map
-	go sweepAbandonedToolCallStarts(&starts)
+	// The sweeper only has work when entries exist, and entries are only
+	// stored when an auditor is configured — so a nil auditor (the dev/no
+	// audit configuration) skips the goroutine entirely instead of ticking
+	// over an always-empty map.
+	if auditor != nil {
+		go sweepAbandonedToolCallStarts(&starts)
+	}
 
 	before := func(ctx agent.Context, _ tool.Tool, _ map[string]any) (map[string]any, error) {
 		if auditor == nil {
