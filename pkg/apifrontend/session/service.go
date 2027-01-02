@@ -307,8 +307,11 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 		"crd_name", effName,
 		"user", req.UserID,
 	)
+	// #2994 (DD owner decision #2): session_id carries the CRD name
+	// everywhere — the ADK session UUID is a different identity and left
+	// reconstruction unable to join the trail to the CRD.
 	auditDetail := map[string]string{
-		"session_id": resp.Session.ID(),
+		"session_id": effName,
 		"crd_name":   effName,
 		"phase":      string(v1alpha1.SessionPhaseActive),
 	}
@@ -1756,7 +1759,9 @@ func (s *CRDSessionService) InitializeSessionByRR(ctx context.Context, rrNamespa
 	s.markCRDMaterialized(kaSessionID)
 
 	s.emitSessionCreatedAudit(ctx, username, map[string]string{
-		"session_id":    kaSessionID,
+		// #2994: session_id is the CRD name everywhere (DD owner decision
+		// #2); kaSessionID equals it only when the name is already valid.
+		"session_id":    crdName,
 		"join_mode":     string(v1alpha1.SessionJoinModeTakeover),
 		"user_identity": username,
 		"rr_ref":        rrNamespace + "/" + rrName,
@@ -2046,11 +2051,16 @@ func (s *CRDSessionService) CreateInvestigationSession(ctx context.Context, cfg 
 		return "", fmt.Errorf("create IS CRD: %w", createErr)
 	}
 
+	// #2994: session_id is the CRD name per the schema description and
+	// buildSessionCreatedPayload reads a2a_task_id/user_identity; the old
+	// task_id key left both REQUIRED fields persisting empty.
 	s.emitSessionCreatedAudit(ctx, cfg.Username, map[string]string{
-		"crd_name":  crdName,
-		"task_id":   cfg.TaskID,
-		"join_mode": string(cfg.JoinMode),
-		"rr_ref":    cfg.RRNamespace + "/" + cfg.RRName,
+		"session_id":    crdName,
+		"crd_name":      crdName,
+		"a2a_task_id":   cfg.TaskID,
+		"join_mode":     string(cfg.JoinMode),
+		"rr_ref":        cfg.RRNamespace + "/" + cfg.RRName,
+		"user_identity": cfg.Username,
 	})
 
 	s.logger.Info("IS CRD created",

@@ -930,8 +930,10 @@ var _ = Describe("CreateInvestigationSession (#1332 — IS CRD-driven takeover)"
 			if e.Type == audit.EventSessionCreated {
 				found = true
 				Expect(e.UserID).To(Equal("sre-alice"))
+				Expect(e.Detail["session_id"]).To(Equal("is-rr-audit-001"))
 				Expect(e.Detail["crd_name"]).To(Equal("is-rr-audit-001"))
-				Expect(e.Detail["task_id"]).To(Equal("task-audit-001"))
+				Expect(e.Detail["a2a_task_id"]).To(Equal("task-audit-001"))
+				Expect(e.Detail["user_identity"]).To(Equal("sre-alice"))
 				Expect(e.Detail["join_mode"]).To(Equal("takeover"))
 				Expect(e.Detail["rr_ref"]).To(Equal("prod/rr-audit-001"))
 			}
