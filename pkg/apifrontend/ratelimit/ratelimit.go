@@ -25,6 +25,14 @@ type IPLimiter struct {
 	stopOnce sync.Once
 }
 
+// burstSnapshot returns the configured burst as the audit limit_value,
+// under the lock so emission cannot race UpdateLimits (OCR #2991 round 1).
+func (l *IPLimiter) burstSnapshot() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strconv.Itoa(l.cfg.Burst)
+}
+
 type ipEntry struct {
 	limiter  *rate.Limiter
 	lastSeen time.Time
@@ -109,6 +117,15 @@ type UserLimiter struct {
 	tools    map[string]*userEntry
 	stopCh   chan struct{}
 	stopOnce sync.Once
+}
+
+// requestRateSnapshot returns the configured per-minute request rate as
+// the audit limit_value, under the lock so emission cannot race
+// UpdateRequestRate (OCR #2991 round 1).
+func (l *UserLimiter) requestRateSnapshot() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strconv.Itoa(l.cfg.RequestsPerMinute)
 }
 
 type userEntry struct {
@@ -385,7 +402,7 @@ func PreAuthMiddlewareWithConfig(cfg PreAuthMiddlewareConfig) func(http.Handler)
 						// contract; burst is the cap actually exceeded.
 						Detail: map[string]string{
 							"limit_type":  "ip",
-							"limit_value": strconv.Itoa(cfg.Limiter.cfg.Burst),
+							"limit_value": cfg.Limiter.burstSnapshot(),
 						},
 					})
 				}
@@ -430,7 +447,7 @@ func PostAuthMiddlewareWithConfig(cfg PostAuthMiddlewareConfig) func(http.Handle
 						// contract; the per-minute rate is the configured limit.
 						Detail: map[string]string{
 							"limit_type":  "user",
-							"limit_value": strconv.Itoa(cfg.Limiter.cfg.RequestsPerMinute),
+							"limit_value": cfg.Limiter.requestRateSnapshot(),
 						},
 					})
 				}
