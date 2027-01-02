@@ -2,12 +2,16 @@ package session_test
 
 import (
 	"context"
+	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	adksession "google.golang.org/adk/v2/session"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
@@ -242,5 +246,168 @@ var _ = Describe("session.deleted reuse-path audit detail (#2994)", func() {
 		var gen2 v1alpha1.InvestigationSession
 		Expect(k8s.Get(ctx, types.NamespacedName{Name: "is-rr-030", Namespace: "test-ns"}, &gen2)).To(Succeed(),
 			"the reuse-path Delete must not destroy the live session's CRD")
+	})
+})
+
+// BR-AUDIT-005 (#2994, OCR ensemble round 4): session.phase_changed and
+// session.completed must carry session_id = CRD name (DD owner decision #2)
+// on EVERY emission path — success, confirmed-degraded and unresolved —
+// or the trail cannot join across phase transitions (SOC2 CC7.2, FedRAMP
+// AU-2/AU-3, ASVS v5.0.0 V16.2.1/V16.2.4). The task-keyed registration
+// (crdIndex[TaskID] = is-<rr>) makes the two identities genuinely differ,
+// so these cells discriminate the CRD-name semantics.
+var _ = Describe("session.phase_changed/completed audit session_id identity (#2994)", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	// createActiveIS builds the task-CRD fixture: CreateInvestigationSession
+	// registers is-<rr> under the A2A Task ID, the CRD is driven Active, and
+	// UpdatePhase(TaskID, ...) resolves crdName = is-<rr> while sessionID
+	// stays the Task ID — the identity split the cells assert against.
+	createActiveIS := func(recorder *recordingEmitter, k8s client.Client, rrName, taskID string) *session.CRDSessionService {
+		svc := session.NewCRDSessionService(adksession.InMemoryService(), k8s, newScheme(), "test-ns",
+			session.WithAuditor(recorder),
+			session.WithAPIReader(k8s),
+		)
+		_, err := svc.CreateInvestigationSession(ctx, session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: rrName, TaskID: taskID,
+			Username: "alice@corp", JoinMode: v1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		var crd v1alpha1.InvestigationSession
+		Expect(k8s.Get(ctx, types.NamespacedName{Name: "is-" + rrName, Namespace: "test-ns"}, &crd)).To(Succeed())
+		crd.Status.Phase = v1alpha1.SessionPhaseActive
+		Expect(k8s.Status().Update(ctx, &crd)).To(Succeed())
+		return svc
+	}
+
+	findByType := func(recorder *recordingEmitter, t audit.EventType) *audit.Event {
+		for _, e := range recorder.events() {
+			if e.Type == t {
+				return e
+			}
+		}
+		return nil
+	}
+
+	It("UT-AF-2994-031: success-path phase_changed writes session_id = CRD name, not the Task ID", func() {
+		k8s := newFakeClient(newScheme())
+		recorder := &recordingEmitter{}
+		svc := createActiveIS(recorder, k8s, "rr-031", "task-031")
+
+		Expect(svc.UpdatePhase(ctx, "task-031", v1alpha1.SessionPhaseFailed, "terminal", "alice@corp")).To(Succeed())
+
+		phaseChanged := findByType(recorder, audit.EventSessionPhaseChanged)
+		Expect(phaseChanged).NotTo(BeNil(), "expected EventSessionPhaseChanged audit event")
+		Expect(phaseChanged.Detail["session_id"]).To(Equal("is-rr-031"),
+			"BR-AUDIT-005/CC7.2: session_id carries the CRD name everywhere (DD owner decision #2)")
+		Expect(phaseChanged.Detail["session_id"]).NotTo(Equal("task-031"),
+			"the Task-ID key would orphan the phase record from the created event's CRD-name trail")
+	})
+
+	It("UT-AF-2994-032: terminal transition emits session.completed with session_id = CRD name", func() {
+		k8s := newFakeClient(newScheme())
+		recorder := &recordingEmitter{}
+		svc := createActiveIS(recorder, k8s, "rr-032", "task-032")
+
+		Expect(svc.UpdatePhase(ctx, "task-032", v1alpha1.SessionPhaseFailed, "terminal", "alice@corp")).To(Succeed())
+
+		completed := findByType(recorder, audit.EventSessionCompleted)
+		Expect(completed).NotTo(BeNil(), "expected EventSessionCompleted audit event")
+		Expect(completed.Detail["session_id"]).To(Equal("is-rr-032"),
+			"BR-AUDIT-005/CC7.2: session_id carries the CRD name everywhere (DD owner decision #2)")
+		Expect(completed.Detail["session_id"]).NotTo(Equal("task-032"),
+			"the Task-ID key would orphan the completed record from the CRD-name trail")
+		Expect(completed.Detail["terminal_phase"]).To(Equal(string(v1alpha1.SessionPhaseFailed)))
+	})
+
+	It("UT-AF-2994-033: unresolved degraded recovery emits phase_changed/completed with session_id = CRD name", func() {
+		recorder := &recordingEmitter{}
+		statusFailures := 0
+		verifyGetFailures := 0
+		k8sAmb := fake.NewClientBuilder().
+			WithScheme(newScheme()).
+			WithStatusSubresource(&v1alpha1.InvestigationSession{}).
+			WithInterceptorFuncs(interceptor.Funcs{
+				SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					if statusFailures > 0 {
+						statusFailures--
+						return errors.New("etcd request timeout")
+					}
+					return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+				},
+				Get: func(ctx context.Context, c client.WithWatch, key types.NamespacedName, obj client.Object, opts ...client.GetOption) error {
+					if statusFailures == 0 && verifyGetFailures > 0 {
+						verifyGetFailures--
+						return errors.New("transient apiserver read error")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+		svc := createActiveIS(recorder, k8sAmb, "rr-033", "task-033")
+
+		// Arm the failure injections only now (setup is fully healthy).
+		statusFailures = 1
+		verifyGetFailures = 1
+
+		err := svc.UpdatePhase(ctx, "task-033", v1alpha1.SessionPhaseFailed, "ambiguous attempt", "alice@corp")
+		Expect(err).To(HaveOccurred(), "the write failure surfaces to the caller")
+
+		phaseChanged := findByType(recorder, audit.EventSessionPhaseChanged)
+		Expect(phaseChanged).NotTo(BeNil(), "expected EventSessionPhaseChanged audit event")
+		Expect(phaseChanged.Detail["degraded"]).To(Equal("unresolved"),
+			"the AU-12 trail distinguishes the unresolved outcome from a confirmed transition")
+		Expect(phaseChanged.Detail["session_id"]).To(Equal("is-rr-033"),
+			"BR-AUDIT-005/CC7.2: session_id carries the CRD name everywhere (DD owner decision #2)")
+		Expect(phaseChanged.Detail["session_id"]).NotTo(Equal("task-033"),
+			"the Task-ID key would orphan the unresolved phase record from the CRD-name trail")
+
+		completed := findByType(recorder, audit.EventSessionCompleted)
+		Expect(completed).NotTo(BeNil(), "expected EventSessionCompleted audit event from the unresolved terminal recovery")
+		Expect(completed.Detail["session_id"]).To(Equal("is-rr-033"),
+			"BR-AUDIT-005/CC7.2: session_id carries the CRD name everywhere (DD owner decision #2)")
+	})
+
+	It("UT-AF-2994-034: confirmed degraded recovery emits phase_changed/completed with session_id = CRD name", func() {
+		recorder := &recordingEmitter{}
+		labelUpdateFailures := 0
+		k8sDeg := fake.NewClientBuilder().
+			WithScheme(newScheme()).
+			WithStatusSubresource(&v1alpha1.InvestigationSession{}).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if labelUpdateFailures > 0 {
+						labelUpdateFailures--
+						return errors.New("etcd request timeout")
+					}
+					return c.Update(ctx, obj, opts...)
+				},
+			}).Build()
+		svc := createActiveIS(recorder, k8sDeg, "rr-034", "task-034")
+
+		// Arm the label-write failure only now (setup is fully healthy):
+		// the status write commits, the label update fails once with a
+		// non-conflict error — the confirmed degraded recovery path.
+		labelUpdateFailures = 1
+
+		err := svc.UpdatePhase(ctx, "task-034", v1alpha1.SessionPhaseFailed, "label failure", "alice@corp")
+		Expect(err).To(HaveOccurred(), "the label failure surfaces to the caller")
+
+		phaseChanged := findByType(recorder, audit.EventSessionPhaseChanged)
+		Expect(phaseChanged).NotTo(BeNil(), "expected EventSessionPhaseChanged audit event")
+		Expect(phaseChanged.Detail["degraded"]).To(Equal("true"),
+			"the AU-12 trail distinguishes the confirmed-commit recovery from a clean transition")
+		Expect(phaseChanged.Detail["session_id"]).To(Equal("is-rr-034"),
+			"BR-AUDIT-005/CC7.2: session_id carries the CRD name everywhere (DD owner decision #2)")
+		Expect(phaseChanged.Detail["session_id"]).NotTo(Equal("task-034"),
+			"the Task-ID key would orphan the degraded phase record from the CRD-name trail")
+
+		completed := findByType(recorder, audit.EventSessionCompleted)
+		Expect(completed).NotTo(BeNil(), "expected EventSessionCompleted audit event from the confirmed degraded recovery")
+		Expect(completed.Detail["session_id"]).To(Equal("is-rr-034"),
+			"BR-AUDIT-005/CC7.2: session_id carries the CRD name everywhere (DD owner decision #2)")
 	})
 })
