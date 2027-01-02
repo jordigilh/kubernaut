@@ -17,9 +17,18 @@ import (
 // the ReadyToTrip snapshot captured on the tripping failure — gobreaker v2
 // clears its counts in setState before OnStateChange fires, so the live
 // cb.Counts() would always read zero there (#2994).
+//
+// #2994 recovery gating: gobreaker v2 fires OnStateChange for EVERY
+// transition, but a circuitbreaker.trip record is only truthful on a genuine
+// trip (transition to StateOpen from ReadyToTrip). Recovery transitions
+// (open→half-open on the timeout window, half-open→closed on a successful
+// probe) emit nothing — otherwise the audit trail carries a fabricated trip
+// with the stale previous-trip failure_count out of a recovery, matching the
+// conforming sibling launcher/reinvoking_runner.go emitCircuitBreakerTrip,
+// which fires only from handleCircuitBreakerTrip on the genuine trip path.
 func CircuitBreakerAuditFunc(auditor audit.Emitter) func(string, gobreaker.State, gobreaker.State, gobreaker.Counts) {
 	return func(dep string, from, to gobreaker.State, counts gobreaker.Counts) {
-		if auditor != nil {
+		if auditor != nil && to == gobreaker.StateOpen {
 			// Key semantics mirror the conforming sibling
 			// launcher/reinvoking_runner.go emitCircuitBreakerTrip:
 			// buildCircuitBreakerTripPayload reads circuit_name and
