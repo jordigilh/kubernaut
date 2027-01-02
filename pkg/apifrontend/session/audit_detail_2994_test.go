@@ -7,9 +7,11 @@ import (
 	. "github.com/onsi/gomega"
 
 	adksession "google.golang.org/adk/v2/session"
+	"k8s.io/apimachinery/pkg/types"
 
 	v1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 )
 
@@ -140,5 +142,105 @@ var _ = Describe("session.deleted audit detail keys (#2994)", func() {
 				"BR-AUDIT-005/CC7.2: the deleted record joins the created record's CRD-name session_id")
 		}
 		Expect(found).To(BeTrue(), "expected EventSessionDeleted audit event")
+	})
+})
+
+// BR-AUDIT-005 (#2994, OCR ensemble round on 728823d2c): the REUSED Delete
+// branches deliberately keep session_id = CRD name even though the CRD now
+// belongs to a DIFFERENT live session. The dying session's ADK UUID appears
+// in no audit event of its own (its session.created is keyed by the same CRD
+// name per DD owner decision #2), so writing the UUID would orphan the
+// deleted record from its own trail; reused="true" + crd_name disambiguate
+// the live session (SOC2 CC7.2, FedRAMP AU-2/AU-3, ASVS v5.0.0 V16.2.1).
+var _ = Describe("session.deleted reuse-path audit detail (#2994)", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	It("UT-AF-2994-030: reuse-path Delete emits session_id = CRD name, reused=true — not the dying session's UUID", func() {
+		k8s := newFakeClient(newScheme())
+		recorder := &recordingEmitter{}
+		svc := session.NewCRDSessionService(adksession.InMemoryService(), k8s, newScheme(), "test-ns",
+			session.WithAuditor(recorder),
+		)
+		dec := session.NewServiceDecorator(svc)
+
+		// Fixture derivation (mirrors IT-AF-2903-OWNER-018): generation 1
+		// task CRD is-rr-030 is registered by task-030-gen1, then session
+		// sess-030-s1 CLAIM-links to it (crdIndex[sess-030-s1] = is-rr-030,
+		// crdOwners[is-rr-030] = sess-030-s1). Driving gen1 terminal and
+		// creating the replacement under task-030-gen2 FORCE-claims the
+		// name (crdOwners[is-rr-030] = task-030-gen2), so Delete of the
+		// dying session hits the reuse branch: crdIndex still maps it to
+		// is-rr-030, but the CRD belongs to a different live owner.
+		_, err := svc.CreateInvestigationSession(ctx, session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: "rr-030", TaskID: "task-030-gen1",
+			Username: "alice@corp", JoinMode: v1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		var gen1 v1alpha1.InvestigationSession
+		Expect(k8s.Get(ctx, types.NamespacedName{Name: "is-rr-030", Namespace: "test-ns"}, &gen1)).To(Succeed())
+		gen1.Status.Phase = v1alpha1.SessionPhaseActive
+		Expect(k8s.Status().Update(ctx, &gen1)).To(Succeed())
+
+		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp"})
+		claimCtx := session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-030-gen1"})
+		_, err = dec.Create(claimCtx, &adksession.CreateRequest{
+			AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-030-s1",
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(svc.UpdatePhase(ctx, "task-030-gen1", v1alpha1.SessionPhaseFailed, "terminal", "alice@corp")).To(Succeed())
+		_, err = svc.CreateInvestigationSession(ctx, session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: "rr-030", TaskID: "task-030-gen2",
+			Username: "alice@corp", JoinMode: v1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		// Trace-rebuttal ground truth: the dying session's UUID appears in
+		// NO audit event of its own — every event in its trail so far is
+		// keyed by the CRD name (its created event included).
+		for _, e := range recorder.events() {
+			for k, v := range e.Detail {
+				Expect(v).NotTo(Equal("sess-030-s1"),
+					"key %q: the dying session's UUID must not appear in its audit trail (CC7.2)", k)
+			}
+		}
+		var createdFound bool
+		for _, e := range recorder.events() {
+			if e.Type == audit.EventSessionCreated && e.Detail["session_id"] == "is-rr-030" {
+				createdFound = true
+			}
+		}
+		Expect(createdFound).To(BeTrue(),
+			"the dying session's created event is keyed by the CRD name — the join the deleted event must preserve")
+
+		err = svc.Delete(ctx, &adksession.DeleteRequest{
+			AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-030-s1",
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		var deleted *audit.Event
+		for _, e := range recorder.events() {
+			if e.Type == audit.EventSessionDeleted && e.Detail["reused"] == "true" {
+				deleted = e
+			}
+		}
+		Expect(deleted).NotTo(BeNil(), "expected a reused=true EventSessionDeleted audit event")
+		Expect(deleted.Detail["session_id"]).To(Equal("is-rr-030"),
+			"BR-AUDIT-005/CC7.2: session_id carries the CRD name — the dying session's only audit identity")
+		Expect(deleted.Detail["session_id"]).NotTo(Equal("sess-030-s1"),
+			"the ADK UUID would orphan the deleted record from its own created→deleted trail")
+		Expect(deleted.Detail["reused"]).To(Equal("true"),
+			"AU-3: reused marks that the CRD now belongs to the live session")
+		Expect(deleted.Detail["crd_name"]).To(Equal("is-rr-030"),
+			"AU-3: crd_name disambiguates the re-registered CRD alongside reused=true")
+
+		// The re-registered CRD belongs to the live session and survives.
+		var gen2 v1alpha1.InvestigationSession
+		Expect(k8s.Get(ctx, types.NamespacedName{Name: "is-rr-030", Namespace: "test-ns"}, &gen2)).To(Succeed(),
+			"the reuse-path Delete must not destroy the live session's CRD")
 	})
 })

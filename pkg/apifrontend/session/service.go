@@ -782,6 +782,10 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		s.mu.Lock()
 		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
+		// #2994 (DD owner decision #2): session_id carries the CRD name
+		// because it is the dying session's ONLY audit identity — its
+		// created event is keyed by the same name and its ADK UUID appears
+		// nowhere in its trail. reused=true marks the live new owner.
 		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
 			"session_id": crdName,
 			"crd_name":   crdName,
@@ -822,6 +826,10 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		// gauge contribution is not ours to take (OCR gate).
 		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
+		// #2994 (DD owner decision #2): session_id carries the CRD name
+		// because it is the dying session's ONLY audit identity — its
+		// created event is keyed by the same name and its ADK UUID appears
+		// nowhere in its trail. reused=true marks the live new owner.
 		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
 			"session_id": crdName,
 			"crd_name":   crdName,
