@@ -783,7 +783,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
 		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
-			"session_id": req.SessionID,
+			"session_id": crdName,
 			"crd_name":   crdName,
 			"reused":     "true",
 		})
@@ -823,7 +823,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
 		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
-			"session_id": req.SessionID,
+			"session_id": crdName,
 			"crd_name":   crdName,
 			"reused":     "true",
 		})
@@ -852,7 +852,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	s.mu.Unlock()
 
 	s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
-		"session_id": req.SessionID,
+		"session_id": crdName,
 		"crd_name":   crdName,
 	})
 	if gaugeWon {

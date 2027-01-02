@@ -86,3 +86,59 @@ var _ = Describe("session.created audit detail keys (#2994)", func() {
 		Expect(found).To(BeTrue(), "expected EventSessionCreated audit event")
 	})
 })
+
+// BR-AUDIT-005 (#2994 Slice 1, OCR round-1): session.deleted must carry the
+// same session_id semantics as session.created (CRD name, DD owner decision
+// #2) or the created→deleted trail cannot be joined from audit traces alone
+// (SOC2 CC7.2, FedRAMP AU-2/AU-3, ASVS v5.0.0 V16.2.1/V16.2.4).
+var _ = Describe("session.deleted audit detail keys (#2994)", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	It("UT-AF-2994-029: delete path writes session_id = CRD name so the created→deleted trail joins", func() {
+		k8s := newFakeClient(newScheme())
+		recorder := &recordingEmitter{}
+		svc := session.NewCRDSessionService(adksession.InMemoryService(), k8s, newScheme(), "test-ns",
+			session.WithAuditor(recorder),
+		)
+
+		// Empty SessionID: the CRD name is generated as isess-<unixnano>
+		// while ADK assigns its own UUID, so the two values genuinely differ.
+		createReq := adksession.CreateRequest{
+			AppName: "kubernaut-apifrontend",
+			UserID:  "jane.doe",
+			State:   createConfigState(),
+		}
+		resp, err := svc.Create(ctx, &createReq)
+		Expect(err).NotTo(HaveOccurred())
+
+		var crdName string
+		for _, e := range recorder.events() {
+			if e.Type == audit.EventSessionCreated {
+				crdName = e.Detail["session_id"]
+			}
+		}
+		Expect(crdName).To(HavePrefix("isess-"), "created event must carry the CRD name")
+
+		err = svc.Delete(ctx, &adksession.DeleteRequest{
+			AppName:   "kubernaut-apifrontend",
+			UserID:    "jane.doe",
+			SessionID: resp.Session.ID(),
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		var found bool
+		for _, e := range recorder.events() {
+			if e.Type != audit.EventSessionDeleted {
+				continue
+			}
+			found = true
+			Expect(e.Detail["session_id"]).To(Equal(crdName),
+				"BR-AUDIT-005/CC7.2: the deleted record joins the created record's CRD-name session_id")
+		}
+		Expect(found).To(BeTrue(), "expected EventSessionDeleted audit event")
+	})
+})
