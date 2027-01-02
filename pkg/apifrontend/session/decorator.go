@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"time"
 
 	adksession "google.golang.org/adk/v2/session"
 
@@ -22,6 +23,10 @@ type CreateContext struct {
 	// Set by the launcher after Create, consumed by the kubernaut_remediate
 	// after-callback to drive deferred CRD materialization (G6).
 	SessionID string
+	// TriageStartedAt is the BeforeExecute timestamp of the A2A task; the
+	// AfterExecuteCallback computes triage_duration_ms from it.
+	// Zero when no Before callback ran — consumers must omit, not default.
+	TriageStartedAt time.Time
 	// TODO(v1.6): RemediationRef is a forward-compatibility placeholder.
 	// It will be populated when the A2A protocol carries remediation context
 	// in the task params (tracked in issue #54). Currently only TaskID is set

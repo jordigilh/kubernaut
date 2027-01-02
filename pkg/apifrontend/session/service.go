@@ -307,8 +307,11 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 		"crd_name", effName,
 		"user", req.UserID,
 	)
+	// session_id carries the CRD name
+	// everywhere — the ADK session UUID is a different identity and left
+	// reconstruction unable to join the trail to the CRD.
 	auditDetail := map[string]string{
-		"session_id": resp.Session.ID(),
+		"session_id": effName,
 		"crd_name":   effName,
 		"phase":      string(v1alpha1.SessionPhaseActive),
 	}
@@ -725,6 +728,43 @@ func (s *CRDSessionService) List(ctx context.Context, req *adksession.ListReques
 	return s.delegate.List(ctx, req)
 }
 
+// ResolveCRDNameForAudit resolves the InvestigationSession CRD name for a
+// tool.executed audit event, whose schema defines session_id as the IS CRD
+// name — not the A2A ContextID. The CRD-create path links the name under the
+// A2A task ID (crdIndex[taskID]); the ADK Create path links it under the ADK
+// session ID (crdIndex[adkSessionID]). taskID is checked first; on a taskID
+// hit with a non-empty adkSessionID, the association is memoized under
+// adkSessionID so later turns (fresh task IDs, stable ContextID) resolve
+// without the original task link. Returns "" when unresolved — the caller
+// keeps its fallback identity rather than emptying a real one.
+func (s *CRDSessionService) ResolveCRDNameForAudit(taskID, adkSessionID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if taskID != "" {
+		if crdName, ok := s.crdIndex[taskID]; ok {
+			s.memoizeAuditContextLink(taskID, adkSessionID, crdName)
+			return crdName
+		}
+	}
+	if adkSessionID != "" {
+		return s.crdIndex[adkSessionID]
+	}
+	return ""
+}
+
+// memoizeAuditContextLink records crdIndex[adkSessionID] = crdName when the
+// ContextID has no mapping yet, so later turns with fresh task IDs resolve
+// through the stable ContextID. The caller MUST HOLD mu.
+func (s *CRDSessionService) memoizeAuditContextLink(taskID, adkSessionID, crdName string) {
+	if adkSessionID == "" || adkSessionID == taskID {
+		return
+	}
+	if _, exists := s.crdIndex[adkSessionID]; exists {
+		return
+	}
+	s.crdIndex[adkSessionID] = crdName
+}
+
 // cleanupReusedSession removes OUR session's sessionID-keyed process-local
 // entries when the CRD name has been re-registered for a DIFFERENT session
 // (reuse guard, OCR round-4): the re-registered crdName-keyed entries
@@ -736,6 +776,21 @@ func (s *CRDSessionService) cleanupReusedSession(sessionID string) {
 	delete(s.appNames, sessionID)
 	delete(s.crdMaterialized, sessionID)
 	delete(s.retentionLinks, sessionID)
+}
+
+// emitSessionDeletedReusedAudit emits the reuse-path session.deleted audit.
+// session_id carries the CRD name because it is the dying session's ONLY
+// audit identity — its created event is keyed by the same name and its ADK
+// UUID appears nowhere in its trail. reused=true marks the live new owner,
+// and reason names the reuse in the persisted payload — without it the
+// stored record is indistinguishable from an ordinary deletion.
+func (s *CRDSessionService) emitSessionDeletedReusedAudit(ctx context.Context, userID, crdName string) {
+	s.emitAudit(ctx, audit.EventSessionDeleted, userID, map[string]string{
+		"session_id": crdName,
+		"crd_name":   crdName,
+		"reused":     "true",
+		"reason":     "crd_reused_by_newer_session",
+	})
 }
 
 // Delete removes the InvestigationSession CRD and delegates deletion to the
@@ -779,11 +834,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		s.mu.Lock()
 		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
-		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
-			"session_id": req.SessionID,
-			"crd_name":   crdName,
-			"reused":     "true",
-		})
+		s.emitSessionDeletedReusedAudit(ctx, req.UserID, crdName)
 		return s.delegate.Delete(ctx, req)
 	}
 
@@ -819,11 +870,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		// gauge contribution is not ours to take (OCR gate).
 		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
-		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
-			"session_id": req.SessionID,
-			"crd_name":   crdName,
-			"reused":     "true",
-		})
+		s.emitSessionDeletedReusedAudit(ctx, req.UserID, crdName)
 		return s.delegate.Delete(ctx, req)
 	}
 	gaugePhase, gaugeWon := s.sessionPhases[crdName]
@@ -849,7 +896,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	s.mu.Unlock()
 
 	s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
-		"session_id": req.SessionID,
+		"session_id": crdName,
 		"crd_name":   crdName,
 	})
 	if gaugeWon {
@@ -1756,7 +1803,9 @@ func (s *CRDSessionService) InitializeSessionByRR(ctx context.Context, rrNamespa
 	s.markCRDMaterialized(kaSessionID)
 
 	s.emitSessionCreatedAudit(ctx, username, map[string]string{
-		"session_id":    kaSessionID,
+		// session_id is the CRD name everywhere (DD owner decision
+		// #2); kaSessionID equals it only when the name is already valid.
+		"session_id":    crdName,
 		"join_mode":     string(v1alpha1.SessionJoinModeTakeover),
 		"user_identity": username,
 		"rr_ref":        rrNamespace + "/" + rrName,
@@ -2046,11 +2095,16 @@ func (s *CRDSessionService) CreateInvestigationSession(ctx context.Context, cfg 
 		return "", fmt.Errorf("create IS CRD: %w", createErr)
 	}
 
+	// session_id is the CRD name per the schema description and
+	// buildSessionCreatedPayload reads a2a_task_id/user_identity; the old
+	// task_id key left both REQUIRED fields persisting empty.
 	s.emitSessionCreatedAudit(ctx, cfg.Username, map[string]string{
-		"crd_name":  crdName,
-		"task_id":   cfg.TaskID,
-		"join_mode": string(cfg.JoinMode),
-		"rr_ref":    cfg.RRNamespace + "/" + cfg.RRName,
+		"session_id":    crdName,
+		"crd_name":      crdName,
+		"a2a_task_id":   cfg.TaskID,
+		"join_mode":     string(cfg.JoinMode),
+		"rr_ref":        cfg.RRNamespace + "/" + cfg.RRName,
+		"user_identity": cfg.Username,
 	})
 
 	s.logger.Info("IS CRD created",

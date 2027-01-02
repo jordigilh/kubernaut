@@ -19,6 +19,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -67,7 +68,7 @@ func NewRootAgent(cfg AgentConfig, opts ...Option) (agent.Agent, []tool.Tool, er
 	}
 
 	beforeMetrics, afterMetrics := newMetricsToolCallbacks(cfg.ToolCallsTotal, cfg.ToolCallDuration)
-	afterAudit := newAuditToolCallback(cfg.Auditor, cfg.SessionService, cfg.Namespace)
+	beforeAudit, afterAudit := newAuditToolCallbacks(cfg.Auditor, cfg.SessionService, cfg.Namespace)
 
 	var beforeCallbacks []llmagent.BeforeToolCallback
 	if cfg.Authorizer != nil {
@@ -76,7 +77,7 @@ func NewRootAgent(cfg AgentConfig, opts ...Option) (agent.Agent, []tool.Tool, er
 	if cfg.UserLimiter != nil {
 		beforeCallbacks = append(beforeCallbacks, newRateLimitGuard(cfg.UserLimiter, cfg.Auditor))
 	}
-	beforeCallbacks = append(beforeCallbacks, beforeMetrics)
+	beforeCallbacks = append(beforeCallbacks, beforeMetrics, beforeAudit)
 
 	beforePhase, afterPhase := newPhaseGuard(cfg.ActiveContextRegistry)
 	beforeCallbacks = append(beforeCallbacks, beforePhase)
@@ -501,18 +502,27 @@ func newMetricsToolCallbacks(toolCalls *prometheus.CounterVec, toolDuration *pro
 // sweepAbandonedToolCallStarts periodically evicts starts entries older than
 // 5 minutes (tool calls that never reached the "after" callback, e.g. due to
 // a crashed goroutine or dropped context) to prevent unbounded map growth.
+// Metrics-lane only: the audit callbacks deliberately run NO sweeper (see
+// newAuditToolCallbacks).
 func sweepAbandonedToolCallStarts(starts *sync.Map) {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for range ticker.C {
-		cutoff := time.Now().Add(-5 * time.Minute)
-		starts.Range(func(key, value any) bool {
-			if t, ok := value.(time.Time); ok && t.Before(cutoff) {
-				starts.Delete(key)
-			}
-			return true
-		})
+		evictStaleStarts(starts, time.Now().Add(-5*time.Minute))
 	}
+}
+
+// evictStaleStarts deletes every starts entry whose captured time is before
+// cutoff. Extracted from sweepAbandonedToolCallStarts so the eviction body is
+// unit-testable: it evicts by AGE, not liveness — an entry older than the
+// cutoff is dropped even when its tool call is still running.
+func evictStaleStarts(starts *sync.Map, cutoff time.Time) {
+	starts.Range(func(key, value any) bool {
+		if t, ok := value.(time.Time); ok && t.Before(cutoff) {
+			starts.Delete(key)
+		}
+		return true
+	})
 }
 
 // recordToolDuration observes the elapsed time since the matching "before"
@@ -649,21 +659,42 @@ func (a *alertISSignalerAdapter) BackfillOwnerReference(ctx context.Context, rrN
 	a.svc.BackfillOwnerReference(ctx, rrNamespace, rrName, rrUID)
 }
 
-// newAuditToolCallback returns an AfterToolCallback that emits a structured
-// audit event for every tool invocation (FedRAMP AU-12 compliance).
-// The event includes tool name, result status, and user identity.
-// Issue #1332: when kubernaut_remediate or kubernaut_investigate is called
-// within an A2A task context, the audit event includes a2a_task_id for
+// newAuditToolCallbacks returns Before/After tool callbacks that emit a
+// structured audit event for every tool invocation (FedRAMP AU-12 compliance).
+// The event includes tool name, result status, user identity, and
+// session_id — the InvestigationSession CRD name resolved through sessionSvc
+// (schema: tool.executed.session_id is the IS CRD name, so tool records join
+// the session.* events keyed is-<rr>); when resolution fails the CreateContext's
+// session identity is kept as the documented fallback, never emptied or fabricated.
+// The event also carries execution_duration_ms (start captured by the Before
+// callback, keyed on FunctionCallID like newMetricsToolCallbacks; a missing
+// start omits the key) and a2a_task_id when kubernaut_remediate or
+// kubernaut_investigate is called within an A2A task context, for
 // bidirectional task-to-RR correlation.
-// G6 (revised #1332): IS CRD creation moved to kubernaut_investigate ISSignaler.
-// The sessionSvc parameter is retained for future use but MaterializeCRD is no
-// longer called from this callback.
+// IS CRD creation lives in kubernaut_investigate's ISSignaler;
+// MaterializeCRD is not called from this callback — sessionSvc is read-only here.
 //
-//nolint:unparam // sessionSvc is intentionally unused (see doc comment above); kept in the signature -- and in cfg.SessionService at the sole call site -- for the planned future re-wiring rather than churning callers twice (Issue #1546 Tier 4)
-func newAuditToolCallback(auditor audit.Emitter, sessionSvc *session.CRDSessionService, controllerNS string) llmagent.AfterToolCallback {
-	return func(ctx agent.Context, t tool.Tool, input, output map[string]any, toolErr error) (map[string]any, error) {
+// No sweeper runs on this starts map (deliberate): a blocking investigation
+// can exceed the 5-minute sweep cutoff while still active, and the evicted
+// call's After callback would then find no start and persist duration 0
+// despite a real capture. The unswept leak is bounded per the same analysis
+// as newMetricsToolCallbacks (24B/entry, bounded by call rate,
+// LoadAndDelete'd on completion) — losing real durations outweighs the
+// negligible leak.
+func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSessionService, controllerNS string) (llmagent.BeforeToolCallback, llmagent.AfterToolCallback) {
+	var starts sync.Map
+
+	before := func(ctx agent.Context, _ tool.Tool, _ map[string]any) (map[string]any, error) {
 		if auditor == nil {
-			return nil, nil
+			return nil, nil // nolint:nilnil // the ADK BeforeToolCallback contract's documented "don't override, proceed normally" signal (see newMetricsToolCallbacks)
+		}
+		starts.Store(ctx.FunctionCallID(), time.Now())
+		return nil, nil // nolint:nilnil
+	}
+
+	after := func(ctx agent.Context, t tool.Tool, input, output map[string]any, toolErr error) (map[string]any, error) {
+		if auditor == nil {
+			return nil, nil // nolint:nilnil
 		}
 
 		detail := buildToolAuditDetail(ctx, t, input, toolErr)
@@ -673,21 +704,35 @@ func newAuditToolCallback(auditor audit.Emitter, sessionSvc *session.CRDSessionS
 		// a2a_task_id and rr_id in the audit event so the Data Store can
 		// correlate them bidirectionally.
 		sc := session.CreateContextFromContext(ctx)
-		if sc != nil && sc.TaskID != "" {
-			detail["a2a_task_id"] = sc.TaskID
-		}
-		correlateRRToSession(sc, t.Name(), toolErr, output, controllerNS, detail)
-		// #2808 (AU-12): post-resolution enrichment for the evidence read.
-		// The callback sees the untyped output map, so the resolved
-		// correlation is lifted from the result wire fields and fingerprinted
-		// with the #2749 non-echo helper — the raw correlation is never
-		// echoed, and the read event never joins the business correlation
-		// stream (the event's CorrelationID is never set to it).
-		if t.Name() == "kubernaut_list_approval_request_evidence" && toolErr == nil {
-			if resolved, _ := output["correlation_id"].(string); resolved != "" {
-				detail["resolved_correlation_fingerprint"] = auditlifecycle.CorrelationFingerprint(resolved)
+		if sc != nil {
+			// Schema semantics: session_id is the IS CRD name, resolved
+			// through the session service (taskID link first, memoized
+			// ContextID association for later turns). The ContextID
+			// fallback below is the documented degradation lane — it keeps
+			// the real CreateContext identity when no CRD resolves, never
+			// fabricating or emptying the REQUIRED field.
+			sessionID := sc.SessionID
+			if sessionSvc != nil {
+				if resolved := sessionSvc.ResolveCRDNameForAudit(sc.TaskID, sc.SessionID); resolved != "" {
+					sessionID = resolved
+				}
+			}
+			detail["session_id"] = sessionID
+			if sc.TaskID != "" {
+				detail["a2a_task_id"] = sc.TaskID
 			}
 		}
+		correlateRRToSession(sc, t.Name(), toolErr, output, controllerNS, detail)
+		enrichEvidenceReadFingerprint(t, output, toolErr, detail)
+
+		// Duration from the paired Before callback's start capture;
+		// no start (before never ran) omits the Detail key — never
+		// fabricated at the map level. Wire truth: the payload's
+		// ExecutionDurationMs is a REQUIRED plain int, so the absent key
+		// persists as 0 on the wire; distinguishing data lives in the
+		// Detail-map omission, and a schema amendment (optional duration)
+		// is deferred to Slice 2.
+		recordAuditToolDuration(&starts, ctx, detail)
 
 		userID := ""
 		if identity := auth.UserIdentityFromContext(ctx); identity != nil {
@@ -700,8 +745,44 @@ func newAuditToolCallback(auditor audit.Emitter, sessionSvc *session.CRDSessionS
 			Detail: detail,
 		})
 
-		return nil, nil
+		return nil, nil // nolint:nilnil
 	}
+
+	return before, after
+}
+
+// enrichEvidenceReadFingerprint lifts the evidence read's post-resolution
+// correlation into the detail map (AU-12). The callback sees the
+// untyped output map, so the resolved correlation is fingerprinted with the
+// non-echo correlation-fingerprint helper — the raw correlation is never echoed, and the read
+// event never joins the business correlation stream (the event's
+// CorrelationID is never set to it).
+func enrichEvidenceReadFingerprint(t tool.Tool, output map[string]any, toolErr error, detail map[string]string) {
+	if t.Name() != "kubernaut_list_approval_request_evidence" || toolErr != nil {
+		return
+	}
+	if resolved, _ := output["correlation_id"].(string); resolved != "" {
+		detail["resolved_correlation_fingerprint"] = auditlifecycle.CorrelationFingerprint(resolved)
+	}
+}
+
+// recordAuditToolDuration writes execution_duration_ms from the
+// paired Before callback's start capture, mirroring recordToolDuration's
+// sync.Map-by-FunctionCallID pattern; no start (before never ran) omits the
+// Detail key — never fabricated at the map level. Wire truth: the
+// payload's ExecutionDurationMs is a REQUIRED plain int, so the absent key
+// persists as 0 on the wire; a schema amendment (optional duration) is
+// deferred to Slice 2.
+func recordAuditToolDuration(starts *sync.Map, ctx agent.Context, detail map[string]string) {
+	raw, ok := starts.LoadAndDelete(ctx.FunctionCallID())
+	if !ok {
+		return
+	}
+	start, ok := raw.(time.Time)
+	if !ok {
+		return
+	}
+	detail["execution_duration_ms"] = strconv.FormatInt(time.Since(start).Milliseconds(), 10)
 }
 
 // BuildToolAuditDetailForTest exposes buildToolAuditDetail for unit testing

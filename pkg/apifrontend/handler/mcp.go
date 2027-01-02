@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -195,25 +196,36 @@ func registerStubTools(srv *mcp.Server, cfg MCPConfig, interactiveEnabled bool) 
 		auditor := cfg.Auditor
 		toolName := t.Name
 		srv.AddTool(toolDef, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			start := time.Now()
 			if cb != nil {
 				cb(ctx, toolName)
+			}
+			result := &mcp.CallToolResult{
+				Content: []mcp.Content{
+					&mcp.TextContent{Text: fmt.Sprintf("tool %q: not yet wired to backend", toolName)},
+				},
 			}
 			if auditor != nil {
 				username := ""
 				if user := auth.UserIdentityFromContext(ctx); user != nil {
 					username = user.Username
 				}
+				// Record the actual outcome of the stub call and its
+				// duration — buildToolExecutedPayload reads tool_outcome and
+				// execution_duration_ms, and the hardcoded failure fabricated
+				// the record (AU-3). The stub cannot fail: it always returns
+				// a result, so the outcome is success.
 				auditor.Emit(ctx, &audit.Event{
 					Type:   audit.EventToolExecuted,
 					UserID: username,
-					Detail: map[string]string{"tool_name": toolName, "tool_outcome": string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeFailure)},
+					Detail: map[string]string{
+						"tool_name":            toolName,
+						"tool_outcome":         string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeSuccess),
+						"execution_duration_ms": strconv.FormatInt(time.Since(start).Milliseconds(), 10),
+					},
 				})
 			}
-			return &mcp.CallToolResult{
-				Content: []mcp.Content{
-					&mcp.TextContent{Text: fmt.Sprintf("tool %q: not yet wired to backend", toolName)},
-				},
-			}, nil
+			return result, nil
 		})
 	}
 }
@@ -279,6 +291,10 @@ func (s *auditingEventStore) Open(ctx context.Context, sessionID, streamID strin
 				UserID: username,
 				Detail: map[string]string{
 					"protocol_version": "2025-03-26",
+					// buildMCPSessionInitPayload reads
+					// mcp_session_id; without the key the REQUIRED payload
+					// field persists empty.
+					"mcp_session_id": sessionID,
 				},
 			})
 		}

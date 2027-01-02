@@ -32,9 +32,12 @@ func testCRDScheme() *k8sruntime.Scheme {
 }
 
 // fakeToolContext satisfies agent.Context for unit testing callbacks.
-// Only context.Value is exercised; all ADK-specific methods return zero values.
+// Only context.Value is exercised; all ADK-specific methods return zero
+// values. functionCallID lets cells exercise distinct
+// sync.Map-by-FunctionCallID keying; zero value keeps the historical "".
 type fakeToolContext struct {
 	context.Context
+	functionCallID string
 }
 
 func (fakeToolContext) UserContent() *genai.Content             { return nil }
@@ -47,7 +50,7 @@ func (fakeToolContext) SessionID() string                       { return "" }
 func (fakeToolContext) Branch() string                          { return "" }
 func (fakeToolContext) Artifacts() agent.Artifacts              { return nil }
 func (fakeToolContext) State() adksession.State                 { return nil }
-func (fakeToolContext) FunctionCallID() string                  { return "" }
+func (c fakeToolContext) FunctionCallID() string                 { return c.functionCallID }
 func (fakeToolContext) Actions() *adksession.EventActions       { return nil }
 func (fakeToolContext) SearchMemory(context.Context, string) (*adkmemory.SearchResponse, error) {
 	return nil, nil
@@ -108,7 +111,7 @@ var _ = Describe("newAuditToolCallback (#1189)", func() {
 
 	BeforeEach(func() {
 		auditor = &capturingAuditor{}
-		callback = newAuditToolCallback(auditor, nil, "kubernaut-system")
+		_, callback = newAuditToolCallbacks(auditor, nil, "kubernaut-system")
 	})
 
 	// ── UT-AF-2808-002: resolved-correlation fingerprint on the A2A read trail ─
@@ -301,7 +304,7 @@ var _ = Describe("IS CRD creation callback (race fix)", func() {
 		)
 
 		auditor := &capturingAuditor{}
-		cb := newAuditToolCallback(auditor, svc, "kubernaut-system")
+		_, cb := newAuditToolCallbacks(auditor, svc, "kubernaut-system")
 
 		ctx := context.Background()
 		ctx = auth.WithUserIdentity(ctx, &auth.UserIdentity{
@@ -321,7 +324,7 @@ var _ = Describe("IS CRD creation callback (race fix)", func() {
 
 	It("UT-AF-1326-091: non-correlation tool does not set rr_id in audit (#1332 redesign)", func() {
 		auditor := &capturingAuditor{}
-		cb := newAuditToolCallback(auditor, nil, "kubernaut-system")
+		_, cb := newAuditToolCallbacks(auditor, nil, "kubernaut-system")
 
 		ctx := context.Background()
 		ctx = auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "admin"})
@@ -343,7 +346,7 @@ var _ = Describe("IS CRD creation callback (race fix)", func() {
 		)
 
 		auditor := &capturingAuditor{}
-		cb := newAuditToolCallback(auditor, svc, "kubernaut-system")
+		_, cb := newAuditToolCallbacks(auditor, svc, "kubernaut-system")
 
 		ctx := context.Background()
 		ctx = auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "admin"})
@@ -365,7 +368,7 @@ var _ = Describe("IS CRD creation callback (race fix)", func() {
 		)
 
 		auditor := &capturingAuditor{}
-		cb := newAuditToolCallback(auditor, svc, "kubernaut-system")
+		_, cb := newAuditToolCallbacks(auditor, svc, "kubernaut-system")
 
 		ctx := context.Background()
 
@@ -389,7 +392,7 @@ var _ = Describe("Audit callback — Intent-Based Tool Redesign (#1332)", func()
 
 	BeforeEach(func() {
 		auditor = &capturingAuditor{}
-		callback = newAuditToolCallback(auditor, nil, "kubernaut-system")
+		_, callback = newAuditToolCallbacks(auditor, nil, "kubernaut-system")
 	})
 
 	Describe("A2A task-to-RR correlation for kubernaut_remediate (TI-05)", func() {
@@ -448,7 +451,7 @@ var _ = Describe("Audit callback — Intent-Based Tool Redesign (#1332)", func()
 			)
 
 			aud := &capturingAuditor{}
-			cb := newAuditToolCallback(aud, svc, "kubernaut-system")
+			_, cb := newAuditToolCallbacks(aud, svc, "kubernaut-system")
 
 			ctx := context.Background()
 			ctx = auth.WithUserIdentity(ctx, &auth.UserIdentity{
@@ -485,7 +488,7 @@ var _ = Describe("Audit callback — Intent-Based Tool Redesign (#1332)", func()
 			)
 
 			aud := &capturingAuditor{}
-			cb := newAuditToolCallback(aud, svc, "kubernaut-system")
+			_, cb := newAuditToolCallbacks(aud, svc, "kubernaut-system")
 
 			ctx := context.Background()
 			ctx = auth.WithUserIdentity(ctx, &auth.UserIdentity{

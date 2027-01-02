@@ -64,14 +64,16 @@ func (s *CRDSessionService) recordUnresolvedTransition(ctx context.Context, d de
 	// here is d.committedFrom: the commit was verified to have landed.
 	s.reconcileGaugePhase(d.crdName, d.committedFrom)
 	s.moveSessionGauge(d.crdName, d.committedFrom, d.to)
+	// session_id carries the CRD name so
+	// the degraded phase record joins the created/deleted trail (CC7.2).
 	s.emitAudit(ctx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
-		"session_id": d.sessionID,
+		"session_id": d.crdName,
 		"from_phase": string(d.committedFrom),
 		"to_phase":   string(d.to),
 		"degraded":   "unresolved",
 	})
 	if IsTerminal(d.to) {
-		s.emitSessionCompletedAudit(ctx, d.nn, d.sessionID, d.userID, d.to)
+		s.emitSessionCompletedAudit(ctx, d.nn, d.crdName, d.userID, d.to)
 		// Terminal targets have no next transition to repair the label.
 		// Conflict-retried on its own read+update pair (CodeRabbit
 		// round-5): a metadata conflict from another writer must not
@@ -181,14 +183,16 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 		"from", d.committedFrom,
 		"to", d.to,
 	)
+	// session_id carries the CRD name so
+	// the degraded phase record joins the created/deleted trail (CC7.2).
 	s.emitAudit(bestEffortCtx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
-		"session_id": d.sessionID,
+		"session_id": d.crdName,
 		"from_phase": string(d.committedFrom),
 		"to_phase":   string(d.to),
 		"degraded":   "true",
 	})
 	if IsTerminal(d.to) {
-		s.emitSessionCompletedAudit(bestEffortCtx, d.nn, d.sessionID, d.userID, d.to)
+		s.emitSessionCompletedAudit(bestEffortCtx, d.nn, d.crdName, d.userID, d.to)
 	}
 }
 
@@ -326,14 +330,17 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 		"from", att.from,
 		"to", to,
 	)
+	// session_id carries the CRD name
+	// everywhere — the ADK session UUID is a different identity and left
+	// reconstruction unable to join the trail to the CRD.
 	s.emitAudit(ctx, audit.EventSessionPhaseChanged, userID, map[string]string{
-		"session_id": sessionID,
+		"session_id": crdName,
 		"from_phase": string(att.from),
 		"to_phase":   string(to),
 	})
 
 	if IsTerminal(to) {
-		s.emitSessionCompletedAudit(ctx, nn, sessionID, userID, to)
+		s.emitSessionCompletedAudit(ctx, nn, crdName, userID, to)
 	}
 
 	// Test-only seam (OWNER-015): fired between the successful commit and
@@ -481,10 +488,12 @@ func (s *CRDSessionService) updatePhaseLabel(ctx context.Context, reader client.
 
 // emitSessionCompletedAudit emits the EventSessionCompleted audit event for
 // a terminal phase transition, including total investigation duration when
-// the CRD's creation timestamp is available.
-func (s *CRDSessionService) emitSessionCompletedAudit(ctx context.Context, nn types.NamespacedName, sessionID, userID string, to v1alpha1.SessionPhase) {
+// the CRD's creation timestamp is available. crdName is the InvestigationSession
+// CRD name: per DD owner decision #2 it is the audit session_id, so
+// the completed record joins the created/deleted trail (SOC2 CC7.2).
+func (s *CRDSessionService) emitSessionCompletedAudit(ctx context.Context, nn types.NamespacedName, crdName, userID string, to v1alpha1.SessionPhase) {
 	detail := map[string]string{
-		"session_id":     sessionID,
+		"session_id":     crdName,
 		"terminal_phase": string(to),
 	}
 	var crdForDuration v1alpha1.InvestigationSession

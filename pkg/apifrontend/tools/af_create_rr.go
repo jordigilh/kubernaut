@@ -580,7 +580,6 @@ func emitCreateRRAudit(ctx context.Context, d *ToolDeps, args *CreateRRArgs, use
 				"rr_namespace":     d.ControllerNS,
 				"target_kind":      args.Kind,
 				"target_name":      args.Name,
-				"existing_rr":      res.RRID,
 				"existing_rr_name": res.RRID,
 				"cluster_id":       res.ClusterID,
 				"fingerprint":      res.Fingerprint,

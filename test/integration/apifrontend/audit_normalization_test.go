@@ -268,13 +268,20 @@ var _ = Describe("IT-AF-1156: Audit Normalization Integration", func() {
 		}
 	})
 
-	It("IT-AF-1156-012: circuitbreaker.trip event includes state transition and dependency details", func() {
+	It("IT-AF-1156-012: circuitbreaker.trip event round-trips with typed circuit payload (circuit_name, failure_count)", func() {
+		// Fixture matches the current emitter wire shape: the resilience
+		// audit func writes circuit_name + failure_count (the keys
+		// buildCircuitBreakerTripPayload reads), not the retired dependency key.
+		// from_state/to_state extras are correct too — the emitter writes them
+		// even though the typed payload drops them (AU-3: payload content is
+		// the typed subset, wire fidelity kept for log-side consumers).
 		adapter.Emit(context.Background(), &audit.Event{
 			Type: audit.EventCircuitBreakerTrip,
 			Detail: map[string]string{
-				"dependency": "ka",
-				"from_state": "closed",
-				"to_state":   "open",
+				"circuit_name":  "ka",
+				"failure_count": "2",
+				"from_state":    "closed",
+				"to_state":      "open",
 			},
 		})
 
@@ -291,6 +298,12 @@ var _ = Describe("IT-AF-1156: Audit Normalization Integration", func() {
 		Expect(evt.EventType).To(Equal("apifrontend.circuitbreaker.trip"))
 		Expect(evt.EventAction).To(Equal("tripped"))
 		Expect(evt.EventOutcome).To(Equal(ogenclient.AuditEventRequestEventOutcomeFailure))
+		payload, ok := evt.EventData.GetApifrontendCircuitbreakerTripPayload()
+		Expect(ok).To(BeTrue(), "event_data should be ApifrontendCircuitbreakerTripPayload")
+		Expect(payload.CircuitName).To(Equal("ka"),
+			"BR-AUDIT-005/AU-3: buildCircuitBreakerTripPayload persists circuit_name into the typed payload")
+		Expect(payload.FailureCount).To(Equal(2),
+			"BR-AUDIT-005/AU-3: buildCircuitBreakerTripPayload persists failure_count into the typed payload")
 	})
 
 	It("IT-AF-1156-003: Close flushes all buffered events", func() {

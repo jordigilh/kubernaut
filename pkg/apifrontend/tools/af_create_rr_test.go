@@ -1022,7 +1022,7 @@ var _ = Describe("HandleCreateRR (#1282 refactor)", func() {
 				"Issue #2043: signal_name must be audited so DataStorage can reconstruct RemediationRequestSpec.SignalName for AF-genesis RRs")
 		})
 
-		It("emits EventRRDeduplicated with existing_rr detail when a non-terminal RR already exists", func() {
+		It("emits EventRRDeduplicated with existing_rr_name detail when a non-terminal RR already exists", func() {
 			rr := newTypedRRWithFingerprint("rr-deploy-web-existing", "Executing")
 			rr.Spec.ClusterID = hubClusterID
 			rr.Spec.SignalFingerprint = gwtypes.CalculateClusterAwareFingerprint(hubClusterID, gwtypes.ResourceIdentifier{
@@ -1047,7 +1047,7 @@ var _ = Describe("HandleCreateRR (#1282 refactor)", func() {
 			ev := rec.events[0]
 			Expect(ev.Type).To(Equal(audit.EventRRDeduplicated))
 			Expect(ev.UserID).To(Equal("bob"))
-			Expect(ev.Detail["existing_rr"]).To(Equal(result.RRID))
+			Expect(ev.Detail["existing_rr_name"]).To(Equal(result.RRID))
 		})
 
 		It("UT-AF-1409-010: EventRRCreated Detail map includes cluster_id for fleet-originated RRs", func() {

@@ -646,7 +646,7 @@ var _ = Describe("StoreAdapter", func() {
 				ClusterID: "prod-west",
 				UserID:    "sre-user",
 				Detail: map[string]string{
-					"existing_rr": "rr-existing-1",
+					"existing_rr_name": "rr-existing-1",
 				},
 			})
 			evt := store.lastEvent()

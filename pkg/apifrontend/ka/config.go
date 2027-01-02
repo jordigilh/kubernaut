@@ -45,7 +45,9 @@ type Config struct {
 	// RetryableStatuses are HTTP status codes that trigger a retry.
 	RetryableStatuses []int
 	// CBAuditFunc is called on circuit breaker state transitions for SOC2 AU-2 compliance.
-	CBAuditFunc func(dependency string, from, to gobreaker.State)
+	// Emission is gated to to==StateOpen (see resilience/circuitbreaker.go); on those
+	// trips the counts are the ReadyToTrip snapshot of the tripping failure.
+	CBAuditFunc func(dependency string, from, to gobreaker.State, counts gobreaker.Counts)
 }
 
 // AnalyzeRequest is the AF-facing input for starting an investigation.

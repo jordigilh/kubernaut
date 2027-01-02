@@ -3,6 +3,7 @@ package resilience
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -12,17 +13,51 @@ import (
 )
 
 // CircuitBreakerAuditFunc returns an AuditFunc that emits circuitbreaker.trip
-// audit events via the given Emitter (SOC2 AU-2 compliance).
-func CircuitBreakerAuditFunc(auditor audit.Emitter) func(string, gobreaker.State, gobreaker.State) {
-	return func(dep string, from, to gobreaker.State) {
-		if auditor != nil {
+// audit events via the given Emitter (SOC2 AU-2 compliance). On the genuine
+// closed→open trip the counts are the ReadyToTrip snapshot captured on the
+// tripping failure — gobreaker v2 clears its counts in setState before
+// OnStateChange fires, so the live cb.Counts() would always read zero there.
+//
+// gobreaker v2.4.0 trip paths (gobreaker.go:290-296): only the closed→open
+// transition passes through ReadyToTrip (line 292), which is where the
+// failure_count capture point lives. A half-open re-trip (a failed probe
+// during StateHalfOpen) transitions half-open→open directly in onFailure
+// (lines 295-296) WITHOUT calling ReadyToTrip, and setState clears the counts
+// before OnStateChange fires — so no fresh probe-failure count exists at
+// emission time. The re-trip event therefore omits the failure_count Detail
+// key entirely (never-fabricate: emitting the stale previous-trip snapshot
+// would put a false count in the audit trail), keeping circuit_name,
+// from_state, and to_state.
+//
+// Recovery gating: gobreaker v2 fires OnStateChange for EVERY
+// transition, but a circuitbreaker.trip record is only truthful on a genuine
+// trip (transition to StateOpen). Recovery transitions (open→half-open on
+// the timeout window, half-open→closed on a successful probe) emit nothing —
+// otherwise the audit trail carries a fabricated trip with the stale
+// previous-trip failure_count out of a recovery, matching the conforming
+// sibling launcher/reinvoking_runner.go emitCircuitBreakerTrip, which fires
+// only from handleCircuitBreakerTrip on the genuine trip path.
+func CircuitBreakerAuditFunc(auditor audit.Emitter) func(string, gobreaker.State, gobreaker.State, gobreaker.Counts) {
+	return func(dep string, from, to gobreaker.State, counts gobreaker.Counts) {
+		if auditor != nil && to == gobreaker.StateOpen {
+			// Key semantics mirror the conforming sibling
+			// launcher/reinvoking_runner.go emitCircuitBreakerTrip:
+			// buildCircuitBreakerTripPayload reads circuit_name and
+			// failure_count; from_state/to_state ride along as extras.
+			detail := map[string]string{
+				"circuit_name": dep,
+				"from_state":   from.String(),
+				"to_state":     to.String(),
+			}
+			// Only the closed→open path went through ReadyToTrip, so only it
+			// has a truthful failure_count snapshot. Half-open re-trips
+			// arrive via onFailure with no fresh counts — never fabricate.
+			if from != gobreaker.StateHalfOpen {
+				detail["failure_count"] = strconv.Itoa(int(counts.ConsecutiveFailures))
+			}
 			auditor.Emit(context.Background(), &audit.Event{
-				Type: audit.EventCircuitBreakerTrip,
-				Detail: map[string]string{
-					"dependency": dep,
-					"from_state": from.String(),
-					"to_state":   to.String(),
-				},
+				Type:   audit.EventCircuitBreakerTrip,
+				Detail: detail,
 			})
 		}
 	}
@@ -41,8 +76,9 @@ type CircuitBreakerConfig struct {
 	DependencyName   string
 	OnStateChange    func(name string, from, to gobreaker.State)
 	// AuditFunc is called on every state transition for FedRAMP AU-2 compliance.
-	// It receives the dependency name, previous state, and new state.
-	AuditFunc func(dependency string, from, to gobreaker.State)
+	// It receives the dependency name, previous state, new state, and the
+	// ReadyToTrip counts snapshot of the tripping failure.
+	AuditFunc func(dependency string, from, to gobreaker.State, counts gobreaker.Counts)
 }
 
 // CircuitBreakerTransport wraps an http.RoundTripper with gobreaker protection.
@@ -61,12 +97,18 @@ func NewCircuitBreakerTransport(next http.RoundTripper, cfg *CircuitBreakerConfi
 		failureThreshold = 5
 	}
 
+	// gobreaker clears counts in setState before OnStateChange, so
+	// the trip's failure count is captured here — the last counts snapshot
+	// the breaker saw before tripping. ReadyToTrip and OnStateChange both
+	// run under cb.mutex, so the shared variable needs no extra guard.
+	var tripCounts gobreaker.Counts
 	settings := gobreaker.Settings{
 		Name:        cfg.Name,
 		MaxRequests: cfg.MaxRequests,
 		Interval:    cfg.Interval,
 		Timeout:     cfg.Timeout,
 		ReadyToTrip: func(counts gobreaker.Counts) bool {
+			tripCounts = counts
 			return counts.ConsecutiveFailures >= failureThreshold
 		},
 	}
@@ -76,7 +118,7 @@ func NewCircuitBreakerTransport(next http.RoundTripper, cfg *CircuitBreakerConfi
 			cfg.StateGauge.WithLabelValues(cfg.DependencyName).Set(float64(to))
 		}
 		if cfg.AuditFunc != nil {
-			cfg.AuditFunc(cfg.DependencyName, from, to)
+			cfg.AuditFunc(cfg.DependencyName, from, to, tripCounts)
 		}
 		if cfg.OnStateChange != nil {
 			cfg.OnStateChange(name, from, to)
