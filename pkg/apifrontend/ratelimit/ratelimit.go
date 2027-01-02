@@ -128,7 +128,7 @@ func (l *UserLimiter) requestRateSnapshot() string {
 	return strconv.Itoa(l.cfg.RequestsPerMinute)
 }
 
-// toolCallsSnapshot returns the configured per-minute tool-call rate as
+// ToolCallsSnapshot returns the configured per-minute tool-call rate as
 // the audit limit_value for the a2a_tool tier, under the lock (OCR #2991
 // round 2 — parity with requestRateSnapshot). Exported: consumed by the
 // agent package's A2A guard emitter.
