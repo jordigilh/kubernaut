@@ -3,6 +3,7 @@ package resilience
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -12,16 +13,22 @@ import (
 )
 
 // CircuitBreakerAuditFunc returns an AuditFunc that emits circuitbreaker.trip
-// audit events via the given Emitter (SOC2 AU-2 compliance).
-func CircuitBreakerAuditFunc(auditor audit.Emitter) func(string, gobreaker.State, gobreaker.State) {
-	return func(dep string, from, to gobreaker.State) {
+// audit events via the given Emitter (SOC2 AU-2 compliance). The
+// failureCount argument is the breaker's configured failure threshold — the
+// value the trip decision used (the launcher emitter's semantics) — because
+// gobreaker resets its counters before OnStateChange fires, so the live
+// ConsecutiveFailures is no longer observable at emission time; the
+// schema-required numeric failure_count must stay contract-complete.
+func CircuitBreakerAuditFunc(auditor audit.Emitter) func(string, gobreaker.State, gobreaker.State, uint32) {
+	return func(dep string, from, to gobreaker.State, failureCount uint32) {
 		if auditor != nil {
 			auditor.Emit(context.Background(), &audit.Event{
 				Type: audit.EventCircuitBreakerTrip,
 				Detail: map[string]string{
-					"dependency": dep,
-					"from_state": from.String(),
-					"to_state":   to.String(),
+					"dependency":    dep,
+					"from_state":    from.String(),
+					"to_state":      to.String(),
+					"failure_count": strconv.FormatUint(uint64(failureCount), 10),
 				},
 			})
 		}
@@ -41,8 +48,10 @@ type CircuitBreakerConfig struct {
 	DependencyName   string
 	OnStateChange    func(name string, from, to gobreaker.State)
 	// AuditFunc is called on every state transition for FedRAMP AU-2 compliance.
-	// It receives the dependency name, previous state, and new state.
-	AuditFunc func(dependency string, from, to gobreaker.State)
+	// It receives the dependency name, previous state, new state, and the
+	// configured failure threshold the trip decision used (gobreaker resets
+	// its counters before OnStateChange fires).
+	AuditFunc func(dependency string, from, to gobreaker.State, failureCount uint32)
 }
 
 // CircuitBreakerTransport wraps an http.RoundTripper with gobreaker protection.
@@ -76,7 +85,7 @@ func NewCircuitBreakerTransport(next http.RoundTripper, cfg *CircuitBreakerConfi
 			cfg.StateGauge.WithLabelValues(cfg.DependencyName).Set(float64(to))
 		}
 		if cfg.AuditFunc != nil {
-			cfg.AuditFunc(cfg.DependencyName, from, to)
+			cfg.AuditFunc(cfg.DependencyName, from, to, failureThreshold)
 		}
 		if cfg.OnStateChange != nil {
 			cfg.OnStateChange(name, from, to)

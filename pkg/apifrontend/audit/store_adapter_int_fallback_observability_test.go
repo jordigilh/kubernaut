@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/zapr"
@@ -107,6 +108,25 @@ var _ = Describe("UT-AF-2989 detailInt numeric containment fallback observabilit
 			Expect(store.stored).To(HaveLen(1), "valid-value %s event must persist", emit.eventType)
 		}
 		Expect(obs.observations).To(BeEmpty(), "no valid numeric may raise a fallback observation")
+	})
+
+	It("UT-AF-2989-006: an out-of-range numeric records the fallback and persists the 0 default, not strconv's clamped value", func() {
+		obs := &capturingFallbackObserver{}
+		store := emitObserved(obs, EventWorkflowDiscovery, map[string]string{
+			"rr_id": "rr-1", "workflow_count": "9223372036854775808",
+		})
+		Expect(store.stored).To(HaveLen(1))
+		Expect(obs.observations).To(Equal([]fallbackObservation{
+			{site: "detail_int", field: "workflow_count"},
+		}), "a range-overflow producer value must be observable")
+		raw, err := store.stored[0].MarshalJSON()
+		Expect(err).NotTo(HaveOccurred())
+		var envelope struct {
+			EventData map[string]any `json:"event_data"`
+		}
+		Expect(json.Unmarshal(raw, &envelope)).To(Succeed())
+		Expect(envelope.EventData).To(HaveKeyWithValue("workflow_count", float64(0)),
+			"the family default 0 is the documented range-error result, never strconv's clamped MaxInt64")
 	})
 
 	It("UT-AF-2989-005: the fallback log line carries the field and the raw producer value", func() {

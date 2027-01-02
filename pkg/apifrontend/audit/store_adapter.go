@@ -148,7 +148,9 @@ func detailStr(d map[string]string, key string) string {
 // always a producer bug, and an absent key is a bug at the schema-required
 // sites, so the default path records a containment-fallback observation on
 // the event (log + af_audit_enum_fallback_total) instead of silently
-// persisting a semantically different value (AU-3, SI-10). The optional
+// persisting a semantically different value (AU-3, SI-10). An out-of-range
+// value (strconv.ErrRange) persists the 0 default too — never strconv's
+// clamped value, which is equally fabricated. The optional
 // sites (total_events, event_count) guard key presence at the call site, so
 // a legitimately absent optional count never records a fallback.
 func detailInt(e *Event, key string) int {

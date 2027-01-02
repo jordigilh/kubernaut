@@ -32,13 +32,19 @@ surfaced, not regressions of the fallback machinery):
   terminal-transition CRD re-read fails or the creation timestamp is zero (the error
   is swallowed on that path); the stored 0 is fabricated there.
 
+The high-frequency emitters were fixed in this slice so ordinary traffic stays
+alert-silent: the A2A tool-call callback and the interactive `kubernaut_message`/
+`kubernaut_status` tools now measure and emit `execution_duration_ms`, and
+`CircuitBreakerAuditFunc` emits the configured `failure_count` (the trip threshold —
+gobreaker resets its counters before the state-change hook fires).
+
 Metric: `af_audit_enum_fallback_total{site, field}`, incremented once per event per
 distinct fallback (deduplicated within an event). Sites:
 
 | Site | Meaning | Default applied |
 |------|---------|-----------------|
 | `detail_enum` | One of the nine required enum payload fields (`join_mode`, `terminal_phase`, `triage_outcome`, `tool_outcome`, …) | Per-field lineage default (e.g. `terminal_phase` → `Failed`) |
-| `detail_int` | A numeric detail value was malformed, or a schema-required one was absent (`failure_count`, `total_duration_ms`, `triage_duration_ms`, `execution_duration_ms`, `workflow_count`); malformed optional counts (`total_events`, `event_count`) are observed too | `0` (or the field stays unset) |
+| `detail_int` | A numeric detail value was malformed, or a schema-required one was absent (`failure_count`, `total_duration_ms`, `triage_duration_ms`, `execution_duration_ms`, `workflow_count`); malformed optional counts (`total_events`, `event_count`) are observed too. An out-of-range value (overflow) persists the 0 default and is observed | `0` (or the field stays unset) |
 | `degraded_marker` | The session phase-change `degraded` marker was present but out of contract | Field skipped (left unset) |
 | `ambiguity_reason` | The severity-triage ambiguity reason was missing or unknown | `cluster_scoped_only` |
 | `console_result_state` | A console read's `result_state` was missing or outside the vocabulary | `unavailable` |

@@ -32,17 +32,37 @@ default to 0; `total_events` stays unset; `event_count` persists the recorded 0)
 
 - `failure_count` (launcher/reinvoking_runner.go), `workflow_count` and
   `execution_duration_ms` (handler/mcp_bridge.go): always written, numeric by
-  construction — observation is a pure regression canary.
+  construction — observation is a pure regression canary. CodeRabbit review of
+  the first PR revision corrected this row's earlier "always written" claim
+  for `execution_duration_ms` and `failure_count`: two more emitters existed.
+- `execution_duration_ms` is now measured and written by ALL THREE tool
+  emitters (this PR's fix batch): the A2A callback (agent/root.go, a
+  before-callback start map — the metrics pair's pattern), the interactive
+  tools (tools/ka_interactive.go, timed around InvokeAction), and the MCP
+  bridge (pre-existing).
+- `failure_count` is written by both circuitbreaker.trip emitters: the
+  launcher (its retry threshold) and CircuitBreakerAuditFunc (the configured
+  failure threshold the trip decision used — gobreaker resets its counters
+  before OnStateChange fires, so the live count is unobservable there; the
+  launcher's threshold-as-count semantics are the ratified precedent).
 - `triage_duration_ms`: **no production emitter ever writes it** — the only
-  triage.completed emitter (launcher/launcher.go:264) omits the schema-required
+  triage.completed emitter (launcher/launcher.go) omits the schema-required
   key, so every event persists a fabricated 0 today. The detail_int observation
   will fire on deploy and correctly reveals this pre-existing producer bug;
   fixing the emitter is producer-side work routed to #2993 (the
   observability slice does not fabricate a duration the launcher never measured).
-- `total_duration_ms`: session/statemachine.go:491 legitimately omits the key
+- `total_duration_ms`: session/statemachine.go legitimately omits the key
   when the CRD re-read fails or the creation timestamp is zero — the error is
   currently swallowed; the observation surfaces that the persisted 0 is
   fabricated on that path (fail-open safety).
+
+### Range-error decision (CodeRabbit nitpick, receipted)
+
+An out-of-range value (`strconv.Atoi` returns ErrRange with a clamped value)
+persists the family default 0, not the clamp: a clamped MaxInt64 is as
+fabricated as 0, and 0 is the family's lineage default everywhere else. The
+fallback observation records the raw producer value either way. Pinned by
+UT-AF-2989-006.
 
 ### Metric family decision
 
@@ -86,3 +106,9 @@ OCR gate per AGENTS.md.
   mode; absent-string-key observability would be a separate slice if wanted).
 - `detailStr`-served numeric-shaped strings (`limit_value`) — schema types them
   as strings; no `strconv` parse to observe.
+- Post-fix hazard re-enumeration (examined, string family): the same emitters
+  this batch fixed still omit required STRING fields — `circuit_name`
+  (CircuitBreakerAuditFunc writes `dependency`, the builder reads
+  `circuit_name`) and `session_id` on the A2A tool.executed path. Both are the
+  string family's silent-default class, receipted here; a follow-up needs the
+  same owner decision the numeric family got.

@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -57,6 +59,7 @@ func invokeInteractiveAction(ctx context.Context, mcpClient ka.MCPClient, action
 	toolCtx, cancel := context.WithTimeout(ctx, PooledToolCallTimeout)
 	defer cancel()
 	toolCtx = ka.WithEventLifetime(toolCtx, ctx)
+	invokeStart := time.Now()
 	result, err := mcpClient.InvokeAction(toolCtx, ka.InvokeActionArgs{
 		RRID:    args.RRID,
 		Action:  action,
@@ -67,7 +70,7 @@ func invokeInteractiveAction(ctx context.Context, mcpClient ka.MCPClient, action
 	}
 
 	if auditor != nil {
-		detail := interactiveAuditDetail(action, args.RRID, result, auditType)
+		detail := interactiveAuditDetail(action, args.RRID, result, auditType, time.Since(invokeStart))
 		clusterID := ClusterIDFromContext(ctx)
 		if clusterID != "" {
 			detail["cluster_id"] = clusterID
@@ -101,9 +104,9 @@ var actionToolNames = map[string]string{
 
 // interactiveAuditDetail builds the Detail map for an interactive action audit
 // event. Common fields are always present; type-specific fields (result_type for
-// EventKAResultReceived, tool_name for EventToolExecuted) are added only when
-// the audit schema requires them.
-func interactiveAuditDetail(action, rrID string, result *ka.InvokeActionResult, auditType audit.EventType) map[string]string {
+// EventKAResultReceived, tool_name and the measured execution_duration_ms for
+// EventToolExecuted) are added only when the audit schema requires them.
+func interactiveAuditDetail(action, rrID string, result *ka.InvokeActionResult, auditType audit.EventType, invokeDuration time.Duration) map[string]string {
 	d := map[string]string{
 		"rr_id":             rrID,
 		"action":            action,
@@ -118,6 +121,10 @@ func interactiveAuditDetail(action, rrID string, result *ka.InvokeActionResult, 
 	}
 	if tn, ok := actionToolNames[action]; ok && auditType == audit.EventToolExecuted {
 		d["tool_name"] = tn
+		// execution_duration_ms is schema-required on tool.executed: the
+		// measured InvokeAction wall time, so the numeric containment site
+		// records no fallback for a contract-complete emitter.
+		d["execution_duration_ms"] = strconv.FormatInt(invokeDuration.Milliseconds(), 10)
 	}
 	return d
 }

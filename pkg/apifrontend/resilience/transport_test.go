@@ -440,7 +440,7 @@ func TestCBTransport_EmitsAuditOnStateChange(t *testing.T) {
 		Timeout:          50 * time.Millisecond,
 		FailureThreshold: 2,
 		DependencyName:   "ka",
-		AuditFunc: func(dep string, from, to gobreaker.State) {
+		AuditFunc: func(dep string, from, to gobreaker.State, _ uint32) {
 			atomic.AddInt32(&auditCalls, 1)
 			lastDep = dep
 			lastTo = to
