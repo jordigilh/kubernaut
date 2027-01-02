@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"strconv"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -93,6 +94,38 @@ var _ = Describe("A2A audit detail keys (#2994)", func() {
 		Expect(auditor.events).To(HaveLen(1))
 		Expect(auditor.events[0].Detail).NotTo(HaveKey("session_id"),
 			"BR-AUDIT-005/AU-3: the sc==nil boundary must leave session_id absent; an empty-string fabrication would collide with the REQUIRED-payload semantics pinned in UT-AF-2994-024")
+	})
+
+	It("UT-AF-2994-035: a start older than the sweep cutoff still yields execution_duration_ms — the audit lane runs no sweeper", func() {
+		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{Username: "sre-2994"})
+
+		// Defect probe: the sweep body evicts by AGE, not liveness — it
+		// would drop the start of a blocking investigation still running
+		// past the 5-minute cutoff, which is why the audit callbacks run
+		// no sweeper (the metrics lane keeps it: its loss is a missing
+		// histogram sample, not a corrupted audit record).
+		var probe sync.Map
+		probe.Store("call-2994-035-probe", time.Now().Add(-6*time.Minute))
+		evictStaleStarts(&probe, time.Now().Add(-5*time.Minute))
+		_, evicted := probe.Load("call-2994-035-probe")
+		Expect(evicted).To(BeFalse(), "the sweep body drops >5-minute entries regardless of liveness — the eviction semantics behind the no-sweep decision")
+
+		// GREEN contract: with no sweeper on the audit lane's starts map,
+		// a start older than the sweep cutoff survives until the call's
+		// After callback consumes it — the duration consumer computes
+		// from the real capture.
+		var starts sync.Map
+		starts.Store("call-2994-035", time.Now().Add(-6*time.Minute))
+
+		detail := map[string]string{}
+		recordAuditToolDuration(&starts, fakeToolContext{Context: ctx, functionCallID: "call-2994-035"}, detail)
+
+		Expect(detail).To(HaveKey("execution_duration_ms"),
+			"BR-AUDIT-005/AU-3: an ACTIVE call older than the sweep cutoff keeps its start; the sweeper must not evict it and persist duration 0")
+		duration, convErr := strconv.Atoi(detail["execution_duration_ms"])
+		Expect(convErr).NotTo(HaveOccurred())
+		Expect(duration).To(BeNumerically(">=", 300000),
+			"the real ~6-minute capture, not the sweep-eaten 0")
 	})
 
 	It("UT-AF-2994-027: execution durations key by FunctionCallID — two distinct calls keep their own starts", func() {

@@ -502,18 +502,27 @@ func newMetricsToolCallbacks(toolCalls *prometheus.CounterVec, toolDuration *pro
 // sweepAbandonedToolCallStarts periodically evicts starts entries older than
 // 5 minutes (tool calls that never reached the "after" callback, e.g. due to
 // a crashed goroutine or dropped context) to prevent unbounded map growth.
+// Metrics-lane only: the audit callbacks deliberately run NO sweeper (see
+// newAuditToolCallbacks).
 func sweepAbandonedToolCallStarts(starts *sync.Map) {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for range ticker.C {
-		cutoff := time.Now().Add(-5 * time.Minute)
-		starts.Range(func(key, value any) bool {
-			if t, ok := value.(time.Time); ok && t.Before(cutoff) {
-				starts.Delete(key)
-			}
-			return true
-		})
+		evictStaleStarts(starts, time.Now().Add(-5*time.Minute))
 	}
+}
+
+// evictStaleStarts deletes every starts entry whose captured time is before
+// cutoff. Extracted from sweepAbandonedToolCallStarts so the eviction body is
+// unit-testable: it evicts by AGE, not liveness — an entry older than the
+// cutoff is dropped even when its tool call is still running.
+func evictStaleStarts(starts *sync.Map, cutoff time.Time) {
+	starts.Range(func(key, value any) bool {
+		if t, ok := value.(time.Time); ok && t.Before(cutoff) {
+			starts.Delete(key)
+		}
+		return true
+	})
 }
 
 // recordToolDuration observes the elapsed time since the matching "before"
@@ -663,15 +672,17 @@ func (a *alertISSignalerAdapter) BackfillOwnerReference(ctx context.Context, rrN
 // The sessionSvc parameter is retained for future use but MaterializeCRD is no
 // longer called from this callback.
 //
+// No sweeper runs on this starts map (deliberate): a blocking investigation
+// can exceed the 5-minute sweep cutoff while still active, and the evicted
+// call's After callback would then find no start and persist duration 0
+// despite a real capture. The unswept leak is bounded per the same analysis
+// as newMetricsToolCallbacks (24B/entry, bounded by call rate,
+// LoadAndDelete'd on completion) — losing real durations outweighs the
+// negligible leak.
+//
 //nolint:unparam // sessionSvc is intentionally unused (see doc comment above); kept in the signature -- and in cfg.SessionService at the sole call site -- for the planned future re-wiring rather than churning callers twice (Issue #1546 Tier 4)
 func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSessionService, controllerNS string) (llmagent.BeforeToolCallback, llmagent.AfterToolCallback) {
-	// Same leak analysis as newMetricsToolCallbacks: entries are removed in
-	// `after` via LoadAndDelete and swept periodically, bounded by LLM call
-	// rate, when a panic/cancel skips the after callback.
 	var starts sync.Map
-	if auditor != nil {
-		go sweepAbandonedToolCallStarts(&starts)
-	}
 
 	before := func(ctx agent.Context, _ tool.Tool, _ map[string]any) (map[string]any, error) {
 		if auditor == nil {
