@@ -129,6 +129,43 @@ var _ = Describe("UT-AF-2989 detailInt numeric containment fallback observabilit
 			"the family default 0 is the documented range-error result, never strconv's clamped MaxInt64")
 	})
 
+	It("UT-AF-2989-015: a negative value records the fallback and persists the 0 default (no detailInt field is legitimately negative)", func() {
+		obs := &capturingFallbackObserver{}
+		store := emitObserved(obs, EventToolExecuted, map[string]string{
+			"session_id": "sess-1", "tool_name": "kubectl_get", "tool_outcome": "success",
+			"execution_duration_ms": "-1",
+		})
+		Expect(store.stored).To(HaveLen(1))
+		raw, err := store.stored[0].MarshalJSON()
+		Expect(err).NotTo(HaveOccurred())
+		var envelope struct {
+			EventData map[string]any `json:"event_data"`
+		}
+		Expect(json.Unmarshal(raw, &envelope)).To(Succeed())
+		Expect(envelope.EventData).To(HaveKeyWithValue("execution_duration_ms", float64(0)),
+			"a negative producer value persists the family default, never the negative")
+		Expect(obs.observations).To(Equal([]fallbackObservation{
+			{site: "detail_int", field: "execution_duration_ms"},
+		}), "a negative value is the same silent-corruption class as a malformed one")
+
+		optionalObs := &capturingFallbackObserver{}
+		optionalStore := emitObserved(optionalObs, EventConsoleSessionTranscriptRead, map[string]string{
+			"result_state": "success", "event_count": "-5",
+		})
+		Expect(optionalStore.stored).To(HaveLen(1))
+		countRaw, err := optionalStore.stored[0].MarshalJSON()
+		Expect(err).NotTo(HaveOccurred())
+		var countEnvelope struct {
+			EventData map[string]any `json:"event_data"`
+		}
+		Expect(json.Unmarshal(countRaw, &countEnvelope)).To(Succeed())
+		Expect(countEnvelope.EventData).To(HaveKeyWithValue("event_count", float64(0)),
+			"a negative recorded count persists the 0 default, not the negative")
+		Expect(optionalObs.observations).To(Equal([]fallbackObservation{
+			{site: "detail_int", field: "event_count"},
+		}))
+	})
+
 	It("UT-AF-2989-005: the fallback log line carries the field and the raw producer value", func() {
 		core, logs := observer.New(zap.InfoLevel)
 		store := &validatingStore{validate: sharedaudit.ValidateAuditEventRequest}

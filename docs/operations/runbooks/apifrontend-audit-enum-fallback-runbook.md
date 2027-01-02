@@ -52,7 +52,7 @@ distinct fallback (deduplicated within an event). Sites:
 | Site | Meaning | Default applied |
 |------|---------|-----------------|
 | `detail_enum` | One of the nine required enum payload fields (`join_mode`, `terminal_phase`, `triage_outcome`, `tool_outcome`, …) | Per-field lineage default (e.g. `terminal_phase` → `Failed`) |
-| `detail_int` | A numeric detail value was malformed, or a schema-required one was absent (`failure_count`, `total_duration_ms`, `triage_duration_ms`, `execution_duration_ms`, `workflow_count`); malformed optional counts (`total_events`, `event_count`) are observed too. An out-of-range value (overflow) persists the 0 default and is observed | `0` (or the field stays unset) |
+| `detail_int` | A numeric detail value was malformed, negative (no detailInt field is legitimately negative), or a schema-required one was absent (`failure_count`, `total_duration_ms`, `triage_duration_ms`, `execution_duration_ms`, `workflow_count`); malformed/negative optional counts (`total_events`, `event_count`) are observed too. An out-of-range value (overflow) persists the 0 default and is observed | `0` (or the field stays unset) |
 | `degraded_marker` | The session phase-change `degraded` marker was present but out of contract | Field skipped (left unset) |
 | `ambiguity_reason` | The severity-triage ambiguity reason was missing or unknown | `cluster_scoped_only` |
 | `console_result_state` | A console read's `result_state` was missing or outside the vocabulary | `unavailable` |

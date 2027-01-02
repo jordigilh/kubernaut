@@ -66,13 +66,17 @@ is receipted below.
   currently swallowed; the observation surfaces that the persisted 0 is
   fabricated on that path (fail-open safety).
 
-### Range-error decision (CodeRabbit nitpick, receipted)
+### Range-error and negative-value decision (review receipts)
 
 An out-of-range value (`strconv.Atoi` returns ErrRange with a clamped value)
 persists the family default 0, not the clamp: a clamped MaxInt64 is as
-fabricated as 0, and 0 is the family's lineage default everywhere else. The
+fabricated as 0, and 0 is the family's lineage default everywhere else. A
+negative value is the same corruption class (no detailInt field — count,
+duration or threshold — is legitimately negative; a duration computed by
+subtraction can go negative on clock skew): observed, 0 persisted. The
 fallback observation records the raw producer value either way. Pinned by
-UT-AF-2989-006.
+UT-AF-2989-006 (overflow) and UT-AF-2989-015 (negative required + negative
+optional).
 
 ### Metric family decision
 
@@ -116,6 +120,7 @@ All specs emit through the real persist path (validatingStore lineage,
 | UT-AF-2989-012 | MCP stub fallback handler (DefaultMCPTools, no Bridge): real MCP JSON-RPC over httptest (initialize + tools/call) → measured numeric `execution_duration_ms` on tool.executed, no fallback |
 | UT-AF-2989-013 | Alert split (promql behavioral, both expressions loaded from the rules fixture): the two known detail_int series never fire critical but do fire the warning-severity known-series alert; other sites/fields still fire critical |
 | UT-AF-2989-014 | Sweep retention: an active kubernaut_watch start 6 minutes into a 15-minute run survives a sweep pass (retention = max watch duration + 5m margin); abandoned entries past retention still evicted |
+| UT-AF-2989-015 | Negative values (required and optional): observed as the same corruption class, 0 persisted |
 | IT-AF-2989-001 | Wiring: fallback increments `af_audit_enum_fallback_total{site="detail_int",field="failure_count"}` on the real `metrics.Registry` while the event persists |
 
 ## 3. Regressions guarded
