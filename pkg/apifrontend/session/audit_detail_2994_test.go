@@ -17,6 +17,9 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
+	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	"github.com/go-logr/logr"
 )
 
 // BR-AUDIT-005: session.created Detail must use the keys
@@ -246,6 +249,132 @@ var _ = Describe("session.deleted reuse-path audit detail (#2994)", func() {
 		var gen2 v1alpha1.InvestigationSession
 		Expect(k8s.Get(ctx, types.NamespacedName{Name: "is-rr-030", Namespace: "test-ns"}, &gen2)).To(Succeed(),
 			"the reuse-path Delete must not destroy the live session's CRD")
+	})
+})
+
+// capturing2994AuditStore mirrors BufferedAuditStore's persist contract: every
+// stored event must pass ValidateAuditEventRequest against the embedded
+// OpenAPI spec copy before buffering (validatingStore lineage).
+type capturing2994AuditStore struct {
+	stored []*ogenclient.AuditEventRequest
+}
+
+func (s *capturing2994AuditStore) StoreAudit(_ context.Context, event *ogenclient.AuditEventRequest) error {
+	if err := sharedaudit.ValidateAuditEventRequest(event); err != nil {
+		return err
+	}
+	s.stored = append(s.stored, event)
+	return nil
+}
+
+func (*capturing2994AuditStore) Flush(context.Context) error { return nil }
+func (*capturing2994AuditStore) Close() error                 { return nil }
+
+var _ sharedaudit.AuditStore = (*capturing2994AuditStore)(nil)
+
+// BR-AUDIT-005: the reused-branch session.deleted must stay distinguishable
+// from an ordinary deletion in the PERSISTED typed payload. Both reuse
+// branches drop every distinguishing key except via the Detail map's
+// reused=true marker, which buildSessionDeletedPayload does not read — the
+// stored record carried only session_id, indistinguishable from a normal
+// deletion. The reuse branches now carry reason=crd_reused_by_newer_session
+// (SOC2 CC7.2, FedRAMP AU-3, ASVS v5.0.0 V16.2.1).
+var _ = Describe("session.deleted reuse-path persisted reason (#2994)", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	It("UT-AF-2994-037: the reuse-path Delete persists reason=crd_reused_by_newer_session in the typed payload", func() {
+		k8s := newFakeClient(newScheme())
+		store := &capturing2994AuditStore{}
+		adapter := audit.NewStoreAdapter(store, logr.Discard())
+		svc := session.NewCRDSessionService(adksession.InMemoryService(), k8s, newScheme(), "test-ns",
+			session.WithAuditor(adapter),
+		)
+		dec := session.NewServiceDecorator(svc)
+
+		// Fixture derivation (mirrors UT-AF-2994-030): generation 1 task CRD
+		// is-rr-037 is registered by task-037-gen1, then session sess-037-s1
+		// CLAIM-links to it. Driving gen1 terminal and creating the
+		// replacement under task-037-gen2 FORCE-claims the name, so Delete of
+		// the dying session hits the reuse branch.
+		_, err := svc.CreateInvestigationSession(ctx, session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: "rr-037", TaskID: "task-037-gen1",
+			Username: "alice@corp", JoinMode: v1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		var gen1 v1alpha1.InvestigationSession
+		Expect(k8s.Get(ctx, types.NamespacedName{Name: "is-rr-037", Namespace: "test-ns"}, &gen1)).To(Succeed())
+		gen1.Status.Phase = v1alpha1.SessionPhaseActive
+		Expect(k8s.Status().Update(ctx, &gen1)).To(Succeed())
+
+		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp"})
+		claimCtx := session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-037-gen1"})
+		_, err = dec.Create(claimCtx, &adksession.CreateRequest{
+			AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-037-s1",
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(svc.UpdatePhase(ctx, "task-037-gen1", v1alpha1.SessionPhaseFailed, "terminal", "alice@corp")).To(Succeed())
+		_, err = svc.CreateInvestigationSession(ctx, session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: "rr-037", TaskID: "task-037-gen2",
+			Username: "alice@corp", JoinMode: v1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		err = svc.Delete(ctx, &adksession.DeleteRequest{
+			AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-037-s1",
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		// The typed payload the Data Store persists — not just the Detail map.
+		// The only session.deleted event keyed is-rr-037 in this fixture is
+		// the reuse-path Delete of the dying session.
+		var reused *ogenclient.AuditEventRequest
+		for _, e := range store.stored {
+			if payload, ok := e.EventData.GetApifrontendSessionDeletedPayload(); ok && payload.SessionID == "is-rr-037" {
+				reused = e
+			}
+		}
+		Expect(reused).NotTo(BeNil(), "expected the reuse-path session.deleted event to persist")
+		payload, ok := reused.EventData.GetApifrontendSessionDeletedPayload()
+		Expect(ok).To(BeTrue())
+		// Reason is an OptString the builder always sets (empty when the
+		// Detail lacks the key), so the distinguishing assertion is the value.
+		Expect(payload.Reason.Value).To(Equal("crd_reused_by_newer_session"),
+			"BR-AUDIT-005/AU-3: without reason the stored reuse-path record is indistinguishable from an ordinary deletion; the reuse vocabulary the code's branches share")
+	})
+
+	It("UT-AF-2994-037 (normal-path guard): an ordinary deletion still persists without a reason", func() {
+		k8s := newFakeClient(newScheme())
+		store := &capturing2994AuditStore{}
+		adapter := audit.NewStoreAdapter(store, logr.Discard())
+		svc := session.NewCRDSessionService(adksession.InMemoryService(), k8s, newScheme(), "test-ns",
+			session.WithAuditor(adapter),
+		)
+		dec := session.NewServiceDecorator(svc)
+
+		// A plain session with its own CRD (no reuse race): the normal
+		// deletion branch must keep its unchanged reason semantics — unset.
+		resp, err := dec.Create(ctx, &adksession.CreateRequest{
+			AppName: "kubernaut-apifrontend", UserID: "jane.doe", SessionID: "sess-037-normal",
+		})
+		Expect(err).NotTo(HaveOccurred())
+		err = svc.Delete(ctx, &adksession.DeleteRequest{
+			AppName: "kubernaut-apifrontend", UserID: "jane.doe", SessionID: resp.Session.ID(),
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		for _, e := range store.stored {
+			if payload, ok := e.EventData.GetApifrontendSessionDeletedPayload(); ok {
+				// The builder always sets the Opt; unchanged semantics means
+				// the normal path keeps an EMPTY reason value.
+				Expect(payload.Reason.Value).To(BeEmpty(),
+					"the normal deletion path's reason must stay empty — only the reuse branches carry one")
+			}
+		}
 	})
 })
 

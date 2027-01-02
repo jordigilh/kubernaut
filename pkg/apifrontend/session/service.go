@@ -778,6 +778,21 @@ func (s *CRDSessionService) cleanupReusedSession(sessionID string) {
 	delete(s.retentionLinks, sessionID)
 }
 
+// emitSessionDeletedReusedAudit emits the reuse-path session.deleted audit.
+// session_id carries the CRD name because it is the dying session's ONLY
+// audit identity — its created event is keyed by the same name and its ADK
+// UUID appears nowhere in its trail. reused=true marks the live new owner,
+// and reason names the reuse in the persisted payload — without it the
+// stored record is indistinguishable from an ordinary deletion.
+func (s *CRDSessionService) emitSessionDeletedReusedAudit(ctx context.Context, userID, crdName string) {
+	s.emitAudit(ctx, audit.EventSessionDeleted, userID, map[string]string{
+		"session_id": crdName,
+		"crd_name":   crdName,
+		"reused":     "true",
+		"reason":     "crd_reused_by_newer_session",
+	})
+}
+
 // Delete removes the InvestigationSession CRD and delegates deletion to the
 // in-memory service. CRD deletion is attempted even if the delegate has no
 // state (orphan cleanup after restart).
@@ -819,15 +834,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		s.mu.Lock()
 		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
-		// session_id carries the CRD name
-		// because it is the dying session's ONLY audit identity — its
-		// created event is keyed by the same name and its ADK UUID appears
-		// nowhere in its trail. reused=true marks the live new owner.
-		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
-			"session_id": crdName,
-			"crd_name":   crdName,
-			"reused":     "true",
-		})
+		s.emitSessionDeletedReusedAudit(ctx, req.UserID, crdName)
 		return s.delegate.Delete(ctx, req)
 	}
 
@@ -863,15 +870,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		// gauge contribution is not ours to take (OCR gate).
 		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
-		// session_id carries the CRD name
-		// because it is the dying session's ONLY audit identity — its
-		// created event is keyed by the same name and its ADK UUID appears
-		// nowhere in its trail. reused=true marks the live new owner.
-		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
-			"session_id": crdName,
-			"crd_name":   crdName,
-			"reused":     "true",
-		})
+		s.emitSessionDeletedReusedAudit(ctx, req.UserID, crdName)
 		return s.delegate.Delete(ctx, req)
 	}
 	gaugePhase, gaugeWon := s.sessionPhases[crdName]
