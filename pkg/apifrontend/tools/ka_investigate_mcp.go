@@ -988,9 +988,10 @@ func acquireSessionSlot(ctx context.Context, cfg *InvestigateConfig, rrID, usern
 			// adapter's payload builder never read "tier".
 			CorrelationID: rrID,
 			Detail: map[string]string{
-				"limit_type": "user_session",
-				"rr_id":      rrID,
-				"reason":     "max_concurrent_sessions",
+				"limit_type":  "user_session",
+				"limit_value": cfg.SessionLimiter.SessionCapSnapshot(),
+				"rr_id":       rrID,
+				"reason":      "max_concurrent_sessions",
 			},
 		})
 	}

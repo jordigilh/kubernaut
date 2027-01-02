@@ -441,9 +441,10 @@ func newRateLimitGuard(limiter *ratelimit.UserLimiter, auditor audit.Emitter) ll
 				// #2991 (AU-3): the schema key is limit_type — the store
 				// adapter's payload builder never read "tier".
 				Detail: map[string]string{
-					"tool_name":  t.Name(),
-					"endpoint":   string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointA2a),
-					"limit_type": "a2a_tool",
+					"tool_name":   t.Name(),
+					"endpoint":    string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointA2a),
+					"limit_type":  "a2a_tool",
+					"limit_value": limiter.ToolCallsSnapshot(),
 				},
 			})
 		}

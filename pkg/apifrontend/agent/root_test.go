@@ -560,6 +560,8 @@ var _ = Describe("Root Agent", func() {
 			d := spyAuditor.events[0].Detail
 			Expect(d["limit_type"]).To(Equal("a2a_tool"),
 				"#2991 (AU-3): the emitter must write the schema key limit_type so the persisted payload carries the tier")
+			Expect(d["limit_value"]).To(Equal("1"),
+				"#2991 round 2 (AU-3 parity): the configured tool-call rate must persist as limit_value")
 		})
 
 		It("UT-AF-1332-081: no-identity denial emits audit event with reason (SI-4)", func() {

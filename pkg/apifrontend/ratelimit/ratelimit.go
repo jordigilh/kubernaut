@@ -128,6 +128,26 @@ func (l *UserLimiter) requestRateSnapshot() string {
 	return strconv.Itoa(l.cfg.RequestsPerMinute)
 }
 
+// toolCallsSnapshot returns the configured per-minute tool-call rate as
+// the audit limit_value for the a2a_tool tier, under the lock (OCR #2991
+// round 2 — parity with requestRateSnapshot). Exported: consumed by the
+// agent package's A2A guard emitter.
+func (l *UserLimiter) ToolCallsSnapshot() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strconv.Itoa(l.cfg.ToolCallsPerMinute)
+}
+
+// SessionCapSnapshot returns the configured concurrent-session cap as the
+// audit limit_value for the user_session tier, under the lock (OCR #2991
+// round 2 — parity with requestRateSnapshot). Exported: consumed by the
+// tools package's session-cap emitter.
+func (l *UserLimiter) SessionCapSnapshot() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strconv.Itoa(l.cfg.MaxConcurrentSessions)
+}
+
 type userEntry struct {
 	limiter  *rate.Limiter
 	counter  *atomic.Int32
