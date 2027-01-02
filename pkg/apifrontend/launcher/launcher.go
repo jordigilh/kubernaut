@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -179,8 +180,9 @@ func buildBeforeExecuteCallback(userCb func(ctx context.Context) (context.Contex
 		// reads SessionID to drive deferred CRD materialization (G6).
 		if reqCtx != nil {
 			sc := &session.CreateContext{
-				TaskID:    string(reqCtx.TaskID),
-				SessionID: reqCtx.ContextID,
+				TaskID:          string(reqCtx.TaskID),
+				SessionID:       reqCtx.ContextID,
+				TriageStartedAt: time.Now(),
 			}
 			ctx = session.WithCreateContext(ctx, sc)
 		}
@@ -256,16 +258,23 @@ func buildAfterExecuteCallback(log logr.Logger, auditor audit.Emitter) adka2a.Af
 			if detail["rr_name"] != "" {
 				triageOutcome = string(ogenclient.ApifrontendTriageCompletedPayloadTriageOutcomeRrCreated)
 			}
+			// #2994: triage_duration_ms rides the CreateContext the Before
+			// callback injected; a zero start (no Before ran) omits the key
+			// rather than fabricating 0.
+			triageDetail := map[string]string{
+				"task_id":        ids.TaskID,
+				"session_id":     ids.SessionID,
+				"triage_outcome": triageOutcome,
+			}
+			if sc := session.CreateContextFromContext(ctx); sc != nil && !sc.TriageStartedAt.IsZero() {
+				triageDetail["triage_duration_ms"] = strconv.FormatInt(time.Since(sc.TriageStartedAt).Milliseconds(), 10)
+			}
 			auditor.Emit(ctx, &audit.Event{
 				Type:          audit.EventTriageCompleted,
 				CorrelationID: ids.CorrelationID,
 				RequestID:     ids.RequestID,
 				UserID:        username,
-				Detail: map[string]string{
-					"task_id":        ids.TaskID,
-					"session_id":     ids.SessionID,
-					"triage_outcome": triageOutcome,
-				},
+				Detail:        triageDetail,
 			})
 		}
 		return nil
