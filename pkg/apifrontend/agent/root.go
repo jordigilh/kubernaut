@@ -19,6 +19,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -67,7 +68,7 @@ func NewRootAgent(cfg AgentConfig, opts ...Option) (agent.Agent, []tool.Tool, er
 	}
 
 	beforeMetrics, afterMetrics := newMetricsToolCallbacks(cfg.ToolCallsTotal, cfg.ToolCallDuration)
-	afterAudit := newAuditToolCallback(cfg.Auditor, cfg.SessionService, cfg.Namespace)
+	beforeAudit, afterAudit := newAuditToolCallbacks(cfg.Auditor, cfg.SessionService, cfg.Namespace)
 
 	var beforeCallbacks []llmagent.BeforeToolCallback
 	if cfg.Authorizer != nil {
@@ -76,7 +77,7 @@ func NewRootAgent(cfg AgentConfig, opts ...Option) (agent.Agent, []tool.Tool, er
 	if cfg.UserLimiter != nil {
 		beforeCallbacks = append(beforeCallbacks, newRateLimitGuard(cfg.UserLimiter, cfg.Auditor))
 	}
-	beforeCallbacks = append(beforeCallbacks, beforeMetrics)
+	beforeCallbacks = append(beforeCallbacks, beforeMetrics, beforeAudit)
 
 	beforePhase, afterPhase := newPhaseGuard(cfg.ActiveContextRegistry)
 	beforeCallbacks = append(beforeCallbacks, beforePhase)
@@ -431,7 +432,10 @@ func newRateLimitGuard(limiter *ratelimit.UserLimiter, auditor audit.Emitter) ll
 				Detail: map[string]string{
 					"tool_name": t.Name(),
 					"endpoint":  string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointA2a),
-					"tier":      "a2a_tool",
+					// #2994: buildRateLimitDeniedPayload reads limit_type; the
+					// tier value rides both keys, tier kept as an extra.
+					"limit_type": "a2a_tool",
+					"tier":       "a2a_tool",
 				},
 			})
 		}
@@ -636,9 +640,12 @@ func (a *alertISSignalerAdapter) BackfillOwnerReference(ctx context.Context, rrN
 	a.svc.BackfillOwnerReference(ctx, rrNamespace, rrName, rrUID)
 }
 
-// newAuditToolCallback returns an AfterToolCallback that emits a structured
-// audit event for every tool invocation (FedRAMP AU-12 compliance).
-// The event includes tool name, result status, and user identity.
+// newAuditToolCallbacks returns Before/After tool callbacks that emit a
+// structured audit event for every tool invocation (FedRAMP AU-12 compliance).
+// The event includes tool name, result status, user identity, and — per #2994 —
+// session_id (from the CreateContext the launcher's BeforeExecute injected)
+// and execution_duration_ms (start captured by the Before callback, keyed on
+// FunctionCallID like newMetricsToolCallbacks; a missing start omits the key).
 // Issue #1332: when kubernaut_remediate or kubernaut_investigate is called
 // within an A2A task context, the audit event includes a2a_task_id for
 // bidirectional task-to-RR correlation.
@@ -647,10 +654,26 @@ func (a *alertISSignalerAdapter) BackfillOwnerReference(ctx context.Context, rrN
 // longer called from this callback.
 //
 //nolint:unparam // sessionSvc is intentionally unused (see doc comment above); kept in the signature -- and in cfg.SessionService at the sole call site -- for the planned future re-wiring rather than churning callers twice (Issue #1546 Tier 4)
-func newAuditToolCallback(auditor audit.Emitter, sessionSvc *session.CRDSessionService, controllerNS string) llmagent.AfterToolCallback {
-	return func(ctx agent.Context, t tool.Tool, input, output map[string]any, toolErr error) (map[string]any, error) {
+func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSessionService, controllerNS string) (llmagent.BeforeToolCallback, llmagent.AfterToolCallback) {
+	// Same leak analysis as newMetricsToolCallbacks: entries are removed in
+	// `after` via LoadAndDelete and swept periodically, bounded by LLM call
+	// rate, when a panic/cancel skips the after callback.
+	var starts sync.Map
+	if auditor != nil {
+		go sweepAbandonedToolCallStarts(&starts)
+	}
+
+	before := func(ctx agent.Context, _ tool.Tool, _ map[string]any) (map[string]any, error) {
 		if auditor == nil {
-			return nil, nil
+			return nil, nil // nolint:nilnil // the ADK BeforeToolCallback contract's documented "don't override, proceed normally" signal (see newMetricsToolCallbacks)
+		}
+		starts.Store(ctx.FunctionCallID(), time.Now())
+		return nil, nil // nolint:nilnil
+	}
+
+	after := func(ctx agent.Context, t tool.Tool, input, output map[string]any, toolErr error) (map[string]any, error) {
+		if auditor == nil {
+			return nil, nil // nolint:nilnil
 		}
 
 		detail := buildToolAuditDetail(ctx, t, input, toolErr)
@@ -660,8 +683,15 @@ func newAuditToolCallback(auditor audit.Emitter, sessionSvc *session.CRDSessionS
 		// a2a_task_id and rr_id in the audit event so the Data Store can
 		// correlate them bidirectionally.
 		sc := session.CreateContextFromContext(ctx)
-		if sc != nil && sc.TaskID != "" {
-			detail["a2a_task_id"] = sc.TaskID
+		if sc != nil {
+			// #2994: the actual session identity, even when empty —
+			// buildToolExecutedPayload reads session_id and the field is
+			// REQUIRED; an absent CreateContext (no A2A session context)
+			// writes nothing rather than fabricating one.
+			detail["session_id"] = sc.SessionID
+			if sc.TaskID != "" {
+				detail["a2a_task_id"] = sc.TaskID
+			}
 		}
 		correlateRRToSession(sc, t.Name(), toolErr, output, controllerNS, detail)
 		// #2808 (AU-12): post-resolution enrichment for the evidence read.
@@ -676,6 +706,14 @@ func newAuditToolCallback(auditor audit.Emitter, sessionSvc *session.CRDSessionS
 			}
 		}
 
+		// #2994: duration from the paired Before callback's start capture;
+		// no start (before never ran) omits the key — never fabricated.
+		if raw, ok := starts.LoadAndDelete(ctx.FunctionCallID()); ok {
+			if start, ok := raw.(time.Time); ok {
+				detail["execution_duration_ms"] = strconv.FormatInt(time.Since(start).Milliseconds(), 10)
+			}
+		}
+
 		userID := ""
 		if identity := auth.UserIdentityFromContext(ctx); identity != nil {
 			userID = identity.Username
@@ -687,8 +725,10 @@ func newAuditToolCallback(auditor audit.Emitter, sessionSvc *session.CRDSessionS
 			Detail: detail,
 		})
 
-		return nil, nil
+		return nil, nil // nolint:nilnil
 	}
+
+	return before, after
 }
 
 // BuildToolAuditDetailForTest exposes buildToolAuditDetail for unit testing
