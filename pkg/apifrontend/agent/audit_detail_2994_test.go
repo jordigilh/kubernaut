@@ -77,4 +77,21 @@ var _ = Describe("A2A audit detail keys (#2994)", func() {
 		Expect(auditor.events[0].Detail["limit_type"]).To(Equal("a2a_tool"),
 			"BR-AUDIT-005/AU-3: buildRateLimitDeniedPayload reads limit_type; the tier key was never mapped")
 	})
+
+	It("UT-AF-2994-026: absent CreateContext leaves the tool.executed detail without a session_id key", func() {
+		auditor := &capturingAuditor{}
+		_, callback := newAuditToolCallbacks(auditor, nil, "kubernaut-system")
+
+		// No session.WithCreateContext: CreateContextFromContext returns
+		// nil and the sc==nil branch must write NO session_id key -- an
+		// absent key, not an empty-string fabrication.
+		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{Username: "sre-2994"})
+		tc := fakeToolContext{Context: ctx}
+
+		_, err := callback(tc, fakeTool{name: "kubernaut_list_remediations"}, nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(auditor.events).To(HaveLen(1))
+		Expect(auditor.events[0].Detail).NotTo(HaveKey("session_id"),
+			"BR-AUDIT-005/AU-3: the sc==nil boundary must leave session_id absent; an empty-string fabrication would collide with the REQUIRED-payload semantics pinned in UT-AF-2994-024")
+	})
 })
