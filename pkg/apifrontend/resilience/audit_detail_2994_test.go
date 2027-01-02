@@ -11,8 +11,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/sony/gobreaker/v2"
-
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 )
 
 // BR-AUDIT-005 (#2994 Slice 1): the resilience-path circuitbreaker.trip Detail
@@ -40,7 +38,7 @@ var _ = Describe("circuitbreaker.trip detail keys (#2994)", func() {
 		closeIfPresent(cbt.RoundTrip(req))
 		closeIfPresent(cbt.RoundTrip(req))
 
-		events := spy.eventsByType(audit.EventCircuitBreakerTrip)
+		events := spy.circuitBreakerTrips()
 		Expect(events).To(HaveLen(1), "expected exactly one circuitbreaker.trip event")
 		detail := events[0].Detail
 		Expect(detail["circuit_name"]).To(Equal("ka"),
@@ -85,7 +83,7 @@ var _ = Describe("circuitbreaker.trip detail keys (#2994)", func() {
 		closeIfPresent(cbt.RoundTrip(req))
 		Expect(cbt.State()).To(Equal(gobreaker.StateClosed), "precondition: the probe succeeded and closed the breaker")
 
-		events := spy.eventsByType(audit.EventCircuitBreakerTrip)
+		events := spy.circuitBreakerTrips()
 		Expect(events).To(HaveLen(1),
 			"BR-AUDIT-005/AU-2: only the genuine closed->open trip may emit; open->half-open and half-open->closed recoveries must not fabricate trip records out of a recovery")
 	})
