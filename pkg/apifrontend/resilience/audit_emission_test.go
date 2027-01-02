@@ -62,7 +62,10 @@ func TestCircuitBreakerAuditFunc_EmitsEvent(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("expected 1 circuitbreaker.trip event, got %d", len(events))
 	}
-	if events[0].Detail["dependency"] != "ka" {
-		t.Errorf("dependency = %q, want %q", events[0].Detail["dependency"], "ka")
+	if events[0].Detail["circuit_name"] != "ka" {
+		t.Errorf("circuit_name = %q, want %q", events[0].Detail["circuit_name"], "ka")
+	}
+	if events[0].Detail["failure_count"] != "2" {
+		t.Errorf("failure_count = %q, want %q", events[0].Detail["failure_count"], "2")
 	}
 }
