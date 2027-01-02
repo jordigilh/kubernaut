@@ -99,6 +99,13 @@ func NewCircuitBreakerTransport(next http.RoundTripper, cfg *CircuitBreakerConfi
 			cfg.StateGauge.WithLabelValues(cfg.DependencyName).Set(float64(to))
 		}
 		if cfg.AuditFunc != nil {
+			// Transition-shape counts, fixed by construction against the
+			// pinned gobreaker v2.4.0 (go.mod): the configured threshold on
+			// a Closed→Open trip, 1 on a HalfOpen→Open trip, 0 on a recovery
+			// transition. UT-AF-2989-010/011 pin all three shapes against
+			// the vendored version, so a gobreaker upgrade that changes the
+			// trip or reset semantics fails those tests rather than
+			// silently corrupting the audited failure_count.
 			failureCount := failureThreshold
 			switch {
 			case to != gobreaker.StateOpen:

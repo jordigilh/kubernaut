@@ -44,7 +44,12 @@ type Config struct {
 	RetryMaxBackoff time.Duration
 	// RetryableStatuses are HTTP status codes that trigger a retry.
 	RetryableStatuses []int
-	// CBAuditFunc is called on circuit breaker state transitions for SOC2 AU-2 compliance.
+	// CBAuditFunc is called on every circuit breaker state transition for
+	// SOC2 AU-2 compliance. It receives the dependency name, previous state,
+	// new state, the trip-relevant consecutive-failure count for the
+	// transition (the configured threshold on a Closed→Open trip, 1 on a
+	// HalfOpen→Open trip, 0 on a recovery transition), and the configured
+	// failure threshold.
 	CBAuditFunc func(dependency string, from, to gobreaker.State, failureCount, failureThreshold uint32)
 }
 
