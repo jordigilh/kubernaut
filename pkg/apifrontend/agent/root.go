@@ -486,8 +486,8 @@ func newRateLimitGuard(limiter *ratelimit.UserLimiter, auditor audit.Emitter) ll
 // (Issue #1546 Tier 2).
 func newMetricsToolCallbacks(toolCalls *prometheus.CounterVec, toolDuration *prometheus.HistogramVec) (llmagent.BeforeToolCallback, llmagent.AfterToolCallback) {
 	var starts sync.Map
-	// 5-minute horizon: the receipted SRE-1 bound (metrics-only; a >5-minute
-	// tool call loses its histogram sample, accepted when this pattern landed).
+	// 5-minute horizon: metrics-only (a >5-minute tool call loses its
+	// histogram sample, the accepted bound when this pattern landed).
 	go sweepAbandonedToolCallStarts(&starts, 5*time.Minute)
 
 	before := func(ctx agent.Context, _ tool.Tool, _ map[string]any) (map[string]any, error) {
@@ -518,7 +518,7 @@ func newMetricsToolCallbacks(toolCalls *prometheus.CounterVec, toolDuration *pro
 // sweepAbandonedToolCallStarts periodically evicts starts entries older than
 // the given retention (tool calls that never reached the "after" callback,
 // e.g. due to a crashed goroutine or dropped context) to prevent unbounded
-// map growth. The metrics pair keeps its receipted 5-minute horizon; the
+// map growth. The metrics pair keeps its 5-minute horizon; the
 // audit pair passes auditStartRetention, which exceeds the longest supported
 // tool call so a sweep can never evict the start of an ACTIVE call (a
 // 15-minute kubernaut_watch would otherwise record a fabricated 0).
