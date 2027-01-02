@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -367,6 +368,9 @@ func (h *ConsoleInvestigationCancelHandler) emitAuthDenied(ctx context.Context, 
 		Detail: map[string]string{
 			"endpoint": string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointConsoleInvestigationCancel),
 			"reason":   reason,
+			// #2991 (AU-3): user_role carries the JWT's group claims —
+			// the schema's "User's actual role from JWT" field.
+			"user_role": strings.Join(user.Groups, ","),
 		},
 	})
 }

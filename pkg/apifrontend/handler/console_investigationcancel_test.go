@@ -278,6 +278,8 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 			Expect(events).To(HaveLen(1))
 			Expect(events[0].Type).To(Equal(audit.EventAuthAccessDenied))
 			Expect(events[0].UserID).To(Equal("sre@kubernaut.ai"))
+			Expect(events[0].Detail["user_role"]).To(Equal("sre"),
+				"#2991 (AU-3): the JWT's group claims must persist as user_role")
 		})
 
 		It("denies 403 when the console-access gate rejects the caller", func() {

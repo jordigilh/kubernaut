@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/go-logr/logr"
 
@@ -69,6 +70,9 @@ func (h *consoleAccessHandler) deny(ctx context.Context, w http.ResponseWriter, 
 			Detail: map[string]string{
 				"endpoint": string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointConsole),
 				"reason":   reason,
+				// #2991 (AU-3): user_role carries the JWT's group claims —
+				// the schema's "User's actual role from JWT" field.
+				"user_role": strings.Join(user.Groups, ","),
 			},
 		})
 	}

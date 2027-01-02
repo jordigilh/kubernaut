@@ -984,11 +984,13 @@ func acquireSessionSlot(ctx context.Context, cfg *InvestigateConfig, rrID, usern
 			UserID: username,
 			// Both fields are set explicitly so the refusal reconstructs by
 			// remediation_id (CC7.2), mirroring the console cancel handler.
+			// #2991 (AU-3): the schema key is limit_type — the store
+			// adapter's payload builder never read "tier".
 			CorrelationID: rrID,
 			Detail: map[string]string{
-				"tier":   "user_session",
-				"rr_id":  rrID,
-				"reason": "max_concurrent_sessions",
+				"limit_type": "user_session",
+				"rr_id":      rrID,
+				"reason":     "max_concurrent_sessions",
 			},
 		})
 	}

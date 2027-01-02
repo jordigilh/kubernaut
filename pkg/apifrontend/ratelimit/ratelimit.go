@@ -381,7 +381,12 @@ func PreAuthMiddlewareWithConfig(cfg PreAuthMiddlewareConfig) func(http.Handler)
 					cfg.Auditor.Emit(r.Context(), &audit.Event{
 						Type:     audit.EventRateLimitDenied,
 						SourceIP: ip,
-						Detail:   map[string]string{"tier": "ip"},
+						// #2991 (AU-3): schema keys — limit_type is the wire
+						// contract; burst is the cap actually exceeded.
+						Detail: map[string]string{
+							"limit_type":  "ip",
+							"limit_value": strconv.Itoa(cfg.Limiter.cfg.Burst),
+						},
 					})
 				}
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
@@ -421,7 +426,12 @@ func PostAuthMiddlewareWithConfig(cfg PostAuthMiddlewareConfig) func(http.Handle
 						Type:     audit.EventRateLimitDenied,
 						UserID:   identity.Username,
 						SourceIP: httputil.ExtractClientIP(r),
-						Detail:   map[string]string{"tier": "user"},
+						// #2991 (AU-3): schema keys — limit_type is the wire
+						// contract; the per-minute rate is the configured limit.
+						Detail: map[string]string{
+							"limit_type":  "user",
+							"limit_value": strconv.Itoa(cfg.Limiter.cfg.RequestsPerMinute),
+						},
 					})
 				}
 				w.Header().Set("Retry-After", "1")
