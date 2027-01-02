@@ -290,9 +290,9 @@ type GetApprovalRequestArgs struct {
 	IncludeParentEvidence bool   `json:"include_parent_evidence,omitempty"`
 }
 
-// AuditFields implements AuditableInput for audit enrichment (#2994): the
-// identity key is resource_name + correlation_fingerprint per the #2761
-// frozen contract, mirroring tools/rar_evidence.go RAREvidenceAuditFields —
+// AuditFields implements AuditableInput for audit enrichment: the
+// identity key is resource_name + correlation_fingerprint per the frozen
+// evidence-audit contract, mirroring tools/rar_evidence.go RAREvidenceAuditFields —
 // resource_id was never read by the builder.
 func (a GetApprovalRequestArgs) AuditFields() map[string]string {
 	return RAREvidenceAuditFields(a.RARID, a.Name)

@@ -33,7 +33,7 @@ func testCRDScheme() *k8sruntime.Scheme {
 
 // fakeToolContext satisfies agent.Context for unit testing callbacks.
 // Only context.Value is exercised; all ADK-specific methods return zero
-// values. functionCallID (#2994) lets cells exercise distinct
+// values. functionCallID lets cells exercise distinct
 // sync.Map-by-FunctionCallID keying; zero value keeps the historical "".
 type fakeToolContext struct {
 	context.Context

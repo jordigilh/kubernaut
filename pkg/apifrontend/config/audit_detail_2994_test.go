@@ -13,10 +13,10 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 )
 
-// BR-AUDIT-005 (#2994 Slice 1): config.reloaded must carry changed_keys —
+// BR-AUDIT-005: config.reloaded must carry changed_keys —
 // audit.buildConfigReloadedPayload reads it (detailStrSlice) and without the
 // key the field persists empty (SOC2 CC7.2, FedRAMP AU-2/AU-3, ASVS v5.0.0
-// V16.2.1/V16.2.4/V16.5.3). The sibling #2285 CA-cert watcher already
+// V16.2.1/V16.2.4/V16.5.3). The sibling CA-cert watcher already
 // writes changed_keys ("ca_cert").
 type hotreloadAuditSpy struct {
 	mu     sync.Mutex

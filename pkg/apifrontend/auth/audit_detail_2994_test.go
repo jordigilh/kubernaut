@@ -12,7 +12,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 )
 
-// BR-AUDIT-005 (#2994 Slice 1): the jwt.delegation Detail map must use the
+// BR-AUDIT-005: the jwt.delegation Detail map must use the
 // key audit.buildJWTDelegationPayload reads (target_service), or the REQUIRED
 // payload field persists empty (SOC2 CC7.2 reconstruction, FedRAMP AU-2/AU-3,
 // ASVS v5.0.0 V16.2.1/V16.2.4/V16.5.3).

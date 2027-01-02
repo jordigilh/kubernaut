@@ -10,10 +10,10 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 )
 
-// BR-AUDIT-005 (#2994 Slice 1): builder-side mappings for emitter keys the
+// BR-AUDIT-005: builder-side mappings for emitter keys the
 // payload builders never read (silent-loss class, ASVS v5.0.0 V16.5.3):
 // auth.access_denied reason, config.rejected config_version, ka.delegated
-// rr_id (into the optional rr_name field). Presence-mapped like the #2918
+// rr_id (into the optional rr_name field). Presence-mapped like the
 // degraded convention: absent key leaves the optional field unset, never an
 // empty string (SOC2 CC7.2, FedRAMP AU-2/AU-3).
 var _ = Describe("StoreAdapter builder mappings (#2994)", func() {
@@ -100,7 +100,7 @@ var _ = Describe("StoreAdapter builder mappings (#2994)", func() {
 		Expect(present).To(BeFalse())
 	})
 
-	// #2994 wire truth (agent family): the emitter-side contract "omit the
+	// Wire truth (agent family): the emitter-side contract "omit the
 	// key, never write 0" is unenforceable at the wire —
 	// ApifrontendToolExecutedPayload.ExecutionDurationMs is a REQUIRED plain
 	// int, so an absent Detail key serializes as 0. These cells pin that
@@ -123,7 +123,7 @@ var _ = Describe("StoreAdapter builder mappings (#2994)", func() {
 			"#2994 wire truth: ExecutionDurationMs is a REQUIRED plain int; the agent emitter's Detail-map omission (agent/root.go recordAuditToolDuration) persists as 0, distinguishing data lives in the Detail-map omission, and a schema amendment (optional duration) is deferred to Slice 2")
 	})
 
-	// #2994 wire truth (launcher family): same class —
+	// Wire truth (launcher family): same class —
 	// ApifrontendTriageCompletedPayload.TriageDurationMs is a REQUIRED plain
 	// int, so the launcher emitter's zero-start key omission persists as 0.
 	It("UT-AF-2994-025: absent triage_duration_ms persists 0 on the REQUIRED triage.completed field (wire truth)", func() {

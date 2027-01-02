@@ -13,7 +13,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/gateway/types"
 )
 
-// BR-AUDIT-005 (#2994 Slice 1): emitter↔builder Detail-key alignment on the
+// BR-AUDIT-005: emitter↔builder Detail-key alignment on the
 // tools surfaces (SOC2 CC7.2, FedRAMP AU-2/AU-3, ASVS v5.0.0
 // V16.2.1/V16.2.4/V16.5.3).
 var _ = Describe("tools audit detail keys (#2994)", func() {

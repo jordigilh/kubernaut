@@ -19,7 +19,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 )
 
-// BR-AUDIT-005 (#2994 Slice 1): session.created Detail must use the keys
+// BR-AUDIT-005: session.created Detail must use the keys
 // audit.buildSessionCreatedPayload reads (session_id = CRD name per schema,
 // a2a_task_id, user_identity), or the REQUIRED payload fields persist empty
 // (SOC2 CC7.2, FedRAMP AU-2/AU-3, ASVS v5.0.0 V16.2.1/V16.2.4/V16.5.3).
@@ -93,7 +93,7 @@ var _ = Describe("session.created audit detail keys (#2994)", func() {
 	})
 })
 
-// BR-AUDIT-005 (#2994 Slice 1, OCR round-1): session.deleted must carry the
+// BR-AUDIT-005: session.deleted must carry the
 // same session_id semantics as session.created (CRD name, DD owner decision
 // #2) or the created→deleted trail cannot be joined from audit traces alone
 // (SOC2 CC7.2, FedRAMP AU-2/AU-3, ASVS v5.0.0 V16.2.1/V16.2.4).
@@ -149,7 +149,7 @@ var _ = Describe("session.deleted audit detail keys (#2994)", func() {
 	})
 })
 
-// BR-AUDIT-005 (#2994, OCR ensemble round on 728823d2c): the REUSED Delete
+// BR-AUDIT-005: the REUSED Delete
 // branches deliberately keep session_id = CRD name even though the CRD now
 // belongs to a DIFFERENT live session. The dying session's ADK UUID appears
 // in no audit event of its own (its session.created is keyed by the same CRD
@@ -249,7 +249,7 @@ var _ = Describe("session.deleted reuse-path audit detail (#2994)", func() {
 	})
 })
 
-// BR-AUDIT-005 (#2994, OCR ensemble round 4): session.phase_changed and
+// BR-AUDIT-005: session.phase_changed and
 // session.completed must carry session_id = CRD name (DD owner decision #2)
 // on EVERY emission path — success, confirmed-degraded and unresolved —
 // or the trail cannot join across phase transitions (SOC2 CC7.2, FedRAMP

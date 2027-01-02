@@ -210,7 +210,7 @@ func registerStubTools(srv *mcp.Server, cfg MCPConfig, interactiveEnabled bool) 
 				if user := auth.UserIdentityFromContext(ctx); user != nil {
 					username = user.Username
 				}
-				// #2994: record the actual outcome of the stub call and its
+				// Record the actual outcome of the stub call and its
 				// duration — buildToolExecutedPayload reads tool_outcome and
 				// execution_duration_ms, and the hardcoded failure fabricated
 				// the record (AU-3). The stub cannot fail: it always returns
@@ -291,7 +291,7 @@ func (s *auditingEventStore) Open(ctx context.Context, sessionID, streamID strin
 				UserID: username,
 				Detail: map[string]string{
 					"protocol_version": "2025-03-26",
-					// #2994: buildMCPSessionInitPayload reads
+					// buildMCPSessionInitPayload reads
 					// mcp_session_id; without the key the REQUIRED payload
 					// field persists empty.
 					"mcp_session_id": sessionID,

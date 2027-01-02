@@ -24,7 +24,7 @@ type CreateContext struct {
 	// after-callback to drive deferred CRD materialization (G6).
 	SessionID string
 	// TriageStartedAt is the BeforeExecute timestamp of the A2A task; the
-	// AfterExecuteCallback computes triage_duration_ms from it (#2994).
+	// AfterExecuteCallback computes triage_duration_ms from it.
 	// Zero when no Before callback ran — consumers must omit, not default.
 	TriageStartedAt time.Time
 	// TODO(v1.6): RemediationRef is a forward-compatibility placeholder.

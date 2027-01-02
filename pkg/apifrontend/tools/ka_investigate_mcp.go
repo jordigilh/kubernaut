@@ -986,7 +986,7 @@ func acquireSessionSlot(ctx context.Context, cfg *InvestigateConfig, rrID, usern
 			// remediation_id (CC7.2), mirroring the console cancel handler.
 			CorrelationID: rrID,
 			Detail: map[string]string{
-				// #2994: buildRateLimitDeniedPayload reads limit_type; the
+				// buildRateLimitDeniedPayload reads limit_type; the
 				// tier value rides both keys, tier kept as an extra.
 				"limit_type": "user_session",
 				"tier":       "user_session",

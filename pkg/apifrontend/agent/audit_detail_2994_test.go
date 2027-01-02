@@ -14,7 +14,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 )
 
-// BR-AUDIT-005 (#2994 Slice 1): the A2A-path tool.executed Detail must carry
+// BR-AUDIT-005: the A2A-path tool.executed Detail must carry
 // session_id and execution_duration_ms (audit.buildToolExecutedPayload reads
 // both), and the a2a_tool rate-limit denial must carry limit_type
 // (buildRateLimitDeniedPayload reads it) — or the REQUIRED fields persist

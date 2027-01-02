@@ -59,7 +59,7 @@ func invokeInteractiveAction(ctx context.Context, mcpClient ka.MCPClient, action
 	toolCtx, cancel := context.WithTimeout(ctx, PooledToolCallTimeout)
 	defer cancel()
 	toolCtx = ka.WithEventLifetime(toolCtx, ctx)
-	// #2994: time the InvokeAction call so tool.executed carries
+	// Time the InvokeAction call so tool.executed carries
 	// execution_duration_ms (buildToolExecutedPayload reads it).
 	invokeStart := time.Now()
 	result, err := mcpClient.InvokeAction(toolCtx, ka.InvokeActionArgs{

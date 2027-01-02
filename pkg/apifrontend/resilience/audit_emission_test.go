@@ -38,7 +38,7 @@ func (s *auditSpyEmitter) circuitBreakerTrips() []*audit.Event {
 	return out
 }
 
-// BR-AUDIT-005 (#2994): the two circuit-breaker audit-emission cells this
+// BR-AUDIT-005: the two circuit-breaker audit-emission cells this
 // branch touched were left in native testing.T (BDD mandate violation on
 // touched lines). UT-AF-2994-021 supersedes the native
 // TestCircuitBreakerAuditFunc_EmitsEvent, and UT-AF-2994-022 supersedes the

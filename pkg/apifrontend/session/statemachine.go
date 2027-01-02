@@ -64,7 +64,7 @@ func (s *CRDSessionService) recordUnresolvedTransition(ctx context.Context, d de
 	// here is d.committedFrom: the commit was verified to have landed.
 	s.reconcileGaugePhase(d.crdName, d.committedFrom)
 	s.moveSessionGauge(d.crdName, d.committedFrom, d.to)
-	// #2994 (DD owner decision #2): session_id carries the CRD name so
+	// session_id carries the CRD name so
 	// the degraded phase record joins the created/deleted trail (CC7.2).
 	s.emitAudit(ctx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
 		"session_id": d.crdName,
@@ -183,7 +183,7 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 		"from", d.committedFrom,
 		"to", d.to,
 	)
-	// #2994 (DD owner decision #2): session_id carries the CRD name so
+	// session_id carries the CRD name so
 	// the degraded phase record joins the created/deleted trail (CC7.2).
 	s.emitAudit(bestEffortCtx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
 		"session_id": d.crdName,
@@ -330,7 +330,7 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 		"from", att.from,
 		"to", to,
 	)
-	// #2994 (DD owner decision #2): session_id carries the CRD name
+	// session_id carries the CRD name
 	// everywhere — the ADK session UUID is a different identity and left
 	// reconstruction unable to join the trail to the CRD.
 	s.emitAudit(ctx, audit.EventSessionPhaseChanged, userID, map[string]string{
@@ -489,7 +489,7 @@ func (s *CRDSessionService) updatePhaseLabel(ctx context.Context, reader client.
 // emitSessionCompletedAudit emits the EventSessionCompleted audit event for
 // a terminal phase transition, including total investigation duration when
 // the CRD's creation timestamp is available. crdName is the InvestigationSession
-// CRD name: per DD owner decision #2 (#2994) it is the audit session_id, so
+// CRD name: per DD owner decision #2 it is the audit session_id, so
 // the completed record joins the created/deleted trail (SOC2 CC7.2).
 func (s *CRDSessionService) emitSessionCompletedAudit(ctx context.Context, nn types.NamespacedName, crdName, userID string, to v1alpha1.SessionPhase) {
 	detail := map[string]string{

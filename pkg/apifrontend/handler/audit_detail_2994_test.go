@@ -11,7 +11,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 )
 
-// BR-AUDIT-005 (#2994 Slice 1): mcp.session_init and the stub-path
+// BR-AUDIT-005: mcp.session_init and the stub-path
 // tool.executed Detail maps must use the keys audit.store_adapter reads, or
 // REQUIRED payload fields persist empty and one sibling records a fabricated
 // outcome (SOC2 CC7.2, FedRAMP AU-2/AU-3, ASVS v5.0.0 V16.2.1/V16.2.4/V16.5.3).

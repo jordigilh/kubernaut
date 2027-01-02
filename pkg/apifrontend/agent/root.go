@@ -432,7 +432,7 @@ func newRateLimitGuard(limiter *ratelimit.UserLimiter, auditor audit.Emitter) ll
 				Detail: map[string]string{
 					"tool_name": t.Name(),
 					"endpoint":  string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointA2a),
-					// #2994: buildRateLimitDeniedPayload reads limit_type; the
+					// buildRateLimitDeniedPayload reads limit_type; the
 					// tier value rides both keys, tier kept as an extra.
 					"limit_type": "a2a_tool",
 					"tier":       "a2a_tool",
@@ -642,7 +642,7 @@ func (a *alertISSignalerAdapter) BackfillOwnerReference(ctx context.Context, rrN
 
 // newAuditToolCallbacks returns Before/After tool callbacks that emit a
 // structured audit event for every tool invocation (FedRAMP AU-12 compliance).
-// The event includes tool name, result status, user identity, and — per #2994 —
+// The event includes tool name, result status, user identity, and
 // session_id (from the CreateContext the launcher's BeforeExecute injected)
 // and execution_duration_ms (start captured by the Before callback, keyed on
 // FunctionCallID like newMetricsToolCallbacks; a missing start omits the key).
@@ -684,7 +684,7 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 		// correlate them bidirectionally.
 		sc := session.CreateContextFromContext(ctx)
 		if sc != nil {
-			// #2994: the actual session identity, even when empty —
+			// The actual session identity, even when empty —
 			// buildToolExecutedPayload reads session_id and the field is
 			// REQUIRED; an absent CreateContext (no A2A session context)
 			// writes nothing rather than fabricating one.
@@ -696,9 +696,9 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 		correlateRRToSession(sc, t.Name(), toolErr, output, controllerNS, detail)
 		enrichEvidenceReadFingerprint(t, output, toolErr, detail)
 
-		// #2994: duration from the paired Before callback's start capture;
+		// Duration from the paired Before callback's start capture;
 		// no start (before never ran) omits the Detail key — never
-		// fabricated at the map level. Wire truth (#2994): the payload's
+		// fabricated at the map level. Wire truth: the payload's
 		// ExecutionDurationMs is a REQUIRED plain int, so the absent key
 		// persists as 0 on the wire; distinguishing data lives in the
 		// Detail-map omission, and a schema amendment (optional duration)
@@ -723,9 +723,9 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 }
 
 // enrichEvidenceReadFingerprint lifts the evidence read's post-resolution
-// correlation into the detail map (#2808, AU-12). The callback sees the
+// correlation into the detail map (AU-12). The callback sees the
 // untyped output map, so the resolved correlation is fingerprinted with the
-// #2749 non-echo helper — the raw correlation is never echoed, and the read
+// non-echo correlation-fingerprint helper — the raw correlation is never echoed, and the read
 // event never joins the business correlation stream (the event's
 // CorrelationID is never set to it).
 func enrichEvidenceReadFingerprint(t tool.Tool, output map[string]any, toolErr error, detail map[string]string) {
@@ -737,10 +737,10 @@ func enrichEvidenceReadFingerprint(t tool.Tool, output map[string]any, toolErr e
 	}
 }
 
-// recordAuditToolDuration writes execution_duration_ms (#2994) from the
+// recordAuditToolDuration writes execution_duration_ms from the
 // paired Before callback's start capture, mirroring recordToolDuration's
 // sync.Map-by-FunctionCallID pattern; no start (before never ran) omits the
-// Detail key — never fabricated at the map level. Wire truth (#2994): the
+// Detail key — never fabricated at the map level. Wire truth: the
 // payload's ExecutionDurationMs is a REQUIRED plain int, so the absent key
 // persists as 0 on the wire; a schema amendment (optional duration) is
 // deferred to Slice 2.

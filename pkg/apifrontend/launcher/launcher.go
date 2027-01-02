@@ -258,10 +258,10 @@ func buildAfterExecuteCallback(log logr.Logger, auditor audit.Emitter) adka2a.Af
 			if detail["rr_name"] != "" {
 				triageOutcome = string(ogenclient.ApifrontendTriageCompletedPayloadTriageOutcomeRrCreated)
 			}
-			// #2994: triage_duration_ms rides the CreateContext the Before
+			// triage_duration_ms rides the CreateContext the Before
 			// callback injected; a zero start (no Before ran) omits the
-			// Detail key — never fabricated at the map level. Wire truth
-			// (#2994): the payload's TriageDurationMs is a REQUIRED plain
+			// Detail key — never fabricated at the map level. Wire truth:
+			// the payload's TriageDurationMs is a REQUIRED plain
 			// int, so the absent key persists as 0 on the wire; a schema
 			// amendment (optional duration) is deferred to Slice 2.
 			triageDetail := map[string]string{

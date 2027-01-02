@@ -16,8 +16,7 @@ import (
 // audit events via the given Emitter (SOC2 AU-2 compliance). On the genuine
 // closed→open trip the counts are the ReadyToTrip snapshot captured on the
 // tripping failure — gobreaker v2 clears its counts in setState before
-// OnStateChange fires, so the live cb.Counts() would always read zero there
-// (#2994).
+// OnStateChange fires, so the live cb.Counts() would always read zero there.
 //
 // gobreaker v2.4.0 trip paths (gobreaker.go:290-296): only the closed→open
 // transition passes through ReadyToTrip (line 292), which is where the
@@ -30,7 +29,7 @@ import (
 // would put a false count in the audit trail), keeping circuit_name,
 // from_state, and to_state.
 //
-// #2994 recovery gating: gobreaker v2 fires OnStateChange for EVERY
+// Recovery gating: gobreaker v2 fires OnStateChange for EVERY
 // transition, but a circuitbreaker.trip record is only truthful on a genuine
 // trip (transition to StateOpen). Recovery transitions (open→half-open on
 // the timeout window, half-open→closed on a successful probe) emit nothing —
@@ -78,7 +77,7 @@ type CircuitBreakerConfig struct {
 	OnStateChange    func(name string, from, to gobreaker.State)
 	// AuditFunc is called on every state transition for FedRAMP AU-2 compliance.
 	// It receives the dependency name, previous state, new state, and the
-	// ReadyToTrip counts snapshot of the tripping failure (#2994).
+	// ReadyToTrip counts snapshot of the tripping failure.
 	AuditFunc func(dependency string, from, to gobreaker.State, counts gobreaker.Counts)
 }
 
@@ -98,7 +97,7 @@ func NewCircuitBreakerTransport(next http.RoundTripper, cfg *CircuitBreakerConfi
 		failureThreshold = 5
 	}
 
-	// #2994: gobreaker clears counts in setState before OnStateChange, so
+	// gobreaker clears counts in setState before OnStateChange, so
 	// the trip's failure count is captured here — the last counts snapshot
 	// the breaker saw before tripping. ReadyToTrip and OnStateChange both
 	// run under cb.mutex, so the shared variable needs no extra guard.

@@ -13,7 +13,7 @@ import (
 	"github.com/sony/gobreaker/v2"
 )
 
-// BR-AUDIT-005 (#2994 Slice 1): the resilience-path circuitbreaker.trip Detail
+// BR-AUDIT-005: the resilience-path circuitbreaker.trip Detail
 // must use the keys audit.buildCircuitBreakerTripPayload reads (circuit_name,
 // failure_count), matching the conforming sibling
 // launcher/reinvoking_runner.go emit — or both REQUIRED fields persist empty

@@ -269,7 +269,7 @@ var _ = Describe("IT-AF-1156: Audit Normalization Integration", func() {
 	})
 
 	It("IT-AF-1156-012: circuitbreaker.trip event round-trips with typed circuit payload (circuit_name, failure_count)", func() {
-		// Fixture matches the post-#2994 emitter wire shape: the resilience
+		// Fixture matches the current emitter wire shape: the resilience
 		// audit func writes circuit_name + failure_count (the keys
 		// buildCircuitBreakerTripPayload reads), not the retired dependency key.
 		// from_state/to_state extras are correct too — the emitter writes them
