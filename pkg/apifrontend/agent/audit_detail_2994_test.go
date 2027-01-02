@@ -94,4 +94,37 @@ var _ = Describe("A2A audit detail keys (#2994)", func() {
 		Expect(auditor.events[0].Detail).NotTo(HaveKey("session_id"),
 			"BR-AUDIT-005/AU-3: the sc==nil boundary must leave session_id absent; an empty-string fabrication would collide with the REQUIRED-payload semantics pinned in UT-AF-2994-024")
 	})
+
+	It("UT-AF-2994-027: execution durations key by FunctionCallID — two distinct calls keep their own starts", func() {
+		auditor := &capturingAuditor{}
+		before, after := newAuditToolCallbacks(auditor, nil, "kubernaut-system")
+
+		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{Username: "sre-2994"})
+		tcA := fakeToolContext{Context: ctx, functionCallID: "call-2994-027-a"}
+		tcB := fakeToolContext{Context: ctx, functionCallID: "call-2994-027-b"}
+		t := fakeTool{name: "kubernaut_list_remediations"}
+
+		// A starts first and ends last; B is nested inside A's window.
+		_, err := before(tcA, t, nil)
+		Expect(err).NotTo(HaveOccurred())
+		time.Sleep(30 * time.Millisecond)
+		_, err = before(tcB, t, nil)
+		Expect(err).NotTo(HaveOccurred())
+		time.Sleep(30 * time.Millisecond)
+		_, err = after(tcB, t, nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = after(tcA, t, nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Emission order: B's after ran first.
+		Expect(auditor.events).To(HaveLen(2))
+		durB, convErr := strconv.Atoi(auditor.events[0].Detail["execution_duration_ms"])
+		Expect(convErr).NotTo(HaveOccurred())
+		durA, convErr := strconv.Atoi(auditor.events[1].Detail["execution_duration_ms"])
+		Expect(convErr).NotTo(HaveOccurred())
+		Expect(durB).To(BeNumerically(">=", 20),
+			"BR-AUDIT-005/AU-3: B's duration must come from B's own start capture")
+		Expect(durA).To(BeNumerically(">", durB),
+			"BR-AUDIT-005/AU-3: recordAuditToolDuration keys starts by FunctionCallID; a mis-keying regression would swap or drop the two durations")
+	})
 })

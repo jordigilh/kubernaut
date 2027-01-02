@@ -32,9 +32,12 @@ func testCRDScheme() *k8sruntime.Scheme {
 }
 
 // fakeToolContext satisfies agent.Context for unit testing callbacks.
-// Only context.Value is exercised; all ADK-specific methods return zero values.
+// Only context.Value is exercised; all ADK-specific methods return zero
+// values. functionCallID (#2994) lets cells exercise distinct
+// sync.Map-by-FunctionCallID keying; zero value keeps the historical "".
 type fakeToolContext struct {
 	context.Context
+	functionCallID string
 }
 
 func (fakeToolContext) UserContent() *genai.Content             { return nil }
@@ -47,7 +50,7 @@ func (fakeToolContext) SessionID() string                       { return "" }
 func (fakeToolContext) Branch() string                          { return "" }
 func (fakeToolContext) Artifacts() agent.Artifacts              { return nil }
 func (fakeToolContext) State() adksession.State                 { return nil }
-func (fakeToolContext) FunctionCallID() string                  { return "" }
+func (c fakeToolContext) FunctionCallID() string                 { return c.functionCallID }
 func (fakeToolContext) Actions() *adksession.EventActions       { return nil }
 func (fakeToolContext) SearchMemory(context.Context, string) (*adkmemory.SearchResponse, error) {
 	return nil, nil
