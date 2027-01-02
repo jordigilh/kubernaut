@@ -268,13 +268,17 @@ var _ = Describe("IT-AF-1156: Audit Normalization Integration", func() {
 		}
 	})
 
-	It("IT-AF-1156-012: circuitbreaker.trip event includes state transition and dependency details", func() {
+	It("IT-AF-1156-012: circuitbreaker.trip event includes state transition and circuit details", func() {
+		// Fixture matches the post-#2994 emitter wire shape: the resilience
+		// audit func writes circuit_name + failure_count (the keys
+		// buildCircuitBreakerTripPayload reads), not the retired dependency key.
 		adapter.Emit(context.Background(), &audit.Event{
 			Type: audit.EventCircuitBreakerTrip,
 			Detail: map[string]string{
-				"dependency": "ka",
-				"from_state": "closed",
-				"to_state":   "open",
+				"circuit_name":  "ka",
+				"failure_count": "2",
+				"from_state":    "closed",
+				"to_state":      "open",
 			},
 		})
 
