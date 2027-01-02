@@ -662,15 +662,17 @@ func (a *alertISSignalerAdapter) BackfillOwnerReference(ctx context.Context, rrN
 // newAuditToolCallbacks returns Before/After tool callbacks that emit a
 // structured audit event for every tool invocation (FedRAMP AU-12 compliance).
 // The event includes tool name, result status, user identity, and
-// session_id (from the CreateContext the launcher's BeforeExecute injected)
-// and execution_duration_ms (start captured by the Before callback, keyed on
-// FunctionCallID like newMetricsToolCallbacks; a missing start omits the key).
-// Issue #1332: when kubernaut_remediate or kubernaut_investigate is called
-// within an A2A task context, the audit event includes a2a_task_id for
+// session_id — the InvestigationSession CRD name resolved through sessionSvc
+// (schema: tool.executed.session_id is the IS CRD name, so tool records join
+// the session.* events keyed is-<rr>); when resolution fails the CreateContext's
+// session identity is kept as the documented fallback, never emptied or fabricated.
+// The event also carries execution_duration_ms (start captured by the Before
+// callback, keyed on FunctionCallID like newMetricsToolCallbacks; a missing
+// start omits the key) and a2a_task_id when kubernaut_remediate or
+// kubernaut_investigate is called within an A2A task context, for
 // bidirectional task-to-RR correlation.
-// G6 (revised #1332): IS CRD creation moved to kubernaut_investigate ISSignaler.
-// The sessionSvc parameter is retained for future use but MaterializeCRD is no
-// longer called from this callback.
+// IS CRD creation lives in kubernaut_investigate's ISSignaler;
+// MaterializeCRD is not called from this callback — sessionSvc is read-only here.
 //
 // No sweeper runs on this starts map (deliberate): a blocking investigation
 // can exceed the 5-minute sweep cutoff while still active, and the evicted
@@ -679,8 +681,6 @@ func (a *alertISSignalerAdapter) BackfillOwnerReference(ctx context.Context, rrN
 // as newMetricsToolCallbacks (24B/entry, bounded by call rate,
 // LoadAndDelete'd on completion) — losing real durations outweighs the
 // negligible leak.
-//
-//nolint:unparam // sessionSvc is intentionally unused (see doc comment above); kept in the signature -- and in cfg.SessionService at the sole call site -- for the planned future re-wiring rather than churning callers twice (Issue #1546 Tier 4)
 func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSessionService, controllerNS string) (llmagent.BeforeToolCallback, llmagent.AfterToolCallback) {
 	var starts sync.Map
 
@@ -705,11 +705,19 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 		// correlate them bidirectionally.
 		sc := session.CreateContextFromContext(ctx)
 		if sc != nil {
-			// The actual session identity, even when empty —
-			// buildToolExecutedPayload reads session_id and the field is
-			// REQUIRED; an absent CreateContext (no A2A session context)
-			// writes nothing rather than fabricating one.
-			detail["session_id"] = sc.SessionID
+			// Schema semantics: session_id is the IS CRD name, resolved
+			// through the session service (taskID link first, memoized
+			// ContextID association for later turns). The ContextID
+			// fallback below is the documented degradation lane — it keeps
+			// the real CreateContext identity when no CRD resolves, never
+			// fabricating or emptying the REQUIRED field.
+			sessionID := sc.SessionID
+			if sessionSvc != nil {
+				if resolved := sessionSvc.ResolveCRDNameForAudit(sc.TaskID, sc.SessionID); resolved != "" {
+					sessionID = resolved
+				}
+			}
+			detail["session_id"] = sessionID
 			if sc.TaskID != "" {
 				detail["a2a_task_id"] = sc.TaskID
 			}

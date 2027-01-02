@@ -8,12 +8,33 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	adksession "google.golang.org/adk/v2/session"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	k8sfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	isv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 )
+
+// new2994IndexedFakeClient builds a fake client with the IS CRD scheme and
+// the RR-name index the session service's reconcile paths read.
+func new2994IndexedFakeClient() client.Client {
+	return k8sfake.NewClientBuilder().
+		WithScheme(testCRDScheme()).
+		WithStatusSubresource(&isv1alpha1.InvestigationSession{}).
+		WithIndex(&isv1alpha1.InvestigationSession{}, session.FieldIndexRRName,
+			func(obj client.Object) []string {
+				is := obj.(*isv1alpha1.InvestigationSession)
+				if is.Spec.RemediationRequestRef.Name == "" {
+					return nil
+				}
+				return []string{is.Spec.RemediationRequestRef.Name}
+			}).
+		Build()
+}
 
 // BR-AUDIT-005: the A2A-path tool.executed Detail must carry
 // session_id and execution_duration_ms (audit.buildToolExecutedPayload reads
@@ -21,19 +42,103 @@ import (
 // (buildRateLimitDeniedPayload reads it) — or the REQUIRED fields persist
 // empty (SOC2 CC7.2, FedRAMP AU-2/AU-3, ASVS v5.0.0 V16.2.1/V16.2.4/V16.5.3).
 var _ = Describe("A2A audit detail keys (#2994)", func() {
-	It("UT-AF-2994-011: tool.executed carries session_id from the CreateContext", func() {
+	It("UT-AF-2994-011: tool.executed carries session_id as the IS CRD name, not the A2A ContextID", func() {
+		k8sClient := new2994IndexedFakeClient()
+		svc := session.NewCRDSessionService(adksession.InMemoryService(), k8sClient, testCRDScheme(), "kubernaut-system")
 		auditor := &capturingAuditor{}
-		_, callback := newAuditToolCallbacks(auditor, nil, "kubernaut-system")
+		_, callback := newAuditToolCallbacks(auditor, svc, "kubernaut-system")
+
+		// CreateInvestigationSession creates is-rr-011 linked under the
+		// A2A task ID; the tool callback's CreateContext carries the
+		// DISTINCT ContextID the launcher assigned after session Create.
+		_, err := svc.CreateInvestigationSession(context.Background(), session.CreateISConfig{
+			RRNamespace: "kubernaut-system", RRName: "rr-011", TaskID: "task-2994-011",
+			Username: "sre-2994", JoinMode: isv1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).NotTo(HaveOccurred())
 
 		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{Username: "sre-2994"})
-		ctx = session.WithCreateContext(ctx, &session.CreateContext{SessionID: "sess-2994-a2a", TaskID: "task-2994-011"})
+		ctx = session.WithCreateContext(ctx, &session.CreateContext{SessionID: "ctx-2994-011-a2a", TaskID: "task-2994-011"})
+		tc := fakeToolContext{Context: ctx}
+
+		_, err = callback(tc, fakeTool{name: "kubernaut_list_remediations"}, nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(auditor.events).To(HaveLen(1))
+		Expect(auditor.events[0].Detail["session_id"]).To(Equal("is-rr-011"),
+			"BR-AUDIT-005/AU-3: the schema defines tool.executed.session_id as the InvestigationSession CRD name; the ContextID cannot join session.* events keyed is-<rr>")
+		Expect(auditor.events[0].Detail["session_id"]).NotTo(Equal("ctx-2994-011-a2a"),
+			"the A2A ContextID is not the session identity on the wire")
+	})
+
+	It("UT-AF-2994-036: a ContextID distinct from the CRD name still resolves the CRD name for session_id", func() {
+		k8sClient := new2994IndexedFakeClient()
+		svc := session.NewCRDSessionService(adksession.InMemoryService(), k8sClient, testCRDScheme(), "kubernaut-system")
+		auditor := &capturingAuditor{}
+		_, callback := newAuditToolCallbacks(auditor, svc, "kubernaut-system")
+
+		_, err := svc.CreateInvestigationSession(context.Background(), session.CreateISConfig{
+			RRNamespace: "kubernaut-system", RRName: "rr-036", TaskID: "task-2994-036-t1",
+			Username: "sre-2994", JoinMode: isv1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{Username: "sre-2994"})
+		ctx = session.WithCreateContext(ctx, &session.CreateContext{SessionID: "ctx-2994-036", TaskID: "task-2994-036-t1"})
+		tc := fakeToolContext{Context: ctx}
+
+		_, err = callback(tc, fakeTool{name: "kubernaut_investigate"}, nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(auditor.events).To(HaveLen(1))
+		Expect(auditor.events[0].Detail["session_id"]).To(Equal("is-rr-036"),
+			"BR-AUDIT-005/AU-3: tool records must join session.* events — the CRD name, never the ContextID")
+	})
+
+	It("UT-AF-2994-038: a later turn with a NEW task ID and the SAME ContextID resolves via the memoized association", func() {
+		k8sClient := new2994IndexedFakeClient()
+		svc := session.NewCRDSessionService(adksession.InMemoryService(), k8sClient, testCRDScheme(), "kubernaut-system")
+		auditor := &capturingAuditor{}
+		_, callback := newAuditToolCallbacks(auditor, svc, "kubernaut-system")
+
+		_, err := svc.CreateInvestigationSession(context.Background(), session.CreateISConfig{
+			RRNamespace: "kubernaut-system", RRName: "rr-038", TaskID: "task-2994-038-t1",
+			Username: "sre-2994", JoinMode: isv1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{Username: "sre-2994"})
+		// Turn 1: the taskID hit memoizes crdIndex[ctx-2994-038] = is-rr-038.
+		ctx = session.WithCreateContext(ctx, &session.CreateContext{SessionID: "ctx-2994-038", TaskID: "task-2994-038-t1"})
+		_, err = callback(fakeToolContext{Context: ctx}, fakeTool{name: "kubernaut_investigate"}, nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Turn 2: a NEW task ID, same stable ContextID — resolution must
+		// come from the memoized ContextID association.
+		ctx2 := session.WithCreateContext(ctx, &session.CreateContext{SessionID: "ctx-2994-038", TaskID: "task-2994-038-t2"})
+		_, err = callback(fakeToolContext{Context: ctx2}, fakeTool{name: "kubernaut_remediate"}, nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(auditor.events).To(HaveLen(2))
+		Expect(auditor.events[1].Detail["session_id"]).To(Equal("is-rr-038"),
+			"BR-AUDIT-005/AU-3: the stable ContextID must keep resolving the CRD name across turns with fresh task IDs")
+	})
+
+	It("UT-AF-2994-039: an unresolved identity keeps the ContextID fallback — never empty, never fabricated", func() {
+		k8sClient := new2994IndexedFakeClient()
+		svc := session.NewCRDSessionService(adksession.InMemoryService(), k8sClient, testCRDScheme(), "kubernaut-system")
+		auditor := &capturingAuditor{}
+		_, callback := newAuditToolCallbacks(auditor, svc, "kubernaut-system")
+
+		// No CRD was created for this task — resolution returns "" and the
+		// callback keeps the CreateContext's session identity.
+		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{Username: "sre-2994"})
+		ctx = session.WithCreateContext(ctx, &session.CreateContext{SessionID: "ctx-2994-039", TaskID: "task-2994-039"})
 		tc := fakeToolContext{Context: ctx}
 
 		_, err := callback(tc, fakeTool{name: "kubernaut_list_remediations"}, nil, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(auditor.events).To(HaveLen(1))
-		Expect(auditor.events[0].Detail["session_id"]).To(Equal("sess-2994-a2a"),
-			"BR-AUDIT-005/AU-3: buildToolExecutedPayload reads session_id; the A2A path never wrote it")
+		Expect(auditor.events[0].Detail["session_id"]).To(Equal("ctx-2994-039"),
+			"documented degradation lane: an unresolved CRD name keeps the real ContextID identity rather than emptying or fabricating one")
 	})
 
 	It("UT-AF-2994-012: tool.executed carries execution_duration_ms from the paired Before callback", func() {

@@ -728,6 +728,43 @@ func (s *CRDSessionService) List(ctx context.Context, req *adksession.ListReques
 	return s.delegate.List(ctx, req)
 }
 
+// ResolveCRDNameForAudit resolves the InvestigationSession CRD name for a
+// tool.executed audit event, whose schema defines session_id as the IS CRD
+// name — not the A2A ContextID. The CRD-create path links the name under the
+// A2A task ID (crdIndex[taskID]); the ADK Create path links it under the ADK
+// session ID (crdIndex[adkSessionID]). taskID is checked first; on a taskID
+// hit with a non-empty adkSessionID, the association is memoized under
+// adkSessionID so later turns (fresh task IDs, stable ContextID) resolve
+// without the original task link. Returns "" when unresolved — the caller
+// keeps its fallback identity rather than emptying a real one.
+func (s *CRDSessionService) ResolveCRDNameForAudit(taskID, adkSessionID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if taskID != "" {
+		if crdName, ok := s.crdIndex[taskID]; ok {
+			s.memoizeAuditContextLink(taskID, adkSessionID, crdName)
+			return crdName
+		}
+	}
+	if adkSessionID != "" {
+		return s.crdIndex[adkSessionID]
+	}
+	return ""
+}
+
+// memoizeAuditContextLink records crdIndex[adkSessionID] = crdName when the
+// ContextID has no mapping yet, so later turns with fresh task IDs resolve
+// through the stable ContextID. The caller MUST HOLD mu.
+func (s *CRDSessionService) memoizeAuditContextLink(taskID, adkSessionID, crdName string) {
+	if adkSessionID == "" || adkSessionID == taskID {
+		return
+	}
+	if _, exists := s.crdIndex[adkSessionID]; exists {
+		return
+	}
+	s.crdIndex[adkSessionID] = crdName
+}
+
 // cleanupReusedSession removes OUR session's sessionID-keyed process-local
 // entries when the CRD name has been re-registered for a DIFFERENT session
 // (reuse guard, OCR round-4): the re-registered crdName-keyed entries
