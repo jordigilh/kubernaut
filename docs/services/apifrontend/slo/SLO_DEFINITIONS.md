@@ -6,7 +6,7 @@
 
 ## Overview
 
-These SLOs are aspirational targets to be validated once the service is running under production-like load. They drive alerting rules in `deploy/kustomize/base/05-prometheusrule.yaml` and histogram bucket selection in `internal/metrics/metrics.go`.
+These SLOs are aspirational targets to be validated once the service is running under production-like load. They drive alerting rules in `test/fixtures/kubernetes/apifrontend/base/05-prometheusrule.yaml` and histogram bucket selection in `pkg/apifrontend/metrics/metrics.go`.
 
 ## SLO Targets
 
@@ -52,7 +52,7 @@ DefBuckets = {.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}
 
 ## Alerting Rules
 
-Alerting rules are defined in `deploy/kustomize/base/05-prometheusrule.yaml`. Each alert is derived from an SLO:
+Alerting rules are defined in `test/fixtures/kubernetes/apifrontend/base/05-prometheusrule.yaml`. Each alert is derived from an SLO:
 
 | Alert | Derived From | Condition | Severity |
 |-------|-------------|-----------|----------|
@@ -63,12 +63,29 @@ Alerting rules are defined in `deploy/kustomize/base/05-prometheusrule.yaml`. Ea
 | `ApifrontendHighErrorRate` | SLO-6 | 5xx > 1% for 2m | critical |
 | `ApifrontendAuthFailureSpike` | SLO-5 | Auth failure rate > 10% for 2m | critical |
 | `ApifrontendCircuitBreakerOpen` | Operational | CB open for > 2m | warning |
-| `ApifrontendAuditBufferOverflow` | FedRAMP AU-2 | overflow rate > 0 for 1m | critical |
 | `ApifrontendToolLatencyHigh` | SLO-4 | Tool P99 > 5s for 5m | warning |
 | `ApifrontendDependencyLatencyHigh` | Operational | Dep P95 > 2s for 5m | warning |
-| `ApifrontendRateLimitStorm` | Operational | Rejections > 10/s for 2m | warning |
+| `ApifrontendRateLimitStorm` | Operational | Rejections > 10/s for 3m | warning |
 | `ApifrontendSSEConnectionsHigh` | Operational | Active SSE > 100 for 5m | warning |
-| `ApifrontendSeverityTriageErrorRate` | SLO-8/9 | Triage error rate > 10% for 5m | warning |
+| `ApifrontendPanicDetected` | Operational | Any handler panic, immediate | critical |
+| `ApifrontendToolErrorRate` | SLO-4 | Tool error rate > 5% for 5m | critical |
+| `ApifrontendAuthLatencyHigh` | SLO-5 | Auth P99 > 1s for 5m | warning |
+| `ApifrontendSustainedAttackPattern` | Operational | Rate limits + 401s concurrently > 5/s for 5m | critical |
+| `ApifrontendAuditEnumFallback` | FedRAMP AU-3/SI-10 | Any enum containment fallback, immediate | critical |
+
+Removed from this table (triaged 2027-01-01, PR #2990 round):
+
+- `ApifrontendAuditBufferOverflow` — superseded, not unbuilt: the same
+  condition (`rate(audit_events_dropped_total[5m]) > 0`) is alerted by the
+  shared pipeline's `AuditEventsDropped` rule
+  (`config/monitoring/audit-prometheus-rules.yaml`) on the metric the shared
+  `BufferedAuditStore` emits (`pkg/audit/metrics.go`); an AF-level duplicate
+  would double-alert. The AF rules fixture never carried it.
+- `ApifrontendSeverityTriageErrorRate` — planned but never built, and its
+  SLO-9 anchor is obsolete: `af_severity_triage_errors_total` was never
+  implemented, and SLO-9's "Tier 3 LLM" no longer exists (DD-AF-016 removed
+  LLM inference from severity triage). Revisit the SLO-8/9 targets
+  themselves before rebuilding the alert.
 
 ### Triage Latency Impact on SLO-3 (CRD Tool p99)
 

@@ -19,7 +19,7 @@ spec:
           annotations:
             summary: "API Frontend is down"
             description: "The API Frontend service has been unreachable for more than 5 minutes."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-001.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-001.md"
 
     - name: apifrontend.latency
       rules:
@@ -31,7 +31,7 @@ spec:
           annotations:
             summary: "API Frontend P95 latency > 500ms"
             description: "95th percentile HTTP request latency is above 500ms for more than 2 minutes."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-002.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-002.md"
 
         - alert: ApifrontendHighLatencyP99
           expr: histogram_quantile(0.99, sum(rate(af_http_request_duration_seconds_bucket{job="apifrontend"}[5m])) by (le)) > 1.0
@@ -41,7 +41,7 @@ spec:
           annotations:
             summary: "API Frontend P99 latency > 1s"
             description: "99th percentile HTTP request latency is above 1 second for more than 2 minutes."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-002.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-002.md"
 
     - name: apifrontend.errors
       rules:
@@ -57,7 +57,7 @@ spec:
           annotations:
             summary: "API Frontend error rate > 0.5%"
             description: "More than 0.5% of HTTP requests are returning 5xx status codes."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-003.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-003.md"
 
         - alert: ApifrontendHighErrorRate
           expr: |
@@ -71,7 +71,7 @@ spec:
           annotations:
             summary: "API Frontend error rate > 1%"
             description: "More than 1% of HTTP requests are returning 5xx status codes. SLO-6 budget is breached."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-003.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-003.md"
 
     - name: apifrontend.auth
       rules:
@@ -87,7 +87,7 @@ spec:
           annotations:
             summary: "API Frontend auth failure rate > 10%"
             description: "More than 10% of requests are failing authentication."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-004.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-004.md"
 
     - name: apifrontend.circuitbreaker
       rules:
@@ -99,7 +99,7 @@ spec:
           annotations:
             summary: "KA circuit breaker is open"
             description: "Circuit breaker for Kubernaut Agent (KA) has been open for more than 2 minutes — all KA-proxied tools are unavailable."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-005.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-005.md"
 
         - alert: ApifrontendCircuitBreakerOpenDS
           expr: af_circuit_breaker_state{job="apifrontend",dependency="ds"} == 2
@@ -109,7 +109,7 @@ spec:
           annotations:
             summary: "DS circuit breaker is open"
             description: "Circuit breaker for Data Store (DS) has been open for more than 2 minutes — audit and data tools are degraded."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-005.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-005.md"
 
         - alert: ApifrontendCircuitBreakerOpenOther
           expr: af_circuit_breaker_state{job="apifrontend",dependency!="ka",dependency!="ds"} == 2
@@ -119,7 +119,7 @@ spec:
           annotations:
             summary: "Circuit breaker open for {{ $labels.dependency }}"
             description: "Circuit breaker for {{ $labels.dependency }} has been open for more than 2 minutes."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-005.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-005.md"
 
     - name: apifrontend.tools
       rules:
@@ -131,7 +131,7 @@ spec:
           annotations:
             summary: "API Frontend tool call P99 latency > 5s"
             description: "99th percentile tool call duration exceeds 5 seconds."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-009.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-009.md"
 
         - alert: ApifrontendToolErrorRate
           expr: sum(rate(af_tool_calls_total{job="apifrontend",result=~"error|timeout|panic"}[5m])) / sum(rate(af_tool_calls_total{job="apifrontend"}[5m])) > 0.05
@@ -141,7 +141,7 @@ spec:
           annotations:
             summary: "MCP tool error rate > 5%"
             description: "More than 5% of MCP tool calls are failing."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-009.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-009.md"
 
     - name: apifrontend.dependencies
       rules:
@@ -153,7 +153,7 @@ spec:
           annotations:
             summary: "API Frontend downstream dependency P95 latency > 2s"
             description: "95th percentile downstream request duration for {{ $labels.dependency }} exceeds 2 seconds."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-007.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-007.md"
 
     - name: apifrontend.sse
       rules:
@@ -165,7 +165,7 @@ spec:
           annotations:
             summary: "API Frontend SSE connections > 100"
             description: "Active SSE connections are above threshold."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-008.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-008.md"
 
     - name: apifrontend.panics
       rules:
@@ -177,7 +177,7 @@ spec:
           annotations:
             summary: "API Frontend HTTP handler panic detected"
             description: "At least one HTTP handler panic was recovered in the last 5 minutes. This indicates a programming error that must be investigated immediately."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-013.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-013.md"
 
     - name: apifrontend.audit
       rules:
@@ -212,7 +212,7 @@ spec:
           annotations:
             summary: "Sustained rate limit rejections (>10/s)"
             description: "Rate limit denials exceeded 10/s for 3 minutes. Potential DoS or misconfigured client."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-008.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-008.md"
         # CM-05: Auth latency SLO breach
         - alert: ApifrontendAuthLatencyHigh
           expr: histogram_quantile(0.99, sum(rate(af_auth_duration_seconds_bucket{job="apifrontend"}[5m])) by (le)) > 1
@@ -222,7 +222,7 @@ spec:
           annotations:
             summary: "Auth middleware P99 latency > 1s"
             description: "JWT validation P99 exceeds 1 second — possible JWKS fetch issues or network degradation."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-011.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-011.md"
         # IR-03: Composite attack pattern detection
         - alert: ApifrontendSustainedAttackPattern
           expr: |
@@ -235,4 +235,4 @@ spec:
           annotations:
             summary: "Sustained attack pattern: rate limits + auth failures"
             description: "Concurrent elevated rate-limit denials and 401 responses for 5+ minutes. Investigate for credential stuffing or brute force."
-            runbook_url: "https://github.com/jordigilh/kubernaut-apifrontend/blob/main/docs/operations/runbooks/RB-AF-012.md"
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/RB-AF-012.md"

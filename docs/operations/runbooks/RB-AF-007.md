@@ -1,9 +1,10 @@
-# RB-AF-007: ApifrontendToolLatencyHigh / DependencyLatencyHigh
+# RB-AF-007: ApifrontendDependencyLatencyHigh
 
 ## Alert
 
-- `ApifrontendToolLatencyHigh` — Tool call P99 > 5s for > 5 minutes
 - `ApifrontendDependencyLatencyHigh` — Downstream P95 > 2s for > 5 minutes
+- Tool-call latency has its own alert, `ApifrontendToolLatencyHigh`, routed
+  to RB-AF-009 — this runbook covers the downstream-dependency signal
 
 ## Symptoms
 
@@ -12,19 +13,22 @@
 
 ## Diagnosis
 
-1. Identify slow tools:
-   ```promql
-   histogram_quantile(0.99, sum by (le, tool) (rate(af_tool_call_duration_seconds_bucket[5m])))
-   ```
-
-2. Determine if it's a specific dependency:
+1. Determine if it's a specific dependency:
    ```promql
    histogram_quantile(0.95, sum by (le, dependency) (rate(af_downstream_request_duration_seconds_bucket[5m])))
    ```
 
-3. Check if LLM inference is the bottleneck (for proxy-type tools):
+2. Identify slow tools riding on that dependency (see RB-AF-009 for the
+   tool-latency alert):
+   ```promql
+   histogram_quantile(0.99, sum by (le, tool) (rate(af_tool_call_duration_seconds_bucket[5m])))
+   ```
+
+3. Check if LLM inference is the bottleneck (for proxy-type tools) — the
+   bridge logs successful calls as `tool call succeeded` with a `duration_ms`
+   field:
    ```bash
-   kubectl logs -l app.kubernetes.io/name=kubernaut-apifrontend -n kubernaut | grep "tool_call_duration"
+   kubectl logs -l app=apifrontend -n kubernaut-system | grep "tool call succeeded"
    ```
 
 4. Check K8s API latency for CRD tools:

@@ -47,6 +47,49 @@ func loadPrometheusRules() prometheusRuleFile {
 	return prf
 }
 
+// promrulesRepoRoot returns this repository's root as seen from this test
+// file, for resolving runbook_url targets against the working tree.
+func promrulesRepoRoot() string {
+	_, thisFile, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(thisFile), "..", "..", "..")
+}
+
+// runbookURLViolation returns a descriptive error for the first violation of
+// the in-repo runbook contract in url, or nil when the link is a
+// jordigilh/kubernaut blob URL that resolves to a regular document under
+// docs/operations/runbooks/. Containment is checked AFTER path
+// normalization and symlink resolution so a lexical or symlink escape of
+// the runbooks directory is rejected, not just the literal ".." spelling.
+func runbookURLViolation(alert, url, repoRoot string) error {
+	const blobPrefix = "https://github.com/jordigilh/kubernaut/blob/main/"
+	if !strings.HasPrefix(url, blobPrefix) {
+		return fmt.Errorf("alert %s must link its runbook inside this repository, got %s", alert, url)
+	}
+	relPath := filepath.Clean(strings.TrimPrefix(url, blobPrefix))
+	if !strings.HasPrefix(relPath, "docs/operations/runbooks/") {
+		return fmt.Errorf("alert %s must link a runbook under docs/operations/runbooks/, got %s", alert, relPath)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(repoRoot)
+	if err != nil {
+		return fmt.Errorf("resolve repository root %s: %w", repoRoot, err)
+	}
+	info, err := os.Stat(filepath.Join(repoRoot, relPath))
+	if err != nil {
+		return fmt.Errorf("alert %s links runbook %s which does not exist in this repository: %w", alert, relPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("alert %s runbook path %s must be a regular document, got mode %s", alert, relPath, info.Mode())
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(repoRoot, relPath))
+	if err != nil {
+		return fmt.Errorf("resolve runbook %s: %w", relPath, err)
+	}
+	if !strings.HasPrefix(resolved, filepath.Join(resolvedRoot, "docs", "operations", "runbooks")+string(filepath.Separator)) {
+		return fmt.Errorf("alert %s runbook path %s resolves outside the runbooks directory, to %s", alert, relPath, resolved)
+	}
+	return nil
+}
+
 var _ = Describe("SLO Conformance — Prometheus Rules", func() {
 	var (
 		prf       prometheusRuleFile
@@ -84,6 +127,60 @@ var _ = Describe("SLO Conformance — Prometheus Rules", func() {
 					"alert %s has empty runbook_url", r.Alert)
 			}
 		}
+	})
+
+	// UT-AF-SLO-007: a runbook_url pointing outside this repository (the
+	// archived kubernaut-apifrontend repo class) or at a path that does not
+	// exist here is a dead link an operator hits mid-incident — the spec
+	// fails the suite at that moment, not during the outage.
+	It("UT-AF-SLO-007: every alert's runbook_url resolves to a document in this repository", func() {
+		repoRoot := promrulesRepoRoot()
+		alertsWithRunbooks := 0
+		for _, group := range prf.Spec.Groups {
+			for _, r := range group.Rules {
+				if r.Alert == "" {
+					continue
+				}
+				alertsWithRunbooks++
+				Expect(runbookURLViolation(r.Alert, r.Annotations["runbook_url"], repoRoot)).To(Succeed())
+			}
+		}
+		// Floor: the fixture is known to carry 18 alerts; an emptied or
+		// truncated groups list must not pass vacuously.
+		Expect(alertsWithRunbooks).To(BeNumerically(">=", 18))
+	})
+
+	// UT-AF-SLO-007b: the rejected shapes of the runbook-link contract — a
+	// directory target, a traversal target, a missing document and a
+	// foreign host must violate the predicate, not pass it.
+	It("UT-AF-SLO-007b: the runbook-link predicate rejects directory and traversal targets", func() {
+		const blobPrefix = "https://github.com/jordigilh/kubernaut/blob/main/"
+		repoRoot := promrulesRepoRoot()
+
+		Expect(runbookURLViolation("ValidShape", blobPrefix+"docs/operations/runbooks/RB-AF-001.md", repoRoot)).To(Succeed())
+
+		Expect(runbookURLViolation("DirectoryShape", blobPrefix+"docs/operations/runbooks/", repoRoot)).
+			To(MatchError(ContainSubstring("under docs/operations/runbooks")))
+
+		Expect(runbookURLViolation("TraversalShape", blobPrefix+"docs/operations/runbooks/../../../README.md", repoRoot)).
+			To(MatchError(ContainSubstring("under docs/operations/runbooks")))
+
+		Expect(runbookURLViolation("MissingShape", blobPrefix+"docs/operations/runbooks/RB-AF-999.md", repoRoot)).
+			To(MatchError(ContainSubstring("does not exist")))
+
+		Expect(runbookURLViolation("ForeignShape", "https://example.com/runbook.md", repoRoot)).
+			To(MatchError(ContainSubstring("inside this repository")))
+
+		// Symlink-escape shape: a regular file inside the runbooks directory
+		// that resolves outside it must be rejected (built in a temp tree so
+		// the working tree stays untouched).
+		tmpRoot := GinkgoT().TempDir()
+		Expect(os.MkdirAll(filepath.Join(tmpRoot, "docs", "operations", "runbooks"), 0o755)).To(Succeed())
+		outside := filepath.Join(tmpRoot, "outside.md")
+		Expect(os.WriteFile(outside, []byte("escaped target"), 0o644)).To(Succeed())
+		Expect(os.Symlink(outside, filepath.Join(tmpRoot, "docs", "operations", "runbooks", "escape.md"))).To(Succeed())
+		Expect(runbookURLViolation("SymlinkEscapeShape", blobPrefix+"docs/operations/runbooks/escape.md", tmpRoot)).
+			To(MatchError(ContainSubstring("resolves outside the runbooks directory")))
 	})
 
 	It("UT-AF-SLO-003: all alerts have a severity label", func() {
