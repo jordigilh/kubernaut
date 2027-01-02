@@ -39,7 +39,7 @@ var _ = Describe("StoreAdapter builder mappings (#2994)", func() {
 		Expect(ok).To(BeTrue())
 		value, present := payload.Reason.Get()
 		Expect(present).To(BeTrue(), "the emitted reason must not be silently dropped")
-		Expect(string(value)).To(Equal("rbac_policy"))
+		Expect(value).To(Equal("rbac_policy"))
 	})
 
 	It("UT-AF-2994-018b: absent reason leaves the optional Reason field unset", func() {
@@ -68,7 +68,7 @@ var _ = Describe("StoreAdapter builder mappings (#2994)", func() {
 		Expect(ok).To(BeTrue())
 		value, present := payload.ConfigVersion.Get()
 		Expect(present).To(BeTrue(), "the emitted config_version must not be silently dropped")
-		Expect(string(value)).To(Equal("sha256:abc123"))
+		Expect(value).To(Equal("sha256:abc123"))
 	})
 
 	It("UT-AF-2994-020: ka.delegated persists the rr_id key into the optional RrName field", func() {
@@ -83,7 +83,7 @@ var _ = Describe("StoreAdapter builder mappings (#2994)", func() {
 		Expect(ok).To(BeTrue())
 		value, present := payload.RrName.Get()
 		Expect(present).To(BeTrue(), "the interactive lane has no CorrelationID fallback; the emitted rr_id must not be silently dropped")
-		Expect(string(value)).To(Equal("rr-2994-001"))
+		Expect(value).To(Equal("rr-2994-001"))
 	})
 
 	It("UT-AF-2994-020b: absent rr_id leaves the optional RrName field unset", func() {

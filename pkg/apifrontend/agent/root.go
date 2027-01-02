@@ -694,25 +694,11 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 			}
 		}
 		correlateRRToSession(sc, t.Name(), toolErr, output, controllerNS, detail)
-		// #2808 (AU-12): post-resolution enrichment for the evidence read.
-		// The callback sees the untyped output map, so the resolved
-		// correlation is lifted from the result wire fields and fingerprinted
-		// with the #2749 non-echo helper — the raw correlation is never
-		// echoed, and the read event never joins the business correlation
-		// stream (the event's CorrelationID is never set to it).
-		if t.Name() == "kubernaut_list_approval_request_evidence" && toolErr == nil {
-			if resolved, _ := output["correlation_id"].(string); resolved != "" {
-				detail["resolved_correlation_fingerprint"] = auditlifecycle.CorrelationFingerprint(resolved)
-			}
-		}
+		enrichEvidenceReadFingerprint(t, output, toolErr, detail)
 
 		// #2994: duration from the paired Before callback's start capture;
 		// no start (before never ran) omits the key — never fabricated.
-		if raw, ok := starts.LoadAndDelete(ctx.FunctionCallID()); ok {
-			if start, ok := raw.(time.Time); ok {
-				detail["execution_duration_ms"] = strconv.FormatInt(time.Since(start).Milliseconds(), 10)
-			}
-		}
+		recordAuditToolDuration(&starts, ctx, detail)
 
 		userID := ""
 		if identity := auth.UserIdentityFromContext(ctx); identity != nil {
@@ -729,6 +715,37 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 	}
 
 	return before, after
+}
+
+// enrichEvidenceReadFingerprint lifts the evidence read's post-resolution
+// correlation into the detail map (#2808, AU-12). The callback sees the
+// untyped output map, so the resolved correlation is fingerprinted with the
+// #2749 non-echo helper — the raw correlation is never echoed, and the read
+// event never joins the business correlation stream (the event's
+// CorrelationID is never set to it).
+func enrichEvidenceReadFingerprint(t tool.Tool, output map[string]any, toolErr error, detail map[string]string) {
+	if t.Name() != "kubernaut_list_approval_request_evidence" || toolErr != nil {
+		return
+	}
+	if resolved, _ := output["correlation_id"].(string); resolved != "" {
+		detail["resolved_correlation_fingerprint"] = auditlifecycle.CorrelationFingerprint(resolved)
+	}
+}
+
+// recordAuditToolDuration writes execution_duration_ms (#2994) from the
+// paired Before callback's start capture, mirroring recordToolDuration's
+// sync.Map-by-FunctionCallID pattern; no start (before never ran) omits the
+// key — never fabricated.
+func recordAuditToolDuration(starts *sync.Map, ctx agent.Context, detail map[string]string) {
+	raw, ok := starts.LoadAndDelete(ctx.FunctionCallID())
+	if !ok {
+		return
+	}
+	start, ok := raw.(time.Time)
+	if !ok {
+		return
+	}
+	detail["execution_duration_ms"] = strconv.FormatInt(time.Since(start).Milliseconds(), 10)
 }
 
 // BuildToolAuditDetailForTest exposes buildToolAuditDetail for unit testing
