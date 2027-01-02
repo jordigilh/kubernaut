@@ -208,8 +208,11 @@ func (w *FileWatcher) loadInitial(ctx context.Context) error {
 			Detail: map[string]string{
 				"path": w.path,
 				// #2994: changed_keys identifies which hot-reloadable
-				// component was reloaded (mirrors the #2285 CA-cert
-				// watcher's contract); buildConfigReloadedPayload reads it.
+				// component was reloaded; buildConfigReloadedPayload
+				// reads it. Value is the watched file's base name
+				// (e.g. "config.yaml") — a filename, not a logical
+				// component id like the #2285 watcher's "ca_cert";
+				// unifying the value shape is a Slice 2 candidate.
 				"changed_keys":   filepath.Base(w.path),
 				"config_version": hash,
 				"trigger":        "initial_load",
@@ -300,8 +303,11 @@ func (w *FileWatcher) handleFileChange(ctx context.Context) {
 			Detail: map[string]string{
 				"path": w.path,
 				// #2994: changed_keys identifies which hot-reloadable
-				// component was reloaded (mirrors the #2285 CA-cert
-				// watcher's contract); buildConfigReloadedPayload reads it.
+				// component was reloaded; buildConfigReloadedPayload
+				// reads it. Value is the watched file's base name
+				// (e.g. "config.yaml") — a filename, not a logical
+				// component id like the #2285 watcher's "ca_cert";
+				// unifying the value shape is a Slice 2 candidate.
 				"changed_keys":   filepath.Base(w.path),
 				"config_version": newHash,
 			},
