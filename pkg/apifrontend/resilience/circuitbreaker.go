@@ -19,7 +19,7 @@ import (
 // OnStateChange fires, so the live cb.Counts() would always read zero there
 // (#2994).
 //
-// gobreaker v2.4.0 trip paths (gobreaker.go:288-296): only the closed→open
+// gobreaker v2.4.0 trip paths (gobreaker.go:290-296): only the closed→open
 // transition passes through ReadyToTrip (line 292), which is where the
 // failure_count capture point lives. A half-open re-trip (a failed probe
 // during StateHalfOpen) transitions half-open→open directly in onFailure
