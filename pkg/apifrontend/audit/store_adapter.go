@@ -151,8 +151,9 @@ func detailStr(d map[string]string, key string) string {
 // persisting a semantically different value (AU-3, SI-10). An out-of-range
 // value (strconv.ErrRange) persists the 0 default too — never strconv's
 // clamped value, which is equally fabricated. The optional
-// sites (total_events, event_count) guard key presence at the call site, so
-// a legitimately absent optional count never records a fallback.
+// sites (total_events, event_count, failure_threshold) guard key presence
+// at the call site, so a legitimately absent optional count never records
+// a fallback.
 func detailInt(e *Event, key string) int {
 	raw, present := e.Detail[key]
 	if !present {

@@ -1,6 +1,7 @@
 package ratelimit_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -10,9 +11,19 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
 )
+
+// auditRecorder captures emitted audit events for Detail key-contract cells.
+type auditRecorder struct {
+	events []*audit.Event
+}
+
+func (r *auditRecorder) Emit(_ context.Context, e *audit.Event) {
+	r.events = append(r.events, e)
+}
 
 func TestRateLimitSuite(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -185,6 +196,72 @@ var _ = Describe("Rate limiting", func() {
 			}
 
 			Expect(limiter.AllowToolCall("alice")).To(BeFalse(), "6th tool call should be denied")
+		})
+	})
+
+	Describe("audit emission Detail keys (#2991, BR-AUDIT-005, AU-3)", func() {
+		It("UT-AF-2991-001: per-IP denial emits limit_type=ip with the configured burst as limit_value", func() {
+			cfg := ratelimit.PerIPConfig{
+				RequestsPerSecond: 1,
+				Burst:             2,
+				CleanupInterval:   time.Minute,
+				MaxAge:            5 * time.Minute,
+			}
+			limiter := ratelimit.NewIPLimiter(cfg)
+			defer limiter.Stop()
+			recorder := &auditRecorder{}
+			handler := ratelimit.PreAuthMiddlewareWithConfig(ratelimit.PreAuthMiddlewareConfig{
+				Limiter: limiter,
+				Auditor: recorder,
+			})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+
+			req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+			req.RemoteAddr = "192.168.1.9:1234"
+			for i := 0; i < 3; i++ {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+			}
+
+			Expect(recorder.events).To(HaveLen(1), "the over-limit request must emit exactly one denial")
+			d := recorder.events[0].Detail
+			Expect(d["limit_type"]).To(Equal("ip"),
+				"#2991 (AU-3): the emitter must write the schema key limit_type so the persisted payload carries the tier")
+			Expect(d["limit_value"]).To(Equal("2"),
+				"AU-3: the configured burst (the cap actually exceeded) must persist as limit_value")
+		})
+
+		It("UT-AF-2991-002: per-user denial emits limit_type=user with the configured rate as limit_value", func() {
+			cfg := ratelimit.PerUserConfig{
+				RequestsPerMinute:     1,
+				MaxConcurrentSessions: 3,
+				ToolCallsPerMinute:    60,
+			}
+			limiter := ratelimit.NewUserLimiter(cfg)
+			defer limiter.Stop()
+			recorder := &auditRecorder{}
+			handler := ratelimit.PostAuthMiddlewareWithConfig(ratelimit.PostAuthMiddlewareConfig{
+				Limiter: limiter,
+				Auditor: recorder,
+			})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+
+			for i := 0; i < 2; i++ {
+				req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+				ctx := auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"})
+				req = req.WithContext(ctx)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+			}
+
+			Expect(recorder.events).To(HaveLen(1), "the over-limit request must emit exactly one denial")
+			d := recorder.events[0].Detail
+			Expect(d["limit_type"]).To(Equal("user"),
+				"#2991 (AU-3): the emitter must write the schema key limit_type so the persisted payload carries the tier")
+			Expect(d["limit_value"]).To(Equal("1"),
+				"AU-3: the configured per-minute rate must persist as limit_value")
 		})
 	})
 
