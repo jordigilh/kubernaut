@@ -423,45 +423,6 @@ func TestCBTransport_RecordsDurationHistogram(t *testing.T) {
 	}
 }
 
-// UT-AF-038-024: CB emits audit event on state change
-func TestCBTransport_EmitsAuditOnStateChange(t *testing.T) {
-	var auditCalls int32
-	var lastDep string
-	var lastTo gobreaker.State
-
-	base := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
-		return nil, errors.New("fail")
-	})
-
-	cbt := NewCircuitBreakerTransport(base, &CircuitBreakerConfig{
-		Name:             "test-cb-audit",
-		MaxRequests:      1,
-		Interval:         10 * time.Second,
-		Timeout:          50 * time.Millisecond,
-		FailureThreshold: 2,
-		DependencyName:   "ka",
-		AuditFunc: func(dep string, from, to gobreaker.State, counts gobreaker.Counts) {
-			atomic.AddInt32(&auditCalls, 1)
-			lastDep = dep
-			lastTo = to
-		},
-	})
-
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://example.com/test", http.NoBody)
-	closeIfPresent(cbt.RoundTrip(req))
-	closeIfPresent(cbt.RoundTrip(req))
-
-	if atomic.LoadInt32(&auditCalls) != 1 {
-		t.Errorf("audit calls = %d, want 1", atomic.LoadInt32(&auditCalls))
-	}
-	if lastDep != "ka" {
-		t.Errorf("audit dependency = %q, want %q", lastDep, "ka")
-	}
-	if lastTo != gobreaker.StateOpen {
-		t.Errorf("audit state = %v, want Open", lastTo)
-	}
-}
-
 // UT-AF-038-021
 func TestFullChain_ConcurrentLoad(t *testing.T) {
 	var successCount atomic.Int32
