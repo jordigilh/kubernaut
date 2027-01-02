@@ -551,8 +551,8 @@ func denyRBAC(ctx context.Context, cfg *MCPBridgeConfig, toolName string, start 
 	recordMetrics(cfg, toolName, "denied", start)
 	// BR-AUDIT-005 / AU-3, SI-10 (#2500): preserve protocol provenance for
 	// every MCP denial path without weakening the fail-closed guard.
-	// #2991 (AU-3): user_role carries the JWT's group claims — the schema's
-	// "User's actual role from JWT" field was never populated before.
+	// user_role carries the JWT's group claims — the schema's
+	// "User's actual role from JWT" field.
 	extra := map[string]string{"endpoint": string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointMcp)}
 	if identity := auth.UserIdentityFromContext(ctx); identity != nil {
 		extra["user_role"] = strings.Join(identity.Groups, ",")

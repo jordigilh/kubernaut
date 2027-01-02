@@ -26,7 +26,7 @@ type IPLimiter struct {
 }
 
 // burstSnapshot returns the configured burst as the audit limit_value,
-// under the lock so emission cannot race UpdateLimits (OCR #2991 round 1).
+// under the lock so emission cannot race UpdateLimits.
 func (l *IPLimiter) burstSnapshot() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -121,7 +121,7 @@ type UserLimiter struct {
 
 // requestRateSnapshot returns the configured per-minute request rate as
 // the audit limit_value, under the lock so emission cannot race
-// UpdateRequestRate (OCR #2991 round 1).
+// UpdateRequestRate.
 func (l *UserLimiter) requestRateSnapshot() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -129,9 +129,9 @@ func (l *UserLimiter) requestRateSnapshot() string {
 }
 
 // ToolCallsSnapshot returns the configured per-minute tool-call rate as
-// the audit limit_value for the a2a_tool tier, under the lock (OCR #2991
-// round 2 — parity with requestRateSnapshot). Exported: consumed by the
-// agent package's A2A guard emitter.
+// the audit limit_value for the a2a_tool tier, under the lock (same
+// contract as requestRateSnapshot). Exported: consumed by the agent
+// package's A2A guard emitter.
 func (l *UserLimiter) ToolCallsSnapshot() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -139,9 +139,9 @@ func (l *UserLimiter) ToolCallsSnapshot() string {
 }
 
 // SessionCapSnapshot returns the configured concurrent-session cap as the
-// audit limit_value for the user_session tier, under the lock (OCR #2991
-// round 2 — parity with requestRateSnapshot). Exported: consumed by the
-// tools package's session-cap emitter.
+// audit limit_value for the user_session tier, under the lock (same
+// contract as requestRateSnapshot). Exported: consumed by the tools
+// package's session-cap emitter.
 func (l *UserLimiter) SessionCapSnapshot() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -418,8 +418,8 @@ func PreAuthMiddlewareWithConfig(cfg PreAuthMiddlewareConfig) func(http.Handler)
 					cfg.Auditor.Emit(r.Context(), &audit.Event{
 						Type:     audit.EventRateLimitDenied,
 						SourceIP: ip,
-						// #2991 (AU-3): schema keys — limit_type is the wire
-						// contract; burst is the cap actually exceeded.
+						// Schema keys: limit_type is the wire contract;
+						// burst is the cap actually exceeded.
 						Detail: map[string]string{
 							"limit_type":  "ip",
 							"limit_value": cfg.Limiter.burstSnapshot(),
@@ -463,8 +463,8 @@ func PostAuthMiddlewareWithConfig(cfg PostAuthMiddlewareConfig) func(http.Handle
 						Type:     audit.EventRateLimitDenied,
 						UserID:   identity.Username,
 						SourceIP: httputil.ExtractClientIP(r),
-						// #2991 (AU-3): schema keys — limit_type is the wire
-						// contract; the per-minute rate is the configured limit.
+						// Schema keys: limit_type is the wire contract;
+						// the per-minute rate is the configured limit.
 						Detail: map[string]string{
 							"limit_type":  "user",
 							"limit_value": cfg.Limiter.requestRateSnapshot(),

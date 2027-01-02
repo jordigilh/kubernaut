@@ -16,8 +16,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
 )
 
-// auditRecorder captures emitted audit events for Detail key-contract cells
-// (#2991: the #2043 field-name-mismatch defect class).
+// auditRecorder captures emitted audit events for Detail key-contract cells.
 type auditRecorder struct {
 	events []*audit.Event
 }

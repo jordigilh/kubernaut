@@ -30,12 +30,11 @@ import (
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
 )
 
-// IT-AF-2991-004 (#2991, BR-AUDIT-005): wiring proof that the real pre-auth
-// rate-limit middleware's Detail keys survive the store adapter's payload
-// builder. This is the #2043 field-name-mismatch defect class: emitter and
-// builder disagreed on key names and the tier silently vanished from the
-// persisted AU-3 trail (CC7.2 reconstruction lost the "which tier denied
-// this request" dimension).
+// IT-AF-2991-004: wiring proof that the real pre-auth rate-limit
+// middleware's Detail keys survive the store adapter's payload builder —
+// when emitter and builder disagree on key names, the tier silently
+// vanishes from the persisted trail and CC7.2 reconstruction loses the
+// "which tier denied this request" dimension.
 var _ = Describe("IT-AF-2991-004: ratelimit.denied payload persists the emitter's keys", func() {
 	It("persists limit_type and limit_value emitted by the pre-auth middleware", func() {
 		store := &capturingStore{}
