@@ -1152,6 +1152,8 @@ var _ = Describe("MCP Bridge - Tier 2: Security", Label("tier2", "bridge"), func
 			Expect(events).NotTo(BeEmpty())
 			Expect(events[0].Type).To(Equal(audit.EventAuthAccessDenied))
 			Expect(events[0].Detail["tool_name"]).To(Equal(kubernautListRemediations))
+			Expect(events[0].Detail["user_role"]).To(Equal("viewer"),
+				"#2991 (AU-3): the JWT's group claims must persist as user_role")
 		})
 
 		It("UT-AF-B-032: RBAC denial increments af_tool_calls_total{result=denied}", func() {

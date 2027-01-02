@@ -274,6 +274,13 @@ func NewRBACGuardForTest(authorizer auth.ToolAuthorizer, auditor audit.Emitter) 
 	return newRBACGuard(authorizer, auditor)
 }
 
+// NewRateLimitGuardForTest is an exported alias of newRateLimitGuard for
+// integration testing, mirroring NewRBACGuardForTest. Production code should
+// use the unexported constructor.
+func NewRateLimitGuardForTest(limiter *ratelimit.UserLimiter, auditor audit.Emitter) llmagent.BeforeToolCallback {
+	return newRateLimitGuard(limiter, auditor)
+}
+
 // denyRBACGuard emits an EventAuthAccessDenied audit event (AU-12, if auditor
 // is non-nil) and logs the denial, mirroring denyRBAC's contract in
 // mcp_bridge.go for the A2A tool-calling path. userID may be empty (no
@@ -296,7 +303,10 @@ func denyRBACGuard(ctx agent.Context, auditor audit.Emitter, toolName, userID, r
 		detail["reason"] = reason
 	}
 	if groups != nil {
-		detail["groups"] = strings.Join(groups, ",")
+		// user_role carries the JWT's group claims (the schema's
+		// "User's actual role from JWT" field); the schema has no
+		// groups field, so a groups key would never persist.
+		detail["user_role"] = strings.Join(groups, ",")
 	}
 	auditor.Emit(ctx, &audit.Event{
 		Type:   audit.EventAuthAccessDenied,
@@ -428,10 +438,13 @@ func newRateLimitGuard(limiter *ratelimit.UserLimiter, auditor audit.Emitter) ll
 			auditor.Emit(ctx, &audit.Event{
 				Type:   audit.EventRateLimitDenied,
 				UserID: identity.Username,
+				// The schema key is limit_type: the payload builder
+				// reads limit_type/limit_value, never a tier key.
 				Detail: map[string]string{
-					"tool_name": t.Name(),
-					"endpoint":  string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointA2a),
-					"tier":      "a2a_tool",
+					"tool_name":   t.Name(),
+					"endpoint":    string(ogenclient.ApifrontendAuthAccessDeniedPayloadEndpointA2a),
+					"limit_type":  "a2a_tool",
+					"limit_value": limiter.ToolCallsSnapshot(),
 				},
 			})
 		}
