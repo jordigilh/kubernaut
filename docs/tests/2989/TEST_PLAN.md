@@ -115,6 +115,7 @@ All specs emit through the real persist path (validatingStore lineage,
 | UT-AF-2989-011 | Recovery transition (open → half-open → open): `failure_count` == 0 on the recovery transition (gobreaker's reset counters) and == 1 on the half-open re-trip (first failed probe), + optional `threshold` == configured value, no fallback |
 | UT-AF-2989-012 | MCP stub fallback handler (DefaultMCPTools, no Bridge): real MCP JSON-RPC over httptest (initialize + tools/call) → measured numeric `execution_duration_ms` on tool.executed, no fallback |
 | UT-AF-2989-013 | Alert split (promql behavioral, both expressions loaded from the rules fixture): the two known detail_int series never fire critical but do fire the warning-severity known-series alert; other sites/fields still fire critical |
+| UT-AF-2989-014 | Sweep retention: an active kubernaut_watch start 6 minutes into a 15-minute run survives a sweep pass (retention = max watch duration + 5m margin); abandoned entries past retention still evicted |
 | IT-AF-2989-001 | Wiring: fallback increments `af_audit_enum_fallback_total{site="detail_int",field="failure_count"}` on the real `metrics.Registry` while the event persists |
 
 ## 3. Regressions guarded

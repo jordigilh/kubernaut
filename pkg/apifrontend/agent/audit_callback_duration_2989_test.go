@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"sync"
+	"time"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
@@ -83,6 +85,29 @@ var _ = Describe("newAuditToolCallback numeric containment (#2989)", func() {
 		Expect(duration).To(BeNumerically(">=", 0), "a measured wall-clock duration is non-negative")
 		Expect(obs.observations).To(BeEmpty(),
 			"a contract-complete emitter must not raise a numeric containment fallback")
+	})
+})
+
+// UT-AF-2989-014 [BR-AUDIT-005, AU-3, SI-10]: the audit start-time retention
+// exceeds the longest supported tool call (a 15-minute kubernaut_watch), so
+// a sweep pass mid-call never evicts an ACTIVE call's start — a call
+// spanning a sweep still records its measured duration, not a fabricated 0.
+var _ = Describe("audit start-time sweep retention (#2989 CodeRabbit follow-up)", func() {
+	It("UT-AF-2989-014: a start older than the metrics horizon but within audit retention survives a sweep pass", func() {
+		var starts sync.Map
+		// An active kubernaut_watch 6 minutes into a 15-minute run: older
+		// than the metrics pair's 5-minute horizon, well inside retention.
+		starts.Store("call-watch-active", time.Now().Add(-6*time.Minute))
+		starts.Store("call-abandoned", time.Now().Add(-auditStartRetention-time.Minute))
+
+		sweepToolCallStartsOlderThan(&starts, auditStartRetention)
+
+		_, activeOK := starts.Load("call-watch-active")
+		Expect(activeOK).To(BeTrue(),
+			"an active long tool call's start must survive a sweep mid-call")
+		_, abandonedOK := starts.Load("call-abandoned")
+		Expect(abandonedOK).To(BeFalse(),
+			"genuinely abandoned entries older than retention are still evicted")
 	})
 })
 

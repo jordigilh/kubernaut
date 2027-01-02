@@ -55,6 +55,11 @@ type WatchResult struct {
 // maxWatchDuration is the maximum time HandleWatch will block before returning.
 const maxWatchDuration = 15 * time.Minute
 
+// MaxWatchDuration is the exported form of maxWatchDuration: the longest
+// supported tool call. Audit-emitter start-time retention must exceed it so
+// a sweep never evicts the start of an active call.
+const MaxWatchDuration = maxWatchDuration
+
 // HandleWatch implements the kubernaut_watch logic with progressive SSE
 // updates via EventBridge and RAR approval lifecycle tracking.
 // typedClient is the controller-runtime client for typed CRD operations (EA);

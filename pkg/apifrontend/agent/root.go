@@ -47,6 +47,13 @@ import (
 // invocation completes without error.
 const resultLabelSuccess = string(ogenclient.ApifrontendToolExecutedPayloadToolOutcomeSuccess)
 
+// auditStartRetention is how long the audit callback's start-time map
+// retains an entry: strictly longer than the longest supported tool call
+// (tools.MaxWatchDuration — a 15-minute kubernaut_watch) plus a sweep-tick
+// margin, so a sweep can never evict the start of an ACTIVE call; a longer
+// horizon only delays the eviction of genuinely abandoned entries.
+const auditStartRetention = tools.MaxWatchDuration + 5*time.Minute
+
 // NewRootAgent creates the ADK root agent with all registered tools.
 // Returns the agent, the full tool list (for RBAC filtering), and any error.
 //
@@ -479,7 +486,9 @@ func newRateLimitGuard(limiter *ratelimit.UserLimiter, auditor audit.Emitter) ll
 // (Issue #1546 Tier 2).
 func newMetricsToolCallbacks(toolCalls *prometheus.CounterVec, toolDuration *prometheus.HistogramVec) (llmagent.BeforeToolCallback, llmagent.AfterToolCallback) {
 	var starts sync.Map
-	go sweepAbandonedToolCallStarts(&starts)
+	// 5-minute horizon: the receipted SRE-1 bound (metrics-only; a >5-minute
+	// tool call loses its histogram sample, accepted when this pattern landed).
+	go sweepAbandonedToolCallStarts(&starts, 5*time.Minute)
 
 	before := func(ctx agent.Context, _ tool.Tool, _ map[string]any) (map[string]any, error) {
 		if toolCalls == nil && toolDuration == nil {
@@ -507,20 +516,30 @@ func newMetricsToolCallbacks(toolCalls *prometheus.CounterVec, toolDuration *pro
 }
 
 // sweepAbandonedToolCallStarts periodically evicts starts entries older than
-// 5 minutes (tool calls that never reached the "after" callback, e.g. due to
-// a crashed goroutine or dropped context) to prevent unbounded map growth.
-func sweepAbandonedToolCallStarts(starts *sync.Map) {
+// the given retention (tool calls that never reached the "after" callback,
+// e.g. due to a crashed goroutine or dropped context) to prevent unbounded
+// map growth. The metrics pair keeps its receipted 5-minute horizon; the
+// audit pair passes auditStartRetention, which exceeds the longest supported
+// tool call so a sweep can never evict the start of an ACTIVE call (a
+// 15-minute kubernaut_watch would otherwise record a fabricated 0).
+func sweepAbandonedToolCallStarts(starts *sync.Map, retention time.Duration) {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for range ticker.C {
-		cutoff := time.Now().Add(-5 * time.Minute)
-		starts.Range(func(key, value any) bool {
-			if t, ok := value.(time.Time); ok && t.Before(cutoff) {
-				starts.Delete(key)
-			}
-			return true
-		})
+		sweepToolCallStartsOlderThan(starts, retention)
 	}
+}
+
+// sweepToolCallStartsOlderThan evicts every starts entry older than the
+// retention horizon in one pass (testable single sweep iteration).
+func sweepToolCallStartsOlderThan(starts *sync.Map, retention time.Duration) {
+	cutoff := time.Now().Add(-retention)
+	starts.Range(func(key, value any) bool {
+		if t, ok := value.(time.Time); ok && t.Before(cutoff) {
+			starts.Delete(key)
+		}
+		return true
+	})
 }
 
 // recordToolDuration observes the elapsed time since the matching "before"
@@ -680,7 +699,7 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 	// audit configuration) skips the goroutine entirely instead of ticking
 	// over an always-empty map.
 	if auditor != nil {
-		go sweepAbandonedToolCallStarts(&starts)
+		go sweepAbandonedToolCallStarts(&starts, auditStartRetention)
 	}
 
 	before := func(ctx agent.Context, _ tool.Tool, _ map[string]any) (map[string]any, error) {
@@ -697,19 +716,7 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 		}
 
 		detail := buildToolAuditDetail(ctx, t, input, toolErr)
-
-		// execution_duration_ms is schema-required on tool.executed: the
-		// measured call wall time, so the numeric containment site records
-		// no fallback for a contract-complete emitter. Absent start (a
-		// before-callback that never ran) records a measured ~0 rather than
-		// skipping the key — the denial path must stay contract-complete.
-		elapsed := time.Duration(0)
-		if raw, ok := starts.LoadAndDelete(ctx.FunctionCallID()); ok {
-			if start, ok := raw.(time.Time); ok {
-				elapsed = time.Since(start)
-			}
-		}
-		detail["execution_duration_ms"] = strconv.FormatInt(elapsed.Milliseconds(), 10)
+		detail["execution_duration_ms"] = measuredToolDurationMs(&starts, ctx)
 
 		// Issue #1189: A2A task-to-RR correlation. When kubernaut_remediate or
 		// kubernaut_investigate succeeds within an A2A task, include both
@@ -747,6 +754,24 @@ func newAuditToolCallbacks(auditor audit.Emitter, sessionSvc *session.CRDSession
 	}
 
 	return before, after
+}
+
+// measuredToolDurationMs returns the tool call's measured wall time in
+// milliseconds. execution_duration_ms is schema-required on tool.executed:
+// the measured call wall time, so the numeric containment site records no
+// fallback for a contract-complete emitter. An absent start (a
+// before-callback that never ran, or a genuinely abandoned entry past the
+// retention horizon — which exceeds the longest supported tool call)
+// records a measured ~0 rather than skipping the key: the denial path must
+// stay contract-complete too.
+func measuredToolDurationMs(starts *sync.Map, ctx agent.Context) string {
+	elapsed := time.Duration(0)
+	if raw, ok := starts.LoadAndDelete(ctx.FunctionCallID()); ok {
+		if start, ok := raw.(time.Time); ok {
+			elapsed = time.Since(start)
+		}
+	}
+	return strconv.FormatInt(elapsed.Milliseconds(), 10)
 }
 
 // BuildToolAuditDetailForTest exposes buildToolAuditDetail for unit testing
