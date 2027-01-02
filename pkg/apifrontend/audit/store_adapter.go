@@ -850,10 +850,17 @@ func buildConfigReloadedPayload(e *Event) ogenclient.AuditEventRequestEventData 
 
 func buildConfigRejectedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
-	return ogenclient.NewApifrontendConfigRejectedPayloadAuditEventRequestEventData(ogenclient.ApifrontendConfigRejectedPayload{
+	p := ogenclient.ApifrontendConfigRejectedPayload{
 		EventType:       ogenclient.ApifrontendConfigRejectedPayloadEventTypeApifrontendConfigRejected,
 		RejectionReason: detailStr(d, "rejection_reason"),
-	})
+	}
+	// #2994 (#2918 presence convention): the rejected config version is
+	// mapped when the emitter provides it; an absent key leaves the
+	// optional field unset, never an empty string.
+	if v := detailStr(d, "config_version"); v != "" {
+		p.ConfigVersion = ogenclient.NewOptString(v)
+	}
+	return ogenclient.NewApifrontendConfigRejectedPayloadAuditEventRequestEventData(p)
 }
 
 func buildInteractiveSignalFailedPayload(e *Event) ogenclient.AuditEventRequestEventData {
@@ -1321,12 +1328,20 @@ func buildRRDeduplicatedPayload(e *Event) ogenclient.AuditEventRequestEventData 
 
 func buildKADelegatedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
-	return ogenclient.NewApifrontendKADelegatedPayloadAuditEventRequestEventData(ogenclient.ApifrontendKADelegatedPayload{
+	p := ogenclient.ApifrontendKADelegatedPayload{
 		EventType:       ogenclient.ApifrontendKADelegatedPayloadEventTypeApifrontendKaDelegated,
 		SessionID:       detailStr(d, "session_id"),
 		KaCorrelationID: detailStr(d, "ka_correlation_id"),
 		DelegationType:  detailEnum(e, "delegation_type", ogenclient.ApifrontendKADelegatedPayloadDelegationTypeInteractive),
-	})
+	}
+	// #2994 (#2918 presence convention): the interactive lane has no
+	// CorrelationID fallback, so the emitter's rr_id is mapped into the
+	// optional rr_name field; an absent key leaves it unset, never an
+	// empty string.
+	if v := detailStr(d, "rr_id"); v != "" {
+		p.RrName = ogenclient.NewOptString(v)
+	}
+	return ogenclient.NewApifrontendKADelegatedPayloadAuditEventRequestEventData(p)
 }
 
 func buildKAResultReceivedPayload(e *Event) ogenclient.AuditEventRequestEventData {
@@ -1351,18 +1366,25 @@ func buildUserDecisionPayload(e *Event) ogenclient.AuditEventRequestEventData {
 
 func buildAuthAccessDeniedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
-	return ogenclient.NewApifrontendAuthAccessDeniedPayloadAuditEventRequestEventData(ogenclient.ApifrontendAuthAccessDeniedPayload{
+	p := ogenclient.ApifrontendAuthAccessDeniedPayload{
 		EventType: ogenclient.ApifrontendAuthAccessDeniedPayloadEventTypeApifrontendAuthAccessDenied,
 		ToolName:  detailStr(d, "tool_name"),
 		UserRole:  detailStr(d, "user_role"),
 		// #2500 contract: unknown/empty endpoint stays invalid — never
 		// defaulted; the denial record must fail loudly, not record a
 		// fabricated protocol (issue #2930 exempts this field).
-		Endpoint:  ogenclient.ApifrontendAuthAccessDeniedPayloadEndpoint(detailStr(d, "endpoint")),
+		Endpoint: ogenclient.ApifrontendAuthAccessDeniedPayloadEndpoint(detailStr(d, "endpoint")),
 		// Required by the schema. SAR answers allow/deny, not policy roles;
 		// serialize an empty array rather than inventing roles or sending null.
 		RequiredRoles: []string{},
-	})
+	}
+	// #2994 (#2918 presence convention): the denial reason is mapped when
+	// the emitter provides it; an absent key leaves the optional field
+	// unset, never an empty string.
+	if v := detailStr(d, "reason"); v != "" {
+		p.Reason = ogenclient.NewOptString(v)
+	}
+	return ogenclient.NewApifrontendAuthAccessDeniedPayloadAuditEventRequestEventData(p)
 }
 
 func buildToolExecutedPayload(e *Event) ogenclient.AuditEventRequestEventData {
