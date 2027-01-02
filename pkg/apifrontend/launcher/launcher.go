@@ -135,50 +135,54 @@ func NewA2AHandler(cfg A2AConfig) (http.Handler, error) { //nolint:gocritic // h
 // span, never fabricated.
 type triageStartKey struct{}
 
+// emitTaskStartAudit emits the a2a.task.started and triage.started audit
+// events at task start (AU-2 compliance) — extracted from
+// buildBeforeExecuteCallback (the emission block's complexity had outgrown
+// the callback).
+func emitTaskStartAudit(ctx context.Context, auditor audit.Emitter, username string, reqCtx *a2asrv.RequestContext) {
+	if auditor == nil {
+		return
+	}
+	ids := a2aAuditIdentityFromRequest(reqCtx)
+	detail := map[string]string{"method": resolveA2AMethod(ctx)}
+	triageDetail := map[string]string{}
+	if ids.TaskID != "" {
+		detail["task_id"] = ids.TaskID
+		triageDetail["task_id"] = ids.TaskID
+	}
+	if ids.SessionID != "" {
+		detail["session_id"] = ids.SessionID
+		triageDetail["session_id"] = ids.SessionID
+	}
+	auditor.Emit(ctx, &audit.Event{
+		Type:          audit.EventA2ATaskStarted,
+		CorrelationID: ids.CorrelationID,
+		RequestID:     ids.RequestID,
+		UserID:        username,
+		Detail:        detail,
+	})
+	auditor.Emit(ctx, &audit.Event{
+		Type:          audit.EventTriageStarted,
+		CorrelationID: ids.CorrelationID,
+		RequestID:     ids.RequestID,
+		UserID:        username,
+		Detail:        triageDetail,
+	})
+}
+
 // buildBeforeExecuteCallback wraps the user-supplied callback and emits an
 // audit event when an A2A task starts (AU-2 compliance).
 // It also injects CreateContext so the decorator can enrich session creation.
 func buildBeforeExecuteCallback(userCb func(ctx context.Context) (context.Context, error), auditor audit.Emitter) adka2a.BeforeExecuteCallback {
 	return func(ctx context.Context, reqCtx *a2asrv.RequestContext) (context.Context, error) {
-		ctx = context.WithValue(ctx, triageStartKey{}, time.Now())
+		triageStart := time.Now()
 		user := auth.UserIdentityFromContext(ctx)
 		username := ""
 		if user != nil {
 			username = user.Username
 		}
 
-		if auditor != nil {
-			ids := a2aAuditIdentityFromRequest(reqCtx)
-			detail := map[string]string{"method": resolveA2AMethod(ctx)}
-			if ids.TaskID != "" {
-				detail["task_id"] = ids.TaskID
-			}
-			if ids.SessionID != "" {
-				detail["session_id"] = ids.SessionID
-			}
-			auditor.Emit(ctx, &audit.Event{
-				Type:          audit.EventA2ATaskStarted,
-				CorrelationID: ids.CorrelationID,
-				RequestID:     ids.RequestID,
-				UserID:        username,
-				Detail:        detail,
-			})
-
-			triageDetail := map[string]string{}
-			if ids.TaskID != "" {
-				triageDetail["task_id"] = ids.TaskID
-			}
-			if ids.SessionID != "" {
-				triageDetail["session_id"] = ids.SessionID
-			}
-			auditor.Emit(ctx, &audit.Event{
-				Type:          audit.EventTriageStarted,
-				CorrelationID: ids.CorrelationID,
-				RequestID:     ids.RequestID,
-				UserID:        username,
-				Detail:        triageDetail,
-			})
-		}
+		emitTaskStartAudit(ctx, auditor, username, reqCtx)
 
 		// Inject session creation context for the ServiceDecorator.
 		// The decorator reads this to build CreateConfig with task/user metadata.
@@ -194,9 +198,17 @@ func buildBeforeExecuteCallback(userCb func(ctx context.Context) (context.Contex
 		}
 
 		if userCb != nil {
-			return userCb(ctx)
+			var cbErr error
+			ctx, cbErr = userCb(ctx)
+			if cbErr != nil {
+				return ctx, cbErr
+			}
 		}
-		return ctx, nil
+		// The triage start is injected AFTER the user callback so a user
+		// callback that rebuilds its context (not deriving from the passed
+		// one) cannot drop the measurement — the after-callback reads it
+		// from whatever context the executor actually runs with.
+		return context.WithValue(ctx, triageStartKey{}, triageStart), nil
 	}
 }
 

@@ -80,4 +80,44 @@ var _ = Describe("triage duration measurement (#2995 producer fix)", func() {
 		Expect(obs.observations).To(BeEmpty(),
 			"a contract-complete emitter must not raise a numeric containment fallback")
 	})
+
+	It("UT-AF-2995-P2: a user before-callback that rebuilds its context cannot drop the triage start", func() {
+		obs := &capturingFallbackObserver{}
+		store := &stubAuditStore{}
+		adapter := audit.NewStoreAdapter(store, logr.Discard(), audit.WithEnumFallbackObserver(obs))
+
+		// A user callback returning a FRESH context (not deriving from the
+		// passed one) — the OCR ensemble's 1/4 finding: the start time must
+		// survive it because it is injected after the user callback returns.
+		rebuilding := func(_ context.Context) (context.Context, error) {
+			return context.Background(), nil
+		}
+		before := buildBeforeExecuteCallback(rebuilding, adapter)
+		after := buildAfterExecuteCallback(logr.Discard(), adapter)
+
+		reqCtx := &a2asrv.RequestContext{TaskID: "task-2995-p2", ContextID: "ctx-2995-p2"}
+		newCtx, err := before(context.Background(), reqCtx)
+		Expect(err).NotTo(HaveOccurred())
+
+		execCtx := &stubExecutorContext{Context: newCtx}
+		finalEvent := &a2a.TaskStatusUpdateEvent{TaskID: "task-2995-p2"}
+		Expect(after(execCtx, finalEvent, nil)).To(Succeed())
+
+		var triageEvent *ogenclient.AuditEventRequest
+		for _, ev := range store.stored {
+			if ev.EventType == "apifrontend.triage.completed" {
+				triageEvent = ev
+			}
+		}
+		Expect(triageEvent).NotTo(BeNil())
+		raw, err := triageEvent.MarshalJSON()
+		Expect(err).NotTo(HaveOccurred())
+		var envelope struct {
+			EventData map[string]any `json:"event_data"`
+		}
+		Expect(json.Unmarshal(raw, &envelope)).To(Succeed())
+		_, ok := envelope.EventData["triage_duration_ms"].(float64)
+		Expect(ok).To(BeTrue(), "the triage start must survive a context-rebuilding user callback")
+		Expect(obs.observations).To(BeEmpty())
+	})
 })
