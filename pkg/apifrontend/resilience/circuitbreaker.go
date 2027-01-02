@@ -13,22 +13,28 @@ import (
 )
 
 // CircuitBreakerAuditFunc returns an AuditFunc that emits circuitbreaker.trip
-// audit events via the given Emitter (SOC2 AU-2 compliance). The
-// failureCount argument is the breaker's configured failure threshold — the
-// value the trip decision used (the launcher emitter's semantics) — because
-// gobreaker resets its counters before OnStateChange fires, so the live
-// ConsecutiveFailures is no longer observable at emission time; the
-// schema-required numeric failure_count must stay contract-complete.
-func CircuitBreakerAuditFunc(auditor audit.Emitter) func(string, gobreaker.State, gobreaker.State, uint32) {
-	return func(dep string, from, to gobreaker.State, failureCount uint32) {
+// audit events via the given Emitter (SOC2 AU-2 compliance, every state
+// transition). failureCount is the count relevant to THIS transition: the
+// configured failure threshold on any transition to Open — threshold-as-count,
+// the ratified launcher-emitter precedent (gobreaker resets its counters in
+// setState before OnStateChange fires, so the live ConsecutiveFailures is
+// unobservable at emission time; on a failed half-open probe the trip decision
+// in fact used one failed probe, so the count is the configured threshold by
+// convention, not a measurement), and 0 on a recovery transition (gobreaker's
+// reset counters are factually 0 there). failureThreshold is the configured
+// threshold, persisted via the payload's optional threshold field so the two
+// numbers read honestly side by side.
+func CircuitBreakerAuditFunc(auditor audit.Emitter) func(string, gobreaker.State, gobreaker.State, uint32, uint32) {
+	return func(dep string, from, to gobreaker.State, failureCount, failureThreshold uint32) {
 		if auditor != nil {
 			auditor.Emit(context.Background(), &audit.Event{
 				Type: audit.EventCircuitBreakerTrip,
 				Detail: map[string]string{
-					"dependency":    dep,
-					"from_state":    from.String(),
-					"to_state":      to.String(),
-					"failure_count": strconv.FormatUint(uint64(failureCount), 10),
+					"dependency":        dep,
+					"from_state":        from.String(),
+					"to_state":          to.String(),
+					"failure_count":     strconv.FormatUint(uint64(failureCount), 10),
+					"failure_threshold": strconv.FormatUint(uint64(failureThreshold), 10),
 				},
 			})
 		}
@@ -48,10 +54,11 @@ type CircuitBreakerConfig struct {
 	DependencyName   string
 	OnStateChange    func(name string, from, to gobreaker.State)
 	// AuditFunc is called on every state transition for FedRAMP AU-2 compliance.
-	// It receives the dependency name, previous state, new state, and the
-	// configured failure threshold the trip decision used (gobreaker resets
-	// its counters before OnStateChange fires).
-	AuditFunc func(dependency string, from, to gobreaker.State, failureCount uint32)
+	// It receives the dependency name, previous state, new state, the failure
+	// count relevant to the transition (the configured threshold on a trip to
+	// Open, 0 on a recovery transition — gobreaker resets its counters before
+	// OnStateChange fires), and the configured failure threshold.
+	AuditFunc func(dependency string, from, to gobreaker.State, failureCount, failureThreshold uint32)
 }
 
 // CircuitBreakerTransport wraps an http.RoundTripper with gobreaker protection.
@@ -85,7 +92,11 @@ func NewCircuitBreakerTransport(next http.RoundTripper, cfg *CircuitBreakerConfi
 			cfg.StateGauge.WithLabelValues(cfg.DependencyName).Set(float64(to))
 		}
 		if cfg.AuditFunc != nil {
-			cfg.AuditFunc(cfg.DependencyName, from, to, failureThreshold)
+			failureCount := failureThreshold
+			if to != gobreaker.StateOpen {
+				failureCount = 0
+			}
+			cfg.AuditFunc(cfg.DependencyName, from, to, failureCount, failureThreshold)
 		}
 		if cfg.OnStateChange != nil {
 			cfg.OnStateChange(name, from, to)

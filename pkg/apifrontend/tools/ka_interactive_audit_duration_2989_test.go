@@ -3,7 +3,6 @@ package tools_test
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
@@ -60,7 +59,7 @@ var _ = Describe("Interactive tool audit duration (#2989)", func() {
 		return store, obs
 	}
 
-	storedDuration := func(store *stubAuditStore) string {
+	storedDuration := func(store *stubAuditStore) float64 {
 		Expect(store.stored).To(HaveLen(1))
 		raw, err := store.stored[0].MarshalJSON()
 		Expect(err).NotTo(HaveOccurred())
@@ -68,21 +67,22 @@ var _ = Describe("Interactive tool audit duration (#2989)", func() {
 			EventData map[string]any `json:"event_data"`
 		}
 		Expect(json.Unmarshal(raw, &envelope)).To(Succeed())
-		raw2, ok := envelope.EventData["execution_duration_ms"].(float64)
+		duration, ok := envelope.EventData["execution_duration_ms"].(float64)
 		Expect(ok).To(BeTrue(), "execution_duration_ms must be present and numeric")
-		return strconv.Itoa(int(raw2))
+		return duration
 	}
 
 	It("UT-AF-2989-007: kubernaut_message emits a measured numeric execution_duration_ms and raises no detail_int fallback", func() {
 		store, obs := emitThroughStore(tools.HandleMessage, tools.InteractiveActionArgs{RRID: "rr-prod-001", Message: "check logs"})
-		Expect(storedDuration(store)).NotTo(Equal(""), "the duration must be recorded, not absent")
+		Expect(storedDuration(store)).To(BeNumerically(">=", 0),
+			"a measured wall-clock duration is non-negative")
 		Expect(obs.observations).To(BeEmpty(),
 			"a contract-complete emitter must not raise a numeric containment fallback")
 	})
 
 	It("UT-AF-2989-008: kubernaut_status emits a measured numeric execution_duration_ms and raises no detail_int fallback", func() {
 		store, obs := emitThroughStore(tools.HandleStatus, tools.InteractiveActionArgs{RRID: "rr-prod-001"})
-		Expect(storedDuration(store)).NotTo(Equal(""))
+		Expect(storedDuration(store)).To(BeNumerically(">=", 0))
 		Expect(obs.observations).To(BeEmpty())
 	})
 })

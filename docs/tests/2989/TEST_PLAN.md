@@ -25,8 +25,10 @@ site label value `detail_int`.
 | `event_count` | ConsoleSessionTranscriptRead | optional | no (existing presence guard) |
 
 Malformed values (`strconv.Atoi` failure) are observed at all seven sites —
-always a producer bug. Persisted-value behavior is unchanged (required sites
-default to 0; `total_events` stays unset; `event_count` persists the recorded 0).
+always a producer bug. Persisted-value behavior is unchanged for in-range
+values (required sites default to 0; `total_events` stays unset; `event_count`
+persists the recorded 0); the range-error exception (0, not strconv's clamp)
+is receipted below.
 
 ### Producer preflight (who actually writes each key)
 
@@ -35,16 +37,22 @@ default to 0; `total_events` stays unset; `event_count` persists the recorded 0)
   construction — observation is a pure regression canary. CodeRabbit review of
   the first PR revision corrected this row's earlier "always written" claim
   for `execution_duration_ms` and `failure_count`: two more emitters existed.
-- `execution_duration_ms` is now measured and written by ALL THREE tool
-  emitters (this PR's fix batch): the A2A callback (agent/root.go, a
+- `execution_duration_ms` is now measured and written by ALL FOUR tool
+  emitters (this PR's fix batches): the A2A callback (agent/root.go, a
   before-callback start map — the metrics pair's pattern), the interactive
-  tools (tools/ka_interactive.go, timed around InvokeAction), and the MCP
-  bridge (pre-existing).
+  tools (tools/ka_interactive.go, timed around InvokeAction), the MCP
+  bridge (pre-existing), and the MCP stub fallback handler
+  (handler/mcp.go DefaultMCPTools path — the fresh-eyes fourth emitter).
 - `failure_count` is written by both circuitbreaker.trip emitters: the
-  launcher (its retry threshold) and CircuitBreakerAuditFunc (the configured
-  failure threshold the trip decision used — gobreaker resets its counters
+  launcher (its retry threshold) and CircuitBreakerAuditFunc, now with
+  per-transition semantics: the configured failure threshold on a trip to
+  Open (the value the trip decision used — gobreaker resets its counters
   before OnStateChange fires, so the live count is unobservable there; the
-  launcher's threshold-as-count semantics are the ratified precedent).
+  launcher's threshold-as-count semantics are the ratified precedent), and
+  factually 0 on a recovery transition (gobreaker's reset counters are 0
+  there). The configured threshold also rides the payload's optional
+  `threshold` field on every transition, presence-guarded from the
+  emitter's `failure_threshold` detail key.
 - `triage_duration_ms`: **no production emitter ever writes it** — the only
   triage.completed emitter (launcher/launcher.go) omits the schema-required
   key, so every event persists a fabricated 0 today. The detail_int observation
@@ -74,6 +82,16 @@ sibling counter would duplicate all of them for no semantic gain. The metric
 name keeps its `enum` prefix (renaming would churn dashboards/SLO references);
 its help text and the runbook prose generalize to "containment".
 
+### Alert split decision (round 2)
+
+The two receipted pre-existing producer series (`triage_duration_ms`,
+`total_duration_ms`) fire on ordinary traffic, so they are excluded from the
+critical `ApifrontendAuditEnumFallback` alert and covered by the new
+warning-severity `ApifrontendAuditEnumFallbackKnownSeries` alert (both arms of
+the critical expression exclude `field=~"triage_duration_ms|total_duration_ms"`;
+the warning alert matches exactly those two series) until their producer fixes
+land. Every other containment series still pages critical.
+
 ## 2. Cells
 
 All specs emit through the real persist path (validatingStore lineage,
@@ -86,6 +104,15 @@ All specs emit through the real persist path (validatingStore lineage,
 | UT-AF-2989-003 | Malformed optional (`total_events="lots"`, `event_count="many"`) → observed; `total_events` stays unset, `event_count` persists 0; absent optional records nothing |
 | UT-AF-2989-004 | Valid values across all seven sites → zero observations |
 | UT-AF-2989-005 | Log line carries site, field, raw value, event type, correlation id |
+| UT-AF-2989-006 | Out-of-range numeric (`strconv.Atoi` ErrRange) → observed; persists the 0 default, not the clamp |
+| UT-AF-2989-007 | Interactive `kubernaut_message`/`kubernaut_status`: measured numeric `execution_duration_ms` on tool.executed, no fallback (tools/ka_interactive.go, real InvokeAction timing) |
+| UT-AF-2989-008 | Interactive `kubernaut_status`: measured numeric `execution_duration_ms` on tool.executed, no fallback (happy path; the interactive emitters have no other numeric sites) |
+| UT-AF-2989-009 | A2A tool call: measured numeric `execution_duration_ms` on tool.executed via the real before/after callback pair, no fallback (agent/root.go) |
+| UT-AF-2989-009b | A2A denial path: a guard-short-circuited call (no tool run) still records `execution_duration_ms` — ADK runs after-callbacks even then |
+| UT-AF-2989-010 | Circuit breaker trip transition: `failure_count` == configured threshold (threshold-as-count convention), numeric-contract-complete, no fallback (resilience/circuitbreaker.go) |
+| UT-AF-2989-011 | Recovery transition (open → half-open → open): `failure_count` == 0 (gobreaker's reset counters) + optional `threshold` == configured value, no fallback |
+| UT-AF-2989-012 | MCP stub fallback handler (DefaultMCPTools, no Bridge): real MCP JSON-RPC over httptest (initialize + tools/call) → measured numeric `execution_duration_ms` on tool.executed, no fallback |
+| UT-AF-2989-013 | Alert split (promql behavioral, both expressions loaded from the rules fixture): the two known detail_int series never fire critical but do fire the warning-severity known-series alert; other sites/fields still fire critical |
 | IT-AF-2989-001 | Wiring: fallback increments `af_audit_enum_fallback_total{site="detail_int",field="failure_count"}` on the real `metrics.Registry` while the event persists |
 
 ## 3. Regressions guarded
@@ -112,3 +139,14 @@ OCR gate per AGENTS.md.
   `circuit_name`) and `session_id` on the A2A tool.executed path. Both are the
   string family's silent-default class, receipted here; a follow-up needs the
   same owner decision the numeric family got.
+- Interactive error-path audit gap (examined, fresh-eyes round 2):
+  `invokeInteractiveAction`'s error path returns before any audit emit, so a
+  FAILED `kubernaut_message`/`kubernaut_status` call leaves no tool.executed
+  (or tool.failed) record at all. No numeric containment fallback fires there
+  (nothing is emitted), so the alert stays quiet; making failed interactive
+  calls auditable is a separate slice, receipted here.
+- Half-open probe trip semantics: on a failed half-open probe the trip
+  decision used one failed probe, but `failure_count` carries the configured
+  threshold (threshold-as-count convention, matching the launcher emitter);
+  the payload's optional `threshold` field disambiguates. Receipted here
+  rather than minting a third count semantic for one transition kind.

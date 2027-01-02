@@ -3,7 +3,7 @@
 **Version**: v1.0
 **Last Updated**: 2027-01-01
 **Status**: Production Ready
-**Alert**: `ApifrontendAuditEnumFallback` (severity: critical)
+**Alert**: `ApifrontendAuditEnumFallback` (severity: critical); `ApifrontendAuditEnumFallbackKnownSeries` (severity: warning, covering the known pre-existing series below)
 **Controls**: BR-AUDIT-005 (audit completeness / corruption detectability), AU-3, SI-10
 
 ---
@@ -17,13 +17,16 @@ adapter's containment logic substituted the lineage default (or skipped an optio
 marker) so the AU-12 event stayed persistable — but the stored audit record now
 carries a **semantically corrected value, not what the emitter actually produced**.
 
-Any firing means an emitter regression is live: either a constant was renamed or
-retyped without updating the payload schema, or an emission path stopped setting a
-required key. All current producers write compile-time constants or typed values, so
-this alert can only fire on a code defect — never on user input.
+Any firing of the critical alert means an emitter regression is live: either a
+constant was renamed or retyped without updating the payload schema, or an
+emission path stopped setting a required key. Producers are expected to write
+compile-time constants or typed values, so a critical firing is a code defect —
+never user input.
 
 Known-firing series at deploy time (pre-existing producer bugs this observability
-surfaced, not regressions of the fallback machinery):
+surfaced, not regressions of the fallback machinery) — these page the
+**warning**-severity `ApifrontendAuditEnumFallbackKnownSeries` alert, never
+critical, until their fixes land:
 
 - `detail_int`/`triage_duration_ms` — the launcher's triage.completed emitter never
   sets the schema-required key (#2993). Every stored triage.completed event carries
@@ -33,10 +36,14 @@ surfaced, not regressions of the fallback machinery):
   is swallowed on that path); the stored 0 is fabricated there.
 
 The high-frequency emitters were fixed in this slice so ordinary traffic stays
-alert-silent: the A2A tool-call callback and the interactive `kubernaut_message`/
-`kubernaut_status` tools now measure and emit `execution_duration_ms`, and
-`CircuitBreakerAuditFunc` emits the configured `failure_count` (the trip threshold —
-gobreaker resets its counters before the state-change hook fires).
+alert-silent: the A2A tool-call callback, the interactive `kubernaut_message`/
+`kubernaut_status` tools, and the MCP stub fallback handler now measure and emit
+`execution_duration_ms`, and `CircuitBreakerAuditFunc` emits a per-transition
+`failure_count` (the configured threshold on any transition to open —
+threshold-as-count, the ratified launcher-emitter convention, since gobreaker's
+reset counters are unobservable at emission time; 0 on a recovery transition,
+where they are factually 0) plus the optional
+`threshold` field carrying the configured value.
 
 Metric: `af_audit_enum_fallback_total{site, field}`, incremented once per event per
 distinct fallback (deduplicated within an event). Sites:

@@ -186,12 +186,22 @@ spec:
           # CounterVec children are created lazily, so a new (site, field)
           # series is first scraped already at 1 with no zero baseline, and
           # increase() alone would miss the fallback that created it.
+          # The two known-firing detail_int series (triage_duration_ms,
+          # total_duration_ms — pre-existing producer bugs receipted in the
+          # runbook) are excluded here and covered by the warning-level
+          # ApifrontendAuditEnumFallbackKnownSeries alert below, so ordinary
+          # traffic does not page critical while their fixes land (#2993).
+          # The field-name exclusion necessarily applies to every site
+          # (Prometheus matchers are conjunctive — a site pin here would
+          # silence ALL other sites), which is safe: both names are
+          # integer-typed OpenAPI fields, never emitted by another
+          # containment site.
           expr: |
-            increase(af_audit_enum_fallback_total{job="apifrontend"}[5m]) > 0
+            increase(af_audit_enum_fallback_total{job="apifrontend", field!~"triage_duration_ms|total_duration_ms"}[5m]) > 0
             or
             (
-              af_audit_enum_fallback_total{job="apifrontend"} > 0
-              unless on(site, field, instance) af_audit_enum_fallback_total{job="apifrontend"} offset 5m
+              af_audit_enum_fallback_total{job="apifrontend", field!~"triage_duration_ms|total_duration_ms"} > 0
+              unless on(site, field, instance) af_audit_enum_fallback_total{job="apifrontend", field!~"triage_duration_ms|total_duration_ms"} offset 5m
             )
           for: 0m
           labels:
@@ -199,6 +209,30 @@ spec:
           annotations:
             summary: "Audit containment fallback detected ({{ $labels.site }}/{{ $labels.field }})"
             description: "A producer value for a schema-required audit field (enum member or numeric detail) was missing or out of contract, and the lineage default was substituted (or the field skipped). The AU-12 event persists but is semantically corrected — an emitter regression is corrupting the audit trail. This is a programming error that must be investigated immediately."
+            runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/apifrontend-audit-enum-fallback-runbook.md"
+
+        - alert: ApifrontendAuditEnumFallbackKnownSeries
+          # The two receipted pre-existing producer bugs (runbook
+          # known-firing section): the launcher's triage.completed emitter
+          # never writes the schema-required triage_duration_ms (#2993),
+          # and statemachine.go's swallowed CRD re-read omits
+          # total_duration_ms. They fire on ordinary traffic, so they page
+          # at warning severity here — never critical — until their fixes
+          # land; every OTHER containment series stays on the critical
+          # alert above.
+          expr: |
+            increase(af_audit_enum_fallback_total{job="apifrontend", site="detail_int", field=~"triage_duration_ms|total_duration_ms"}[5m]) > 0
+            or
+            (
+              af_audit_enum_fallback_total{job="apifrontend", site="detail_int", field=~"triage_duration_ms|total_duration_ms"} > 0
+              unless on(site, field, instance) af_audit_enum_fallback_total{job="apifrontend", site="detail_int", field=~"triage_duration_ms|total_duration_ms"} offset 5m
+            )
+          for: 0m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Known audit containment fallback series ({{ $labels.site }}/{{ $labels.field }})"
+            description: "A receipted pre-existing producer bug fired its numeric containment fallback (see the runbook's known-firing section). The AU-12 event persists with a fabricated 0; the producer fix is tracked and this series pages at warning, not critical, until it lands."
             runbook_url: "https://github.com/jordigilh/kubernaut/blob/main/docs/operations/runbooks/apifrontend-audit-enum-fallback-runbook.md"
 
     - name: apifrontend.ratelimit

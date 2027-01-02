@@ -103,9 +103,13 @@ var actionToolNames = map[string]string{
 }
 
 // interactiveAuditDetail builds the Detail map for an interactive action audit
-// event. Common fields are always present; type-specific fields (result_type for
-// EventKAResultReceived, tool_name and the measured execution_duration_ms for
-// EventToolExecuted) are added only when the audit schema requires them.
+// event. Common fields are always present; the tool.executed fields
+// (tool_name and the measured execution_duration_ms) are added only when the
+// action maps to a canonical tool name in actionToolNames — exactly the
+// message/status actions that emit tool.executed, so the schema-required
+// numeric is unconditional on every path that emits the event.
+// result_type is added only for EventKAResultReceived actions in
+// actionResultTypes.
 func interactiveAuditDetail(action, rrID string, result *ka.InvokeActionResult, auditType audit.EventType, invokeDuration time.Duration) map[string]string {
 	d := map[string]string{
 		"rr_id":             rrID,

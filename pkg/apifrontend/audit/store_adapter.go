@@ -622,11 +622,18 @@ func buildRateLimitDeniedPayload(e *Event) ogenclient.AuditEventRequestEventData
 
 func buildCircuitBreakerTripPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
-	return ogenclient.NewApifrontendCircuitbreakerTripPayloadAuditEventRequestEventData(ogenclient.ApifrontendCircuitbreakerTripPayload{
+	payload := ogenclient.ApifrontendCircuitbreakerTripPayload{
 		EventType:    ogenclient.ApifrontendCircuitbreakerTripPayloadEventTypeApifrontendCircuitbreakerTrip,
 		CircuitName:  detailStr(d, "circuit_name"),
 		FailureCount: detailInt(e, "failure_count"),
-	})
+	}
+	// failure_threshold is optional: present only when the emitter reports
+	// its configured threshold so the trip's count and the config read side
+	// by side (a recovery transition carries count 0 + the threshold).
+	if _, ok := d["failure_threshold"]; ok {
+		payload.Threshold = ogenclient.NewOptInt(detailInt(e, "failure_threshold"))
+	}
+	return ogenclient.NewApifrontendCircuitbreakerTripPayloadAuditEventRequestEventData(payload)
 }
 
 func buildJWTDelegationPayload(e *Event) ogenclient.AuditEventRequestEventData {
@@ -969,7 +976,14 @@ func buildConsoleAuditLifecycleReadPayload(e *Event) ogenclient.AuditEventReques
 	}
 	// total_events is optional in the payload schema, so only a present-but
 	// malformed value records a containment fallback (detailInt observes
-	// absent keys for required sites only).
+	// absent keys for required sites only). A present-but-zero count stays
+	// unset — deliberately unlike the sibling event_count in
+	// buildConsoleSessionTranscriptReadPayload, whose explicit zero is a
+	// recorded fact: this slice's invariant is persisted values unchanged
+	// for in-range values, and the total > 0 zero-drop is the pre-slice
+	// behavior. Whether a zero-count lifecycle read should also persist as
+	// a recorded fact is a producer-schema decision for the lifecycle-read
+	// owner, not this observability slice.
 	if _, ok := e.Detail["total_events"]; ok {
 		if total := detailInt(e, "total_events"); total > 0 {
 			payload.TotalEvents = ogenclient.NewOptInt64(int64(total))

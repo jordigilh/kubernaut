@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
@@ -81,10 +80,43 @@ var _ = Describe("newAuditToolCallback numeric containment (#2989)", func() {
 		Expect(json.Unmarshal(raw, &envelope)).To(Succeed())
 		duration, ok := envelope.EventData["execution_duration_ms"].(float64)
 		Expect(ok).To(BeTrue(), "execution_duration_ms must be present and numeric")
-		Expect(strconv.Itoa(int(duration))).NotTo(Equal(""))
+		Expect(duration).To(BeNumerically(">=", 0), "a measured wall-clock duration is non-negative")
 		Expect(obs.observations).To(BeEmpty(),
 			"a contract-complete emitter must not raise a numeric containment fallback")
 	})
 })
 
 var _ tool.Tool = fakeTool{}
+
+// UT-AF-2989-009b: the denial shape — after runs without the tool ever
+// running (a guard short-circuited the call) — still emits the
+// contract-complete numeric key; ADK runs after-callbacks even then.
+var _ = Describe("newAuditToolCallback denial-path contract (#2989 fresh-eyes)", func() {
+	It("UT-AF-2989-009b: a guard-short-circuited call still records execution_duration_ms", func() {
+		obs := &capturingFallbackObserver2989{}
+		store := &stubAuditStore2989{}
+		adapter := audit.NewStoreAdapter(store, logr.Discard(), audit.WithEnumFallbackObserver(obs))
+
+		before, after := newAuditToolCallbacks(adapter, nil, "kubernaut-system")
+		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{Username: "operator-2989"})
+		tc := toolContextWithCallID{fakeToolContext{Context: ctx}, "call-2989-denial"}
+
+		const toolName = "kubectl_exec"
+		_, err := before(tc, fakeTool{name: toolName}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		// no tool run: the RBAC guard short-circuited the call
+		_, err = after(tc, fakeTool{name: toolName}, nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(store.stored).To(HaveLen(1))
+		raw, err := store.stored[0].MarshalJSON()
+		Expect(err).NotTo(HaveOccurred())
+		var envelope struct {
+			EventData map[string]any `json:"event_data"`
+		}
+		Expect(json.Unmarshal(raw, &envelope)).To(Succeed())
+		_, ok := envelope.EventData["execution_duration_ms"].(float64)
+		Expect(ok).To(BeTrue(), "the denial path keeps the key present and numeric")
+		Expect(obs.observations).To(BeEmpty())
+	})
+})

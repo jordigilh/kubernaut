@@ -73,8 +73,10 @@ func NewRootAgent(cfg AgentConfig, opts ...Option) (agent.Agent, []tool.Tool, er
 	var beforeCallbacks []llmagent.BeforeToolCallback
 	// beforeAudit runs FIRST so the measured execution_duration_ms is recorded
 	// for every tool call, including ones a later guard (RBAC, rate limit)
-	// short-circuits — ADK runs AfterToolCallbacks even then, and the audit
-	// event must stay contract-complete on the denial path too.
+	// short-circuits — ADK runs AfterToolCallbacks even then
+	// (adk v1.0.0 internal/llmagent/base_flow.go:688-712 skips only tool.Run
+	// when a before callback returns a response/error), and the audit event
+	// must stay contract-complete on the denial path too (UT-AF-2989-009b).
 	beforeCallbacks = append(beforeCallbacks, beforeAudit)
 	if cfg.Authorizer != nil {
 		beforeCallbacks = append(beforeCallbacks, newRBACGuard(cfg.Authorizer, cfg.Auditor))

@@ -60,12 +60,14 @@ type Registry struct {
 	// for kubernaut_investigate_alert, partitioned by failure reason (#1372).
 	AlertInvestigationValidationFailures *prometheus.CounterVec
 
-	// AuditEnumFallbacks counts enum-containment fallbacks taken while
-	// building audit payloads: a producer value for a schema-required enum
-	// field was missing or not an allowed member and the lineage default
-	// was substituted, so the AU-12 event stays persistable but semantically
-	// corrected — an emitter regression signal that must stay observable
-	// (corruption detectability, AU-3, SI-10).
+	// AuditEnumFallbacks counts containment fallbacks taken while building
+	// audit payloads, by containment family via the "site" label (enum: a
+	// producer value for a schema-required enum field was missing or not
+	// an allowed member; numeric: a schema-required numeric detail key was
+	// missing or unparseable): the lineage default was substituted, so the
+	// AU-12 event stays persistable but semantically corrected — an
+	// emitter regression signal that must stay observable (corruption
+	// detectability, AU-3, SI-10).
 	AuditEnumFallbacks *prometheus.CounterVec
 }
 
